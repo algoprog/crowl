@@ -29,7 +29,7 @@ use tokio_stream::wrappers::{BroadcastStream, UnboundedReceiverStream};
 use crate::answer::{self, Ask};
 use crate::batch::{Batch, Unfit};
 use crate::engine::{Engine, Place, Whose};
-use crate::guests::{Guests, Unknown};
+use crate::guests::{Guests, Unknown, Wishes};
 use crate::host::{Around, Listening};
 use crate::intake::Intake;
 use crate::llm::Message;
@@ -194,9 +194,8 @@ fn for_the_user() -> Router<Arc<Engine>> {
 struct Newcomer {
     id: String,
     name: String,
-    /// How its results are ordered, as in the settings.
-    #[serde(default)]
-    ranking: Value,
+    #[serde(flatten)]
+    wishes: Wishes,
 }
 /// Lets an app in, and gives it its key. One that has its key says with this what changed about it.
 async fn let_in(State(e): E, whose: Option<Extension<Whose>>, Json(n): Json<Newcomer>) -> Got {
@@ -207,18 +206,18 @@ async fn let_in(State(e): E, whose: Option<Extension<Whose>>, Json(n): Json<Newc
     if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
         return Err(bad("The name of an app has up to 60 characters."));
     }
-    if !Guests::good_ranking(&n.ranking) {
+    if !Guests::good_ranking(&n.wishes.ranking) {
         return Err(bad("“ranking” has weights by their names, such as {\"fresh\": 1}."));
     }
     if let Some(Extension(Whose::App(own))) = whose {
         if *own != *n.id {
             return Err(Wrong(StatusCode::FORBIDDEN, "This key belongs to another app.".into()));
         }
-        apart(move || e.guests.change(&n.id, &name, n.ranking)).await?;
+        apart(move || e.guests.change(&n.id, &name, n.wishes)).await?;
         return Ok(Json(json!({})));
     }
     let key = apart(move || {
-        let key = e.guests.connect(&n.id, &name, n.ranking)?;
+        let key = e.guests.connect(&n.id, &name, n.wishes)?;
         e.tell_status();
         Ok(key)
     });
@@ -273,7 +272,7 @@ struct Embed {
     dimensions: Option<usize>,
 }
 /// Vectors for an app that does its own searching.
-async fn embeddings(State(e): E, Json(r): Json<Embed>) -> Got {
+async fn embeddings(State(e): E, Extension(w): Extension<Whose>, Json(r): Json<Embed>) -> Got {
     let texts: Option<Vec<String>> = match r.input {
         Value::String(s) => Some(vec![s]),
         Value::Array(a) => a.into_iter().map(|x| if let Value::String(s) = x { Some(s) } else { None }).collect(),
@@ -282,7 +281,7 @@ async fn embeddings(State(e): E, Json(r): Json<Embed>) -> Got {
     let texts = texts.filter(|t| (1..=2048).contains(&t.len())).ok_or_else(|| bad("“input” is a text or a list of up to 2048 texts."))?;
     let (question, packed) = (r.input_type == "query", r.encoding_format == "base64");
     // it is not wrong what was asked: it can be asked again later
-    let (model, all) = apart(move || Ok(e.vectors_of(&texts, question))).await?.map_err(|e| Wrong(StatusCode::SERVICE_UNAVAILABLE, said(&e)))?;
+    let (model, all) = apart(move || Ok(e.vectors_of(&w, &texts, question))).await?.map_err(|e| Wrong(StatusCode::SERVICE_UNAVAILABLE, said(&e)))?;
     let mut data = Vec::with_capacity(all.len());
     for (i, v) in all.into_iter().enumerate() {
         let mut v = v.ok_or_else(|| bad(format!("Text number {i} (from 0) cannot be read.")))?;

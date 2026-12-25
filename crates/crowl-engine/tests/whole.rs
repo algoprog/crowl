@@ -5,6 +5,7 @@ use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -360,6 +361,47 @@ fn gives_apps_vectors_and_learns_their_things() {
     assert_eq!(found(&ask("POST", "/v1/search", Some(json!({"text": "summer"})))), ["fern"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn keeps_an_apps_texts_here_when_it_asks_for_that() {
+    let (port, _asked, read) = pretend_and_note(&[]);
+    // 0.0.0.0 leads to this computer too, but does not look like it: as if the server were elsewhere
+    let at = |host: &str| json!({"meaning": {"with": "api", "api": {"base_url": format!("http://{host}:{port}/v1"), "model": "text-embed"}}});
+    let d = folder(at("0.0.0.0"));
+    let data = d.path().join("data");
+    let e = Running::start(&data);
+    let let_in = |id: &str, local: bool| {
+        let c: Value = serde_json::from_str(&std::fs::read_to_string(data.join("connect.json")).unwrap()).unwrap();
+        e.ask(c["word"].as_str().unwrap(), "POST", "/v1/apps/connect", Some(json!({"id": id, "name": id, "local": local}))).1["key"].as_str().unwrap().to_string()
+    };
+    let (diary, plants) = (let_in("diary", true), let_in("plants", false));
+    let status = |key: &str| e.ask(key, "GET", "/v1/status", None).1;
+    let hand_in = |key: &str, text: &str| e.ask(key, "POST", "/v1/ingest/all", Some(json!({"items": [{"id": "one", "text": text}]})));
+    let search = |key: &str, text: &str| e.ask(key, "POST", "/v1/search", Some(json!({"text": text})));
+    hand_in(&diary, "Secretly planted hyacinths.");
+    hand_in(&plants, "Openly planted snowdrops.");
+    e.until("the model", |_| status(&plants)["meaning"] == "ready" && status(&plants)["learning"] == 0);
+    e.until("the files", |e| e.get("/v1/status")["waiting"]["vectors"] == 0);
+
+    // the one that asked for it is found by its words, and the server hears nothing of it
+    let v = status(&diary);
+    assert!(v["meaning"] == "off" && v["learning"] == 0 && v["vectors"]["local"] == false, "{v}");
+    let v = search(&diary, "hyacinths");
+    assert_eq!(found(&v), ["one"]);
+    let (s, v) = e.ask(&diary, "POST", "/v1/embeddings", Some(json!({"input": "Secretly picked hyacinths.", "input_type": "query"})));
+    assert!(s == 503 && v["error"].as_str().unwrap().contains("this computer"), "{v}");
+    search(&plants, "snowdrops");
+    let heard = |what: &str| read.lock().unwrap().iter().any(|t| t.contains(what));
+    assert!(heard("Openly") && heard("rent") && heard("Query: snowdrops") && !heard("Secretly") && !heard("hyacinths"));
+
+    // it may change its mind, and with a model on this computer nothing needs to be held back
+    e.ask(&plants, "POST", "/v1/apps/connect", Some(json!({"id": "plants", "name": "Plants", "local": true})));
+    assert_eq!(status(&plants)["meaning"], "off");
+    e.send("PATCH", "/v1/settings", Some(at("127.0.0.1")));
+    e.until("the model here", |_| [&diary, &plants].iter().all(|k| status(k)["meaning"] == "ready" && status(k)["learning"] == 0));
+    assert!(heard("Secretly") && status(&diary)["vectors"]["local"] == true);
+}
+
 #[test]
 fn ends_with_the_program_that_started_it() {
     let d = folder(json!({}));
@@ -384,9 +426,16 @@ fn of_words(text: &str) -> Vec<f32> {
 
 /// Speaks OpenAI's chat: answers with these pieces, and hands on what it was asked. Speaks its embeddings too.
 fn pretend(pieces: &'static [&'static str]) -> (u16, Receiver<Value>) {
+    let (port, asked, _) = pretend_and_note(pieces);
+    (port, asked)
+}
+/// The same, with the texts it made vectors of.
+fn pretend_and_note(pieces: &'static [&'static str]) -> (u16, Receiver<Value>, Arc<Mutex<Vec<String>>>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     let (to, asked) = channel();
+    let read = Arc::new(Mutex::new(vec![]));
+    let note = read.clone();
     std::thread::spawn(move || {
         for s in l.incoming() {
             let mut s = s.unwrap();
@@ -412,7 +461,9 @@ fn pretend(pieces: &'static [&'static str]) -> (u16, Receiver<Value>) {
             }
             let b: Value = serde_json::from_slice(&b).unwrap();
             if first.contains("/embeddings") {
-                let all: Vec<Value> = b["input"].as_array().unwrap().iter().enumerate().map(|(i, x)| json!({"index": i, "embedding": of_words(x.as_str().or(x["text"].as_str()).unwrap())})).collect();
+                let texts: Vec<&str> = b["input"].as_array().unwrap().iter().map(|x| x.as_str().or(x["text"].as_str()).unwrap()).collect();
+                note.lock().unwrap().extend(texts.iter().map(|t| t.to_string()));
+                let all: Vec<Value> = texts.iter().enumerate().map(|(i, t)| json!({"index": i, "embedding": of_words(t)})).collect();
                 let b = json!({"data": all}).to_string();
                 std::thread::sleep(Duration::from_millis(100));
                 write!(s, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{b}", b.len()).unwrap();
@@ -427,7 +478,7 @@ fn pretend(pieces: &'static [&'static str]) -> (u16, Receiver<Value>) {
             write!(s, "data: [DONE]\n\n").unwrap();
         }
     });
-    (port, asked)
+    (port, asked, read)
 }
 
 #[test]

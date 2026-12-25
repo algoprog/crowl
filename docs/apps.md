@@ -60,6 +60,8 @@ Read the port anew when nobody answers there: it changes each time Crowl starts.
 | `401` | Crowl does not know the key, or no longer has what you handed in | Connect again, and hand in everything |
 | `403` when connecting | The user has shut your app out in Settings | Search by yourself, and do not ask again before your next start |
 
+**If your texts must not leave the computer**, say `"local": true` when you connect. The user may have Crowl use a server for search by meaning. Your things are then found by their words alone, no text of yours goes to that server, and the status says `"meaning": "off"`.
+
 Connecting again always begins with nothing, for safety: whoever comes without the key of before may be somebody else. Crowl forgets an app that has not come for 90 days.
 
 A web page cannot connect, only a program on the computer.
@@ -111,7 +113,7 @@ Send large collections in pieces of a few hundred items. `DELETE /v1/source/NAME
 - **`title` and `text`** come in pieces. Every second piece is a match: show it bold.
 - **`score`** says how well a result fits, compared with the others of the same answer.
 
-Results come in the order of how well they fit. If newer things should come first, or those that are opened often, say so when you connect: `"ranking": {"fresh": 1}`. The names are those under `ranking` in `settings.json`. To change your name or this later, connect once more with your key.
+Results come in the order of how well they fit. If newer things should come first, or those that are opened often, say so when you connect: `"ranking": {"fresh": 1}`. The names are those under `ranking` in `settings.json`. To change this later, your name or `local`, connect once more with your key and say all three.
 
 More to ask:
 
@@ -189,5 +191,5 @@ export class Crowl {
 - With its key an app gets at its own things and nothing else: not at the user's, not at the settings, not at other apps' things.
 - The keys keep honest apps apart. They are no wall against a harmful program that runs as the user. Such a program can read the user's files by itself, Crowl's folder among them.
 - What an app hands in is a copy on this computer, in Crowl's folder. It is deleted when the user shuts the app out, when the app leaves, and after 90 days without a visit.
-- Crowl learns the meaning of texts on this computer, unless the user has it use a server for that. Then your texts go to that server too. `GET /v1/status` tells you: `vectors.local` is `true` when nothing leaves the computer, `false` when it does.
+- Crowl learns the meaning of texts on this computer, unless the user has it use a server for that. Then your texts go to that server too, if you did not ask for `"local": true` when you [connected](#connect). `GET /v1/status` tells you which it is: `vectors.local` is `true` when the texts stay on the computer, `false` when they go to a server.
 - The model behind search by meaning is for non-commercial use. This is so for your app's searches and vectors as well: see [Licence](../README.md#licence).

@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::broadcast;
 
-use crate::guests::{Guest, Guests};
+use crate::guests::{Guest, Guests, Model};
 use crate::host::{Around, Ending, Host, Windows};
 use crate::llm::Llm;
 use crate::meaning::Meaning;
@@ -325,7 +325,6 @@ impl Engine {
     pub fn set_meaning(self: &Arc<Self>) {
         let c = self.ix.config();
         self.fetch_after.store(0, Ordering::Relaxed);
-        *self.recent.lock() = Recent::default();
         let new = Meaning::new(&c.meaning, &self.models(), self.on.clone()).unwrap_or_else(|e| {
             self.tell("trouble", json!(said(&e)));
             None
@@ -333,12 +332,14 @@ impl Engine {
         self.ix.no_model();
         _ = self.guests.set_model(None);
         *self.meaning.write() = new.map(Arc::new);
+        *self.recent.lock() = Recent::default();
         let Some(m) = self.meaning() else { return };
         let name = Meaning::name(&c.meaning, &self.models());
         let key = format!("dims:{name}");
         let known = self.ix.store.get(&key).ok().flatten().and_then(|d| d.parse().ok());
+        let here = m.stays_here();
         let open = move |e: &Engine, dims: usize| {
-            if let Err(err) = e.ix.set_model(&name, dims).and_then(|()| e.guests.set_model(Some((name.clone(), dims)))) {
+            if let Err(err) = e.ix.set_model(&name, dims).and_then(|()| e.guests.set_model(Some(Model { name: name.clone(), dims, here }))) {
                 e.tell("trouble", json!(said(&err)));
             }
             e.bell.ring();
@@ -434,12 +435,16 @@ impl Engine {
 
     // ---- searching
 
-    fn vector_of(&self, question: &str, patience: Duration) -> Option<Arc<Vec<f32>>> {
+    fn vector_of(&self, m: &Arc<Meaning>, question: &str, patience: Duration) -> Option<Arc<Vec<f32>>> {
         if let Some(v) = self.recent.lock().by.get(question) {
             return Some(v.clone());
         }
-        let v = Arc::new(self.meaning()?.question(question, patience).ok()?);
-        self.recent.lock().keep(question.into(), v.clone());
+        let v = Arc::new(m.question(question, patience).ok()?);
+        // of another model by now, it would be compared with what it cannot be compared with
+        let mut recent = self.recent.lock();
+        if self.meaning().is_some_and(|now| Arc::ptr_eq(&now, m)) {
+            recent.keep(question.into(), v.clone());
+        }
         Some(v)
     }
 
@@ -448,8 +453,8 @@ impl Engine {
     pub fn meant(&self, question: &str) -> Option<Arc<Vec<f32>>> {
         let c = self.ix.config();
         let known = c.meaning.model == Config::default().meaning.model && c.meaning.model_path.is_empty();
-        self.meaning().filter(|m| known && matches!(**m, Meaning::Local(_)))?;
-        self.vector_of(&format!("{}{question}", c.meaning.query_prefix), Duration::from_secs(5))
+        let m = self.meaning().filter(|m| known && matches!(**m, Meaning::Local(_)))?;
+        self.vector_of(&m, &format!("{}{question}", c.meaning.query_prefix), Duration::from_secs(5))
     }
 
     /// Looks at a picture somebody searches with. Gives back the name to search for it by.
@@ -490,9 +495,11 @@ impl Engine {
         if matches!(p, Place::User(_)) && !r.again {
             self.asked_at.store(now(), Ordering::Relaxed);
         }
+        // the model first: an index has no vectors for a model its texts must not be given to
+        let m = self.meaning();
         let question = ix.question(r).filter(|_| ix.vectors().is_some_and(|v| !v.is_empty()));
         let t = Instant::now();
-        let mut v = question.as_ref().and_then(|q| self.vector_of(q, patience));
+        let mut v = m.zip(question.as_ref()).and_then(|(m, q)| self.vector_of(&m, q, patience));
         if !r.picture.is_empty() {
             let p = self.recent.lock().by.get(&picture_key(&r.picture)).cloned().context("This picture is no longer at hand. Paste it again.")?;
             // with words beside it, both count
@@ -506,13 +513,15 @@ impl Engine {
 
     /// The vectors of texts, for an app that compares them itself; none for a text that cannot be read. With them the
     /// name of what they can be compared with: vectors made under another name are something else.
-    pub fn vectors_of(&self, texts: &[String], questions: bool) -> Result<(String, Vec<Option<Vec<f32>>>)> {
-        let (Some(m), Some((name, _))) = (self.meaning(), self.guests.model()) else { bail!(self.not_ready()) };
+    pub fn vectors_of(&self, whose: &Whose, texts: &[String], questions: bool) -> Result<(String, Vec<Option<Vec<f32>>>)> {
+        let app = if let Whose::App(id) = whose { Some(&**id) } else { None };
+        let (Some(m), Some((Model { name, .. }, suits))) = (self.meaning(), self.guests.model(app)) else { bail!(self.not_ready()) };
+        ensure!(suits, "Crowl uses a server for this now, and the texts of this app are to stay on this computer.");
         let c = self.ix.config();
         let mut all = Vec::with_capacity(texts.len());
         if questions {
             for t in texts {
-                let v = self.vector_of(&format!("{}{t}", c.meaning.query_prefix), Duration::from_secs(20)).with_context(|| self.not_ready())?;
+                let v = self.vector_of(&m, &format!("{}{t}", c.meaning.query_prefix), Duration::from_secs(20)).with_context(|| self.not_ready())?;
                 all.push(Some(v.to_vec()));
             }
         } else {
@@ -533,7 +542,7 @@ impl Engine {
             }
         }
         // another model may have come meanwhile
-        ensure!(self.guests.model().is_some_and(|now| now.0 == name), self.not_ready());
+        ensure!(self.guests.model(app).is_some_and(|now| now.0.name == name), self.not_ready());
         Ok((space(&name), all))
     }
     /// Why vectors cannot be made now.
@@ -547,24 +556,25 @@ impl Engine {
     /// What an app is told of itself, and of what Crowl can do for it now.
     pub fn status_of(&self, g: &Guest) -> Result<Value> {
         let (passages, vectors, _) = g.ix.store.waiting()?;
-        let (meaning, model) = (self.meaning(), self.guests.model());
-        let now = match &meaning {
-            Some(m) if m.state().0 != "failed" && model.is_some() => "ready",
-            None if self.ix.config().meaning.with == "off" => "off",
+        let (meaning, model) = (self.meaning(), self.guests.model(Some(&g.id)));
+        let now = match (&meaning, &model) {
+            (Some(_), Some((_, false))) => "off",
+            (Some(m), Some(_)) if m.state().0 != "failed" => "ready",
+            (None, _) if self.ix.config().meaning.with == "off" => "off",
             _ => "soon",
         };
         Ok(json!({
             "id": g.id,
             "items": g.ix.items(),
             "passages": passages,
-            "learning": if model.is_some() { vectors } else { 0 },
+            "learning": if model.as_ref().is_some_and(|m| m.1) { vectors } else { 0 },
             "meaning": now,
-            "vectors": model.map(|(name, dims)| json!({"model": space(&name), "dimensions": dims, "local": meaning.as_ref().is_some_and(|m| m.stays_here())})),
+            "vectors": model.map(|(m, _)| json!({"model": space(&m.name), "dimensions": m.dims, "local": m.here})),
         }))
     }
     pub fn question_vector(&self, r: &Request, patience: Duration) -> Option<Arc<Vec<f32>>> {
         self.asked_at.store(now(), Ordering::Relaxed);
-        self.ix.question(r).and_then(|q| self.vector_of(&q, patience))
+        self.ix.question(r).and_then(|q| self.vector_of(&self.meaning()?, &q, patience))
     }
 
     // ---- when to work

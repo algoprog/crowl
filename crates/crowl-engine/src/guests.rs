@@ -27,6 +27,16 @@ const FORGET: Millis = 90 * 24 * 60 * MINUTE;
 const MOST: usize = 200;
 const BOOK: &str = "apps.json";
 
+/// What an app asks for, when it connects or later.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Wishes {
+    /// How its results are ordered, as in the settings, where that differs from what is usual for apps.
+    pub ranking: Value,
+    /// Its texts must not leave this computer. While the model is on a server, they are found by their words alone.
+    pub local: bool,
+}
+
 /// An app, as it is kept in the list.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -41,8 +51,24 @@ struct App {
     added: Millis,
     used: Millis,
     items: usize,
-    /// How it wants its results ordered, where that differs from what is usual for apps.
-    ranking: Value,
+    #[serde(flatten)]
+    wishes: Wishes,
+}
+
+/// What vectors are made with now.
+#[derive(Clone)]
+pub struct Model {
+    /// The name they are kept under.
+    pub name: String,
+    /// How many numbers they have.
+    pub dims: usize,
+    /// Whether the texts stay on this computer for it.
+    pub here: bool,
+}
+impl Model {
+    fn suits(&self, w: &Wishes) -> bool {
+        self.here || !w.local
+    }
 }
 
 /// An app's index while it is open.
@@ -87,8 +113,20 @@ struct Book {
     changed: bool,
     /// The user's settings.
     config: Config,
-    /// The name vectors are kept under and how many numbers they have, once that is known.
-    model: Option<(String, usize)>,
+    /// Once it is known.
+    model: Option<Model>,
+}
+impl Book {
+    /// An app's index learns with the model there is, or with none when that does not suit the app.
+    fn set_model(&self, ix: &Index, w: &Wishes) -> Result<()> {
+        match self.model.as_ref().filter(|m| m.suits(w)) {
+            Some(m) => ix.set_model(&m.name, m.dims),
+            None => {
+                ix.no_model();
+                Ok(())
+            }
+        }
+    }
 }
 
 pub struct Guests {
@@ -146,7 +184,7 @@ impl Guests {
 
     /// Lets an app in and gives it a key; none when the user has switched it off. It begins with nothing, also when an
     /// app with this id was here before: without that one's key it may be another, which must not see its things.
-    pub fn connect(&self, id: &str, name: &str, ranking: Value) -> Result<Option<String>> {
+    pub fn connect(&self, id: &str, name: &str, wishes: Wishes) -> Result<Option<String>> {
         let (key, t) = (secret()?, now());
         let b = &mut *self.book.lock();
         let i = match b.apps.iter().position(|a| a.id == id) {
@@ -162,17 +200,21 @@ impl Guests {
         let folder = format!("{id}-{}", &secret()?[..8]);
         std::fs::create_dir_all(self.dir.join(&folder))?;
         let a = &mut b.apps[i];
-        (a.name, a.key, a.folder, a.used, a.ranking) = (name.into(), key.clone(), folder, t, ranking);
+        (a.name, a.key, a.folder, a.used, a.wishes) = (name.into(), key.clone(), folder, t, wishes);
         self.keep(b)?;
         Ok(Some(key))
     }
     /// What an app that is let in already says of itself now.
-    pub fn change(&self, id: &str, name: &str, ranking: Value) -> Result<()> {
+    pub fn change(&self, id: &str, name: &str, wishes: Wishes) -> Result<()> {
         let b = &mut *self.book.lock();
         let a = b.apps.iter_mut().find(|a| a.id == id).ok_or(Unknown)?;
-        (a.name, a.ranking) = (name.into(), ranking);
+        a.name = name.into();
+        let before = std::mem::replace(&mut a.wishes, wishes.clone());
         if let Some(g) = b.open.get(id) {
-            g.ix.set_config(settings(&b.config, &a.ranking)?)?;
+            g.ix.set_config(settings(&b.config, &wishes.ranking)?)?;
+            if before.local != wishes.local {
+                b.set_model(&g.ix, &wishes)?;
+            }
         }
         self.keep(b)
     }
@@ -196,16 +238,14 @@ impl Guests {
         let i = b.apps.iter().position(|a| a.id == id && a.on && !a.key.is_empty()).ok_or(Unknown)?;
         let dir = self.dir.join(&b.apps[i].folder);
         let there = dir.is_dir();
-        let ix = Index::open_of_app(&dir.join("index"), settings(&b.config, &b.apps[i].ranking)?)?;
+        let ix = Index::open_of_app(&dir.join("index"), settings(&b.config, &b.apps[i].wishes.ranking)?)?;
         if ix.anew() || !there || b.apps[i].items > 0 && ix.items() == 0 {
             drop(ix);
             self.empty(b, i);
             self.keep(b)?;
             return Err(Unknown.into());
         }
-        if let Some((name, dims)) = &b.model {
-            ix.set_model(name, *dims)?;
-        }
+        b.set_model(&ix, &b.apps[i].wishes)?;
         let g = Arc::new(Guest { id: id.into(), ix, thumbs: Thumbs::new(dir.join("small pictures")), asked: AtomicI64::new(now()), wrote: AtomicI64::new(0), writing: Mutex::new(()) });
         b.open.insert(id.into(), g.clone());
         Ok(g)
@@ -253,25 +293,28 @@ impl Guests {
         b.config = new.clone();
         for a in &b.apps {
             if let Some(g) = b.open.get(&a.id) {
-                g.ix.set_config(settings(new, &a.ranking)?)?;
+                g.ix.set_config(settings(new, &a.wishes.ranking)?)?;
             }
         }
         Ok(())
     }
     /// From here on vectors are made by this model; by none while it is not known.
-    pub fn set_model(&self, model: Option<(String, usize)>) -> Result<()> {
+    pub fn set_model(&self, model: Option<Model>) -> Result<()> {
         let b = &mut *self.book.lock();
         b.model = model;
-        for g in b.open.values() {
-            match &b.model {
-                Some((name, dims)) => g.ix.set_model(name, *dims)?,
-                None => g.ix.no_model(),
+        for a in &b.apps {
+            if let Some(g) = b.open.get(&a.id) {
+                b.set_model(&g.ix, &a.wishes)?;
             }
         }
         Ok(())
     }
-    pub fn model(&self) -> Option<(String, usize)> {
-        self.book.lock().model.clone()
+    /// The model there is now, and whether an app's texts may be given to it (the user's may).
+    pub fn model(&self, app: Option<&str>) -> Option<(Model, bool)> {
+        let b = self.book.lock();
+        let m = b.model.clone()?;
+        let suits = b.apps.iter().filter(|a| Some(a.id.as_str()) == app).all(|a| m.suits(&a.wishes));
+        Some((m, suits))
     }
 
     /// Opens all of them, to go on with what was still to be learned when Crowl ended.
@@ -353,8 +396,8 @@ mod tests {
     fn closes_what_rests_and_forgets_who_is_gone() {
         let d = tempfile::tempdir().unwrap();
         let all = Guests::new(d.path().into(), Config::default());
-        let key = all.connect("plants", "Plants", Value::Null).unwrap().unwrap();
-        all.connect("stamps", "Stamps", Value::Null).unwrap();
+        let key = all.connect("plants", "Plants", Wishes::default()).unwrap().unwrap();
+        all.connect("stamps", "Stamps", Wishes::default()).unwrap();
         assert_eq!(all.whose(&key).as_deref(), Some("plants"));
         put(&all.get("plants").unwrap(), "fern", "Water it twice a week.");
         all.look_after(now()).unwrap();
@@ -368,7 +411,7 @@ mod tests {
         all.look_after(now() + REST + 1).unwrap();
         assert!(all.open().is_empty() && all.list()[0]["items"] == 1);
         // while something is to be learned, it stays open
-        all.set_model(Some(("test".into(), 64))).unwrap();
+        all.set_model(Some(Model { name: "test".into(), dims: 64, here: true })).unwrap();
         all.go_on();
         all.look_after(now() + REST + 1).unwrap();
         assert_eq!(all.open().iter().map(|g| g.id.as_str()).collect::<Vec<_>>(), ["plants"]);
@@ -397,7 +440,7 @@ mod tests {
         let ways: [fn(PathBuf); 3] = [|p| write(p, &[0xa5; 40_000]), |p| write(p, b""), |p| std::fs::remove_dir_all(p).unwrap()];
         for (n, lose) in ways.into_iter().enumerate() {
             let all = begin();
-            let key = all.connect("plants", "Plants", Value::Null).unwrap().unwrap();
+            let key = all.connect("plants", "Plants", Wishes::default()).unwrap().unwrap();
             put(&all.get("plants").unwrap(), "fern", "Water it twice a week.");
             all.look_after(now()).unwrap();
             drop(all);
