@@ -167,7 +167,7 @@ fn items(here: &Here, t: &Talk, about: &About, first: usize) -> (Vec<Found>, usi
         }
         chars += turn.text.chars().count();
     }
-    let folder = shown(here, &t.folder);
+    let folder = here.shown(Path::new(&t.folder));
     let mut all = vec![];
     for (n, from) in starts.iter().enumerate() {
         let to = starts.get(n + 1).copied().unwrap_or(t.turns.len());
@@ -247,18 +247,10 @@ fn passages(turns: &[Turn], assistant: &str) -> Vec<Part> {
     parts
 }
 
-/// "/Users/me/code/x" as "~/code/x".
-fn shown(here: &Here, folder: &str) -> String {
-    match Path::new(folder).strip_prefix(&here.home) {
-        Ok(p) if p.as_os_str().is_empty() => "~".into(),
-        Ok(p) => format!("~/{}", p.to_string_lossy().replace('\\', "/")),
-        Err(_) => folder.into(),
-    }
-}
 
 fn left_out(here: &Here, how: &AppSource, t: &Talk) -> bool {
     let name = t.folder.rsplit(['/', '\\']).next().unwrap_or("");
-    t.inner || skipped(how, &[&t.title, &t.folder, &shown(here, &t.folder), name])
+    t.inner || skipped(how, &[&t.title, &t.folder, &here.shown(Path::new(&t.folder)), name])
 }
 
 /// Hands in the items of a talk that was read as a whole. Those that stayed the same are only named.

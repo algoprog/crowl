@@ -28,6 +28,11 @@ impl Home {
     pub fn here(&self) -> Here {
         Here::made_up(self.dir.path(), self.os)
     }
+    /// It as it stands in an address: "/Users/me", on Windows "/c%3A/Users/me".
+    pub fn in_address(&self) -> String {
+        let home = slashes(&self.dir.path().to_string_lossy());
+        if home.starts_with('/') { home } else { format!("/{}%3A{}", home[..1].to_lowercase(), &home[2..]) }
+    }
     pub fn path(&self, p: &str) -> PathBuf {
         let p = self.dir.path().join(p);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -46,6 +51,11 @@ impl Home {
     pub fn reader(&self, id: &str) -> Box<dyn Reader> {
         readers_in(&self.here(), None).into_iter().find(|r| r.id() == id).unwrap_or_else(|| panic!("no reader {id}"))
     }
+}
+
+/// A path with "/" between its parts, as everywhere but on Windows.
+pub fn slashes(p: &str) -> String {
+    p.replace('\\', "/")
 }
 
 /// What Crowl keeps, with what the last reading did to it.

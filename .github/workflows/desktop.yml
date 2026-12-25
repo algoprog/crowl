@@ -89,6 +89,8 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # also when a test fails: the parts by others are built all the same, which is most of the time
+        with: { cache-on-failure: true }
       # Ubuntu 22.04: what is built there runs on every Linux that is newer
       - name: What Linux needs to build it, a screen to open it on, and what reads the words in pictures
         if: runner.os == 'Linux'

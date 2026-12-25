@@ -313,7 +313,7 @@ fn podcasts_and_voice_memos() {
     let s = rounds(&h, "apple-voice-memos", || c.execute_batch("UPDATE ZCLOUDRECORDING SET ZEVICTIONDATE = 5 WHERE ZUNIQUEID = 'V2'; UPDATE ZCLOUDRECORDING SET ZENCRYPTEDTITLE = 'Song idea' WHERE ZUNIQUEID = 'V1'; INSERT INTO ZCLOUDRECORDING VALUES ('V3', 'y.m4a', 'Lecture', NULL, 1, 1, NULL)").unwrap());
     s.did(&["V1", "V3"], &["V2"]);
     assert_eq!((s.get("V1").title.as_str(), &s.get("V1").extra["duration"]), ("Song idea", &json!(61.5)));
-    assert!(s.get("V1").open.ends_with("Recordings/20260301 120000-AB.m4a"));
+    assert!(slashes(&s.get("V1").open).ends_with("Recordings/20260301 120000-AB.m4a"));
 }
 
 #[test]
@@ -368,7 +368,7 @@ fn obsidian_vaults() {
     assert_eq!((s.put.len(), s.gone.len(), words(s.titled("Shed")).as_str()), (2, 1, "a door and two windows"));
     let f = s.titled("Garden");
     assert_eq!((f.place.as_str(), f.created, &f.extra["tags"], pictures(f)), ("My Vault / Projects", Some(T), &json!(["green", "spring"]), vec!["plan.png".to_string(), "shed one.jpg".into()]));
-    assert!(words(f).starts_with("# Beds") && f.open.starts_with("obsidian://open?path=%2F") && f.open.ends_with("My%20Vault%2FProjects%2FGarden.md"));
+    assert!(words(f).starts_with("# Beds") && f.open.starts_with(if cfg!(windows) { "obsidian://open?path=C%3A" } else { "obsidian://open?path=%2F" }) && f.open.replace("%5C", "%2F").ends_with("My%20Vault%2FProjects%2FGarden.md"));
     // a vault, or a folder in it, left out
     let (r, mut s) = (h.reader("obsidian"), s);
     s.read(&*r, &AppSource { skip: vec!["projects".into()], ..Default::default() });

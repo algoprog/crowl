@@ -482,7 +482,7 @@ mod tests {
     #[test]
     fn home_folder_both_ways() {
         let p = expand("~/Documents/a.pdf");
-        assert!(p.is_absolute() && short(&p.to_string_lossy()) == "~/Documents/a.pdf");
+        assert!(p.is_absolute() && short(&p.to_string_lossy()).replace('\\', "/") == "~/Documents/a.pdf");
         assert_eq!(expand("/tmp/~x"), PathBuf::from("/tmp/~x"));
     }
 }

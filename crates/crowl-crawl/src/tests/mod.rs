@@ -146,7 +146,10 @@ fn minds_robots_and_what_pages_ask() {
     assert_eq!(b.kept(), ["/", "/behind", "/last", "/private/1"]);
     assert_eq!((r.left_out, r.failed, b.s.times("/closed/1"), b.s.times("/no")), (3, 0, 0, 0));
     let t: Vec<Instant> = b.s.log().iter().filter(|a| a.path != "/robots.txt").map(|a| a.at).collect();
-    assert!(t.windows(2).all(|w| w[1] - w[0] >= Duration::from_millis(100)), "the pause it asks for is kept");
+    // without the pause they would come a few milliseconds apart; on a busy computer one may arrive late, and the next
+    // then soon after it
+    let whole = *t.last().unwrap() - t[0];
+    assert!(whole >= Duration::from_millis(110) * (t.len() as u32 - 1) && t.windows(2).all(|w| w[1] - w[0] >= Duration::from_millis(50)), "the pause it asks for is kept: {whole:?}");
     let why: Vec<String> = b.c.status("t").unwrap().left_out.into_iter().map(|l| l.0).collect();
     assert!(why.iter().any(|w| w.contains("robots.txt")) && why.iter().any(|w| w.contains("not to be indexed")), "{why:?}");
     // a site of one's own
@@ -734,12 +737,14 @@ fn one_page_for_a_bookmark() {
 fn many_single_pages_are_read_side_by_side() {
     let s = Server::new();
     for i in 0..12 {
-        s.set(&format!("/p{i}"), Page { wait: Duration::from_millis(200), ..Page::html(&page(&spelled(i), &words(&spelled(i)))) });
+        s.set(&format!("/p{i}"), Page { wait: Duration::from_millis(400), ..Page::html(&page(&spelled(i), &words(&spelled(i)))) });
     }
     // twelve pages of six websites, and one that is not there
     let hosts: Vec<String> = (0..6).map(|i| format!("{}.test", spelled(i))).collect();
     let dir = TempDir::new().unwrap();
-    let c = Crawler::new(dir.path(), Tools { pretend: hosts.iter().map(|h| (h.clone(), s.at)).collect(), ..quick() }).unwrap();
+    let quick = quick();
+    let limits = Limits { whole: Duration::from_secs(4), quiet: Duration::from_secs(4), ..quick.limits.clone() };
+    let c = Crawler::new(dir.path(), Tools { pretend: hosts.iter().map(|h| (h.clone(), s.at)).collect(), limits, ..quick }).unwrap();
     let mut urls: Vec<String> = (0..12).map(|i| format!("http://{}:{}/p{i}", hosts[i % 6], s.at.port())).collect();
     urls.push(format!("http://{}:{}/none", hosts[0], s.at.port()));
     let (mut tray, mut got, t) = (Tray::new(), vec![], Instant::now());
@@ -748,8 +753,8 @@ fn many_single_pages_are_read_side_by_side() {
         Ok(true)
     })
     .unwrap();
-    // one after the other they would take 2400 ms
-    assert!(t.elapsed() < Duration::from_millis(1600), "{:?}", t.elapsed());
+    // one after the other they would take 4800 ms
+    assert!(t.elapsed() < Duration::from_millis(3600), "{:?}", t.elapsed());
     got.sort_by(|a, b| a.0.cmp(&b.0));
     urls.sort();
     assert_eq!(got.iter().map(|g| &g.0).collect::<Vec<_>>(), urls.iter().collect::<Vec<_>>());

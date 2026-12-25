@@ -120,8 +120,10 @@ fn thunderbird_reads_on_from_where_it_was() {
     h.write(&format!("{p}/ImapMail/imap.x.org/INBOX.sbd/Work"), mbox("d", "At work", "x", "0000"));
     h.write(&format!("{p}/ImapMail/imap.x.org/Trash"), mbox("e", "Thrown away", "x", "0001"));
     h.write(&format!("{p}/ImapMail/imap.x.org/msgFilterRules.dat"), "From x");
-    h.write(&format!("{p}/Mail/Local Folders/Notes/cur/1772366400.a:2,FS"), simple("f", "In a file of its own", "x"));
-    h.write(&format!("{p}/Mail/Local Folders/Notes/cur/1772366400.b:2,ST"), simple("g", "Deleted there", "x"));
+    // a name on Windows has no ":"
+    let sign = if cfg!(windows) { ';' } else { ':' };
+    h.write(&format!("{p}/Mail/Local Folders/Notes/cur/1772366400.a{sign}2,FS"), simple("f", "In a file of its own", "x"));
+    h.write(&format!("{p}/Mail/Local Folders/Notes/cur/1772366400.b{sign}2,ST"), simple("g", "Deleted there", "x"));
     h.db(&format!("{p}/abook.sqlite"), "CREATE TABLE properties(card TEXT, name TEXT, value TEXT); INSERT INTO properties VALUES ('1', 'PrimaryEmail', 'Bo@x.org'), ('1', 'DisplayName', 'Bo Berg')");
     let (r, how, mut s) = (h.reader("thunderbird"), AppSource::default(), Shelf::default());
     assert_eq!(r.access(), Access::Ready);

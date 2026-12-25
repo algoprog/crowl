@@ -199,7 +199,7 @@ fn photos_with_albums_people_and_places() {
     assert_eq!(words, "Ice cream by the river\nwith Ana Li\nRome, Lazio, Italy\nalbum: Italy 🇮🇹");
     assert_eq!((&f.extra["where"], &f.extra["only_in_icloud"], &f.extra["lat"]), (&json!("Rome, Lazio, Italy"), &json!(true), &json!(41.9)));
     let f = s.get("P2");
-    assert!(matches!(&f.parts[0], Part::Picture { media: Media::File(p), page: true, .. } if p.ends_with("originals/B/P2.jpeg")));
+    assert!(matches!(&f.parts[0], Part::Picture { media: Media::File(p), page: true, .. } if slashes(p).ends_with("originals/B/P2.jpeg")));
     assert!(!f.extra.contains_key("lat"));
     let v = s.get("P5");
     assert_eq!((v.kind, v.title.as_str(), &v.extra["duration"], words_of(v)), (Some(Kind::Video), "Waves", &json!(12.5), "Waves".to_string()));

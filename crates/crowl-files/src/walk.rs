@@ -198,6 +198,14 @@ const BATCH: usize = 64;
 /// Not the version the walk sees: what stood in the way may be gone the next time, and the file still the same.
 const AGAIN: &str = "-again";
 
+/// The one path to a file or folder that is there, without links. Windows writes it in a form that no program shows and
+/// few open ("\\?\C:\x", "\\?\UNC\server\x"): here it is as people know it.
+fn real(p: &Path) -> Option<PathBuf> {
+    let p = p.canonicalize().ok()?;
+    let usual = p.to_str().and_then(|s| s.strip_prefix(r"\\?\")).map(|s| s.strip_prefix(r"UNC\").map_or(s.into(), |s| format!(r"\\{s}")));
+    Some(usual.map_or(p, PathBuf::from))
+}
+
 /// What is left out, as a pattern for the folder it is looked for in. The whole path of a file or a folder that is there
 /// means just that one, whatever signs are in its name.
 fn within(root: &Path, typed: &str) -> String {
@@ -205,7 +213,7 @@ fn within(root: &Path, typed: &str) -> String {
     if !at.is_absolute() {
         return typed.into();
     }
-    let there = at.canonicalize().ok();
+    let there = real(&at);
     let Some(rest) = there.as_deref().unwrap_or(&at).strip_prefix(root).ok().or(at.strip_prefix(root).ok()) else { return typed.into() };
     let mut p = String::new();
     for part in rest.components() {
@@ -223,13 +231,7 @@ fn within(root: &Path, typed: &str) -> String {
 impl FilesReader {
     pub fn new(cfg: Files, ix: Indexing, tools: Arc<Tools>) -> FilesReader {
         // the same folder twice, or one inside another, is walked once
-        let mut roots: Vec<PathBuf> = cfg.folders.iter().filter(|f| !f.trim().is_empty()).map(|f| config::expand(f.trim())).collect();
-        for r in &mut roots {
-            if let Ok(real) = r.canonicalize() {
-                // Windows writes real paths in a form no program shows
-                *r = real.to_str().and_then(|s| s.strip_prefix(r"\\?\")).filter(|s| !s.starts_with("UNC")).map(PathBuf::from).unwrap_or(real);
-            }
-        }
+        let mut roots: Vec<PathBuf> = cfg.folders.iter().filter(|f| !f.trim().is_empty()).map(|f| config::expand(f.trim())).map(|f| real(&f).unwrap_or(f)).collect();
         roots.sort();
         roots.dedup();
         let all = roots.clone();
@@ -440,8 +442,7 @@ impl FilesReader {
                 continue;
             }
             // a watcher may name a folder by another way to it ("/var" and "/private/var" on a Mac)
-            let real = p.parent().and_then(|d| d.canonicalize().ok()).zip(p.file_name()).map(|(d, n)| d.join(n));
-            let p = if self.roots.iter().any(|r| p.starts_with(r)) { p.clone() } else { real.unwrap_or(p.clone()) };
+            let p = if self.roots.iter().any(|r| p.starts_with(r)) { p.clone() } else { p.parent().and_then(real).zip(p.file_name()).map_or(p.clone(), |(d, n)| d.join(n)) };
             let Some(root) = self.roots.iter().find(|r| p.starts_with(r)) else { continue };
             if p == *root {
                 sure &= root.is_dir();
@@ -747,17 +748,17 @@ mod tests {
     #[test]
     fn what_is_left_out_by_its_whole_path() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = real(dir.path()).unwrap();
         std::fs::create_dir(root.join("Old [2019]")).unwrap();
-        std::fs::write(root.join("Old [2019]/plan *.txt"), "x").unwrap();
+        std::fs::write(root.join("Old [2019]/plan [b].txt"), "x").unwrap();
         let out = |typed: &str, path: &str| {
             let mut b = GitignoreBuilder::new(&root);
             b.add_line(None, &within(&root, typed)).unwrap();
             b.build().unwrap().matched_path_or_any_parents(root.join(path), false).is_ignore()
         };
         let whole = |p: &str| root.join(p).to_string_lossy().into_owned();
-        assert!(out(&whole("Old [2019]/plan *.txt"), "Old [2019]/plan *.txt"));
-        assert!(!out(&whole("Old [2019]/plan *.txt"), "Old [2019]/plan b.txt"));
+        assert!(out(&whole("Old [2019]/plan [b].txt"), "Old [2019]/plan [b].txt"));
+        assert!(!out(&whole("Old [2019]/plan [b].txt"), "Old [2019]/plan b.txt"));
         assert!(out(&whole("Old [2019]"), "Old [2019]/plan b.txt") && !out(&whole("Old [2019]"), "New/Old [2019]"));
         // with signs that stand for something, and by name as ever
         assert!(out(&whole("New/*.txt"), "New/a.txt") && !out(&whole("New/*.txt"), "New/a.md") && out("*.tmp", "New/a.tmp") && !out("/elsewhere/a.txt", "a.txt"));

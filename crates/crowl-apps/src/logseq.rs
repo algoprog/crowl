@@ -1,5 +1,6 @@
 //! Logseq's graphs: folders of Markdown, read by a recipe. Which folders they are is known only from the names of the
-//! files that Logseq keeps about them ("logseq_local_++Users++me++notes.transit"), which a recipe cannot say.
+//! files that Logseq keeps about them ("logseq_local_++Users++me++notes.transit", on Windows
+//! "logseq_local_C+3A+++Users++me++notes.transit"), which a recipe cannot say.
 
 use std::path::PathBuf;
 
@@ -40,7 +41,7 @@ impl Logseq {
             .iter()
             .filter_map(|f| {
                 let name = f.file_stem()?.to_string_lossy().into_owned();
-                let path = name.strip_prefix("logseq_local_")?.replace("++", "/");
+                let path = name.strip_prefix("logseq_local_")?.replace("+3A+", ":").replace("++", "/");
                 Some(PathBuf::from(percent_encoding::percent_decode_str(&path).decode_utf8_lossy().into_owned()))
             })
             // a made-up home never leads outside itself

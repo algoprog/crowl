@@ -86,6 +86,15 @@ impl Here {
         }
     }
 
+    /// "/Users/me/code/x" as "~/code/x".
+    pub fn shown(&self, folder: &Path) -> String {
+        match folder.strip_prefix(&self.home) {
+            Ok(p) if p.as_os_str().is_empty() => "~".into(),
+            Ok(p) => format!("~/{}", p.to_string_lossy().replace('\\', "/")),
+            Err(_) => folder.to_string_lossy().into_owned(),
+        }
+    }
+
     /// The files and folders a pattern stands for ("~/x/*/y.db"), in order of name. Letters match in either case.
     pub fn find(&self, pattern: &str) -> Vec<PathBuf> {
         // the home folder's own name may hold a character that means something in a pattern

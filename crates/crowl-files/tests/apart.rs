@@ -166,7 +166,8 @@ fn main() {
     }
 
     // a program that ends, and one that never answers
-    let dead = Tools::new(None, Some(vec!["/usr/bin/false".into()]));
+    let program = |on_windows: &[&str], elsewhere: &[&str]| Some(if cfg!(windows) { on_windows } else { elsewhere }.iter().map(std::ffi::OsString::from).collect());
+    let dead = Tools::new(None, program(&["cmd.exe", "/c", "exit", "1"], &["/usr/bin/false"]));
     let r = read_bytes(&all[0].1, "a.docx", "", &dead, &ix).unwrap();
     assert!(r.parts.is_empty() && r.kind.is_some() && r.warning.as_deref() == Some("It could not be read and may be damaged, so it is found by its name only."), "{:?}", r.warning);
     if cfg!(target_os = "macos") {
@@ -175,7 +176,7 @@ fn main() {
         assert!(look(&one, d.path(), 360, &dead).is_err() && to_keep(&kinds[0].1, &dead).is_none());
     }
     ok("a helper that dies costs the file, not the app");
-    let slow = Tools::new(None, Some(vec!["/bin/sleep".into(), "60".into()])).limited(Limits { seconds: 1, ..Default::default() });
+    let slow = Tools::new(None, program(&["ping.exe", "-n", "60", "127.0.0.1"], &["/bin/sleep", "60"])).limited(Limits { seconds: 1, ..Default::default() });
     let t = Instant::now();
     let r = read_bytes(&all[0].1, "a.docx", "", &slow, &ix).unwrap();
     assert!(t.elapsed().as_secs() < 10 && r.warning.as_deref() == Some("It took too long to read, so it is found by its name only."), "{:?}", r.warning);

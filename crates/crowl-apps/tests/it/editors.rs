@@ -9,7 +9,7 @@ use crate::kit::*;
 #[test]
 fn projects_of_vs_code_and_its_family() {
     let h = Home::new();
-    let home = h.here().home.to_string_lossy().into_owned();
+    let home = h.in_address();
     h.path("code/my shop/x");
     h.path("code/old/x");
     let address = |p: &str| format!("file://{home}/{}", p.replace(' ', "%20"));
@@ -28,7 +28,7 @@ fn projects_of_vs_code_and_its_family() {
     assert_eq!(s.names().len(), 3);
     let f = s.titled("my shop");
     assert_eq!((f.kind, f.place.as_str(), f.used.is_some(), &f.extra["editors"]), (Some(Kind::Folder), "~/code", true, &json!(["VS Code", "Cursor"])));
-    assert_eq!(f.open, format!("vscode://file{home}/code/my%20shop"));
+    assert_eq!(f.open, format!("vscode://file{}/code/my%20shop", home.replace("%3A", ":")));
     assert_eq!((s.titled("app").open.as_str(), &s.titled("app").extra["computer"]), ("vscode://vscode-remote/ssh-remote%2Bbox/srv/app", &json!("box")));
     s.quiet(&*r, &how);
     // two are gone, one is new, and one is no longer opened in Cursor
@@ -53,7 +53,7 @@ fn projects_of_jetbrains() {
     let (r, how, mut s) = (h.reader("jetbrains-projects"), AppSource::default(), Shelf::default());
     s.read(&*r, &how);
     assert_eq!((s.names().len(), s.titled("a & b").used, &s.titled("a & b").extra["editor"]), (2, Some(T + 5), &json!("PyCharm")));
-    assert!(s.titled("net").open.ends_with("/code/net"));
+    assert!(slashes(&s.titled("net").open).ends_with("/code/net"));
     s.quiet(&*r, &how);
     std::fs::remove_file(h.path(f)).unwrap();
     h.path("code/neu/x");
@@ -92,7 +92,7 @@ fn commands_typed_in_four_shells() {
 fn logseq_graphs() {
     let h = Home::new();
     let g = h.path("notes/my graph/pages/x").parent().unwrap().parent().unwrap().to_path_buf();
-    h.write(&format!(".logseq/graphs/logseq_local_{}.transit", g.to_string_lossy().replace('/', "++")), "");
+    h.write(&format!(".logseq/graphs/logseq_local_{}.transit", slashes(&g.to_string_lossy()).replace('/', "++").replace(':', "+3A+")), "");
     h.write(".logseq/graphs/logseq_local_++nowhere.transit", "");
     h.write("notes/my graph/pages/work___plans.md", "- call Ana 📞");
     h.write("notes/my graph/journals/2026_03_01.md", "- rain");

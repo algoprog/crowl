@@ -141,10 +141,7 @@ impl Reader for Editors {
             }
             let mut f = Found::new(Kind::Folder, key.clone(), title);
             f.open = p.open;
-            f.place = path.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-            if let Ok(d) = path.parent().unwrap_or(path).strip_prefix(&self.here.home) {
-                f.place = if d.as_os_str().is_empty() { "~".into() } else { format!("~/{}", d.to_string_lossy()) };
-            }
+            f.place = path.parent().map(|d| self.here.shown(d)).unwrap_or_default();
             f.extra.insert("editor".into(), json!(p.editor));
             if editors.len() > 1 {
                 f.extra.insert("editors".into(), json!(editors));

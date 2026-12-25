@@ -11,7 +11,7 @@ use crowl_files::{FilesReader, Tools};
 use make::*;
 
 fn put(root: &Path, name: &str, b: impl AsRef<[u8]>) -> PathBuf {
-    let f = root.join(name);
+    let f = root.join(name.replace('/', std::path::MAIN_SEPARATOR_STR));
     std::fs::create_dir_all(f.parent().unwrap()).unwrap();
     std::fs::write(&f, b).unwrap();
     f
@@ -27,13 +27,17 @@ fn reader(c: Files) -> FilesReader {
 
 /// Names below the folder, in order.
 fn names(t: &Tray, root: &Path) -> Vec<String> {
-    t.items.keys().map(|k| k.strip_prefix(&*root.to_string_lossy()).unwrap_or(k).trim_start_matches('/').to_string()).collect()
+    let mut all: Vec<String> = t.items.keys().map(|k| k.strip_prefix(&*root.to_string_lossy()).unwrap_or(k).replace('\\', "/").trim_start_matches('/').to_string()).collect();
+    all.sort();
+    all
 }
 
 fn folder() -> (tempfile::TempDir, PathBuf) {
     // not hidden, as the usual ".tmp" would be
     let d = tempfile::Builder::new().prefix("crowl").tempdir().unwrap();
     let p = d.path().canonicalize().unwrap();
+    // as Windows writes it everywhere else
+    let p = p.to_str().unwrap().strip_prefix(r"\\?\").map_or(p.clone(), PathBuf::from);
     (d, p)
 }
 
@@ -55,10 +59,10 @@ fn what_is_found_and_what_is_left_out() {
     let mut t = Tray::new();
     assert_eq!(t.read(&reader(c.clone()), &AppSource::default()).unwrap(), Done::Whole);
     assert_eq!(names(&t, &root), ["Old.pages", "a.txt", "big.txt", "deep", "deep/er", "deep/er/b.md", "work", "work/important.log", "work/keep.txt", "🌊 sea.txt"]);
-    let get = |n: &str| &t.items[&*root.join(n).to_string_lossy()];
+    let get = |n: &str| &t.items[&*root.join(n.replace('/', std::path::MAIN_SEPARATOR_STR)).to_string_lossy()];
     assert_eq!((get("deep").kind, get("deep").title.as_str()), (Some(Kind::Folder), "deep"));
     let b = get("deep/er/b.md");
-    assert!(b.place.ends_with("deep/er") && b.open == b.ext && b.size == 5 && b.modified.is_some() && b.created.is_some());
+    assert!(b.place.replace('\\', "/").ends_with("deep/er") && b.open == b.ext && b.size == 5 && b.modified.is_some() && b.created.is_some());
     // too large: by name
     assert!(get("big.txt").parts.is_empty() && get("big.txt").kind == Some(Kind::Document));
     // hidden files and those a .gitignore names, when asked for

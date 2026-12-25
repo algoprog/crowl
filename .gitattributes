@@ -1,0 +1,2 @@
+# The same line endings on every system: tests read some of these files, and Windows would change them.
+* text=auto eol=lf

@@ -258,7 +258,7 @@ fn cursor_talks_of_old_and_new_versions() {
 fn copilot_chat_in_both_forms() {
     let h = Home::of(Os::Linux);
     let dir = ".config/Code/User/workspaceStorage/w1";
-    h.write(&format!("{dir}/workspace.json"), json!({"folder": format!("file://{}", code(&h))}).to_string());
+    h.write(&format!("{dir}/workspace.json"), json!({"folder": format!("file://{}/code/shop", h.in_address())}).to_string());
     let ask = |q: &str, a: Value| json!({"requestId": q, "timestamp": T, "message": {"text": q}, "response": a});
     h.write(&format!("{dir}/chatSessions/a.json"), json!({"sessionId": "a", "creationDate": T, "lastMessageDate": T + 5, "customTitle": "Names", "requests": [ask("Rename it?", json!([{"value": "In "}, {"kind": "inlineReference", "inlineReference": {"path": "/x/names.ts"}}, {"value": " I did."}, {"kind": "thinking", "value": "hm"}]))]}).to_string());
     let f = format!("{dir}/chatSessions/b.jsonl");
@@ -373,7 +373,7 @@ fn zed_threads() {
 fn continue_lm_studio_and_aider() {
     let h = Home::new();
     h.write(".continue/sessions/sessions.json", "[]");
-    h.write(".continue/sessions/c1.json", json!({"sessionId": "c1", "title": "New Session", "workspaceDirectory": format!("file://{}", code(&h)), "history": [{"message": {"role": "user", "content": [{"type": "text", "text": "Explain"}, {"type": "imageUrl"}]}}, {"message": {"role": "thinking", "content": "hm"}}, {"message": {"role": "assistant", "content": "It adds.", "toolCalls": [{"function": {"name": "run_terminal_command", "arguments": "{\"command\":\"ls\"}"}}]}}]}).to_string());
+    h.write(".continue/sessions/c1.json", json!({"sessionId": "c1", "title": "New Session", "workspaceDirectory": format!("file://{}/code/shop", h.in_address()), "history": [{"message": {"role": "user", "content": [{"type": "text", "text": "Explain"}, {"type": "imageUrl"}]}}, {"message": {"role": "thinking", "content": "hm"}}, {"message": {"role": "assistant", "content": "It adds.", "toolCalls": [{"function": {"name": "run_terminal_command", "arguments": "{\"command\":\"ls\"}"}}]}}]}).to_string());
     let mut s = Shelf::default();
     first(&mut s, &h, "continue");
     assert_eq!((s.get("c1").title.as_str(), s.get("c1").place.as_str(), words(s.get("c1")).as_str()), ("Explain", "~/code/shop", "Me: Explain\nContinue: It adds.\n$ ls"));
