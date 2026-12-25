@@ -26,7 +26,6 @@ test('the first steps go on where they were, and later a start opens the search'
     await until('the window', async () => shown(c).length)
     assert.deepEqual(shown(c), ['settings.html#welcome/1'])
     await press(p, 'Go on')
-    await press(p, 'Go on')
     await press(p, 'Start searching').catch(e => assert.match(String(e), /window is gone/))
     await until('the search', async () => shown(c).includes('index.html'))
     await until('it to be remembered', async () => kept<{ welcomed?: boolean }>(c, 'window.json').welcomed)

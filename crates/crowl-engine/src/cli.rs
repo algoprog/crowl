@@ -90,7 +90,7 @@ pub fn run(dir: &Path, mut a: Vec<String>) -> Result<()> {
                 } else {
                     let mb = |k: &str| v["size"][k].as_f64().unwrap_or(0.0) / 1048576.0;
                     println!("{} items, {} passages", v["items"], v["passages"]);
-                    println!("waiting: {} for the word index, {} for the meaning model ({})", v["waiting"]["words"], v["waiting"]["vectors"], v["model"]["state"].as_str().unwrap_or(""));
+                    println!("waiting: {} for the word index, {} for search by meaning ({})", v["waiting"]["words"], v["waiting"]["vectors"], v["model"]["state"].as_str().unwrap_or(""));
                     println!("on the disk: texts {:.1} MB, words {:.1} MB, vectors {:.1} MB, pictures {:.1} MB", mb("texts"), mb("words"), mb("vectors"), mb("pictures"));
                 }
             }

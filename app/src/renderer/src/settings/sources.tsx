@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import type { Kind, Source, Told } from '@shared/types'
 import { Kept, api, app, config, get, post, set, status, trouble, useTold } from '../lib/app'
-import { KINDS, ago, many } from '../lib/say'
+import { KINDS, ago, many, readying } from '../lib/say'
 import { Icon } from '../parts/bits'
 import { Eyes, Glyph } from '../parts/glyphs'
 import { Bar, Choose, Count, Field, Group, Pick, Row, Some, Sure, Toggle, Words } from './fields'
@@ -117,14 +117,21 @@ export function Overview({ go }: { go: (part: string) => void }) {
   const s = useSources(), st = status.use()
   const on = s?.filter(x => x.on || x.items > 0) ?? []
   const off = s?.filter(x => !x.on && !x.items && x.access.state !== 'absent' && x.sort !== 'files' && x.id !== 'downloads') ?? []
-  const wait = st?.waiting.vectors ?? 0
+  const wait = st?.waiting.vectors ?? 0, part = st?.model
+  const now = !st || !part ? ''
+    : st.hold === 'paused' ? 'Paused. What is there can be searched, nothing new comes in.'
+    : st.reading ? 'Reading what is new.'
+    : part.state === 'missing' ? `${part.download.error ? `Crowl is not quite ready: ${part.download.error} It tries again by itself.` : `${readying(st)}.`} Search by words works already.`
+    : part.state === 'failed' ? `${part.error} Search by words works.`
+    : wait > 0 ? `${many(wait, 'passage')} still to learn${st.hold === 'battery' ? ', once the computer is plugged in' : ''}. Search by words works already.`
+    : 'All up to date.'
   return (
     <>
       <div className="tell">
         <Eyes size={58} look={st?.reading ? 0.7 : 0} />
         <div>
           <h2>{!st ? 'One moment' : st.items ? many(st.items, 'item') : 'Nothing to search yet'}</h2>
-          <p>{!st ? '' : st.hold === 'paused' ? 'Paused. What is there can be searched, nothing new comes in.' : st.reading ? 'Reading what is new.' : wait > 0 ? `${many(wait, 'passage')} still to learn${st.hold === 'battery' ? ', once the computer is plugged in' : ''}. Search by words works already.` : 'All up to date.'}</p>
+          <p>{now}</p>
         </div>
         {st?.hold === 'paused' ? <button type="button" className="btn p" onClick={() => void post('/v1/pause', { minutes: 0 })}><Glyph of="play" size={15} />Go on</button> : <button type="button" className="btn quiet" onClick={() => void post('/v1/pause', { minutes: 60 })}><Glyph of="pause" size={15} />Pause for an hour</button>}
       </div>

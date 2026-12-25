@@ -133,7 +133,8 @@ export interface Status {
   waiting: { vectors: number; words: number }
   reading: boolean
   hold: 'ending' | 'paused' | 'battery' | null
-  model: { state: string; error: string; missing: string[]; download: Fetching }
+  /** What search by meaning needs. Crowl fetches it by itself. */
+  model: { state: 'off' | 'missing' | 'resting' | 'loading' | 'ready' | 'failed'; error: string; download: Fetching }
   /** The small browser that can be fetched; none for this kind of computer. */
   obscura: { here: boolean; version: string; size: number; download: Fetching } | null
   size: { texts: number; words: number; vectors: number; pictures: number }

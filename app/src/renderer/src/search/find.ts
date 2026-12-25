@@ -26,7 +26,7 @@ export interface Found {
   /** Of all tabs, also while one is picked. */
   groups: [Group, number][]
   took: number
-  /** Only words were compared so far: the meaning model is still loading. */
+  /** Only words were compared so far: search by meaning is still starting. */
   half: boolean
   error: string
 }

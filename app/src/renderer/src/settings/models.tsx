@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Category, Kind, Llm } from '@shared/types'
-import { api, app, config, get, post, set, status, trouble, wrong } from '../lib/app'
-import { KINDS, bytes, many } from '../lib/say'
+import { api, config, get, post, set, trouble, wrong } from '../lib/app'
+import { KINDS } from '../lib/say'
 import { Glyph } from '../parts/glyphs'
-import { Bar, Choose, Count, Field, Group, Pick, Row, Slide, Some, Sure, Toggle } from './fields'
+import { Choose, Count, Field, Group, Pick, Row, Slide, Some, Sure, Toggle } from './fields'
 
 // ---- a key, kept in the system's own keychain
 
@@ -15,98 +15,6 @@ function Secret({ name, label, onSet }: { name: string; label: string; onSet?: (
   if (has === null) return null
   if (has && !edit) return <><span className="ok"><Glyph of="key" size={14} />In your keychain</span><button type="button" className="btn quiet" onClick={() => setEdit(true)}>Replace</button><Sure ask="Remove it?" run={() => void keep('')}>Remove</Sure></>
   return <><input className="txt" type="password" autoComplete="off" aria-label={label} placeholder="Paste the key" value={v} onChange={e => setV(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && v.trim()) void keep(v) }} /><button type="button" className="btn" disabled={!v.trim()} onClick={() => void keep(v)}>Keep</button></>
-}
-
-// ---- meaning
-
-export const LICENCE = 'https://creativecommons.org/licenses/by-nc/4.0/'
-/** The state of the model that finds by meaning, with its download. */
-export function ModelState({ first }: { first?: boolean }) {
-  const s = status.use(), c = config.use()
-  if (!s || !c) return null
-  const m = s.model, d = m.download, jina = String(c.meaning.repo).startsWith('jinaai/')
-  const line = d.running ? `Downloading, ${bytes(d.done)} of ${bytes(d.all)}`
-    : d.error && m.missing.length ? d.error
-    : m.state === 'missing' ? 'Not on this computer yet'
-    : m.state === 'off' ? 'Switched off: Crowl finds by words only'
-    : m.state === 'failed' || m.error ? m.error || 'It does not start'
-    : m.state === 'resting' ? 'Ready, and resting: it wakes with your next search'
-    : m.state === 'loading' ? 'Starting'
-    : 'Ready'
-  return (
-    <div className="model">
-      <span className={`dot ${m.state === 'ready' || m.state === 'resting' ? 'ok' : d.running || m.state === 'loading' ? 'busy' : ''}`} />
-      <div>
-        <b>{jina ? 'Jina Embeddings v5.1 omni nano' : String(c.meaning.model)}</b>
-        <p>{line}</p>
-        {d.running && <Bar part={d.done / Math.max(1, d.all)} />}
-        {(m.state === 'missing' || first) && jina && <p className="lic">By Jina AI, free for uses that do not earn money (<button type="button" className="link" onClick={() => void app.openAddress(LICENCE)}>CC BY-NC 4.0</button>). For business use, ask Jina AI for a licence, or choose another model {first ? 'in the settings' : 'below'}.</p>}
-      </div>
-      {d.running ? <button type="button" className="btn quiet" onClick={() => void post('/v1/model', { do: 'stop' }).catch(trouble)}>Stop</button>
-        : m.missing.length > 0 && c.meaning.with === 'local' ? <button type="button" className="btn p" onClick={() => void post('/v1/model', { do: 'fetch' }).catch(trouble)}>{d.error ? 'Try again' : 'Agree and download'}</button> : null}
-    </div>
-  )
-}
-
-const BITS = [[1, '1 bit'], [2, '2 bits'], [4, '4 bits'], [8, '8 bits']] as const
-export function Meaning() {
-  const c = config.use(), s = status.use()
-  if (!c) return null
-  const m = c.meaning as unknown as { with: string; repo: string; model: string; vision: string; model_path: string; vision_path: string; gpu: boolean; rest_minutes: number; query_prefix: string; passage_prefix: string; dims: number; bits: number; search: string; quick_from: number; api: { base_url: string; model: string; key: string; pictures: boolean }; about: Record<string, boolean> }
-  const ix = c.indexing as { photo_tokens: number; page_tokens: number; passages: string; passage: number; overlap: number; page_pictures: number }
-  const put = (p: Partial<typeof m>) => void set({ meaning: p } as never)
-  const n = s?.passages ?? 0, dims = m.dims || 768, each = dims * m.bits / 8 + 8
-  return (
-    <>
-      <p className="hint">This model turns words and pictures into meaning, so that “the place we rented by the sea” finds a booking that says neither. It runs on this computer, and nothing you have leaves it.</p>
-      {m.with === 'local' && <ModelState />}
-      <Group>
-        <Row name="Find by meaning"><Pick label="Find by meaning" now={m.with} set={v => put({ with: v })} of={[['local', 'On this computer'], ['api', 'On a server'], ['off', 'Off']]} /></Row>
-        {m.with === 'api' && (
-          <>
-            <Row name="Server" hint="One that speaks OpenAI’s embeddings, such as vLLM or Ollama"><Field label="Server" now={m.api.base_url} set={base_url => void set({ meaning: { api: { base_url } } })} kind="url" wide /></Row>
-            <Row name="Model"><Field label="Model" now={m.api.model} set={model => void set({ meaning: { api: { model } } })} wide /></Row>
-            <Row name="Key" hint="When the server wants one"><Secret name={m.api.key || 'meaning'} label="Key" onSet={() => { if (!m.api.key) void set({ meaning: { api: { key: 'meaning' } } }) }} /></Row>
-            <Row name="It takes pictures too"><Toggle on={m.api.pictures} set={pictures => void set({ meaning: { api: { pictures } } })} label="It takes pictures too" /></Row>
-          </>
-        )}
-      </Group>
-      {m.with !== 'off' && (
-        <>
-          <Group title="Room it takes" hint="With 2 bits the order of results is nearly as good as with whole numbers, in a sixteenth of the room. Another choice here means learning everything again.">
-            <Row name="Each number kept in"><Pick label="Bits" now={m.bits} set={bits => put({ bits })} of={BITS} /></Row>
-            <Row name="Numbers for each passage" hint="Fewer is smaller and quicker, and a little less exact"><Choose label="Numbers for each passage" now={String(m.dims)} set={v => put({ dims: Number(v) })} of={[['0', 'All of them'], ['512', '512'], ['256', '256'], ['128', '128']]} /></Row>
-            <Row name={n ? `Your ${many(n, 'passage')}` : 'A million passages'} hint={n ? `A million would take ${bytes(each * 1e6)}` : undefined}><b className="fig">{bytes(each * (n || 1e6))}</b></Row>
-          </Group>
-          <Group title="What it is told">
-            <Row name="Beside the text of each item" hint="So that “the email from Anna last spring” can be found by meaning too" under={<div className="some" role="group" aria-label="Beside the text">{([['kind', 'What it is'], ['source', 'Where it is from'], ['place', 'Its folder or chat'], ['people', 'People'], ['date', 'Date'], ['category', 'Category']] as const).map(([k, name]) => <button type="button" key={k} aria-pressed={m.about[k]} onClick={() => void set({ meaning: { about: { [k]: !m.about[k] } } })}>{name}</button>)}</div>} />
-            <Row name="Long documents" hint="Cut into passages, so that the right page is found"><Pick label="Long documents" now={ix.passages} set={passages => void set({ indexing: { passages } })} of={[['auto', 'By their build'], ['length', 'By length only']]} /></Row>
-            <Row name="A passage has at most"><Count label="Characters of a passage" now={ix.passage} set={passage => void set({ indexing: { passage } })} min={200} max={20000} unit="characters" /></Row>
-            <Row name="How closely it looks at a photo"><Pick label="Photos" now={ix.photo_tokens} set={photo_tokens => void set({ indexing: { photo_tokens } })} of={[[256, 'Quickly'], [384, 'Normal'], [768, 'Closely']]} /></Row>
-            <Row name="How closely it looks at a page"><Pick label="Pages" now={ix.page_tokens} set={page_tokens => void set({ indexing: { page_tokens } })} of={[[512, 'Quickly'], [1024, 'Normal'], [2048, 'Closely']]} /></Row>
-          </Group>
-          {m.with === 'local' && (
-            <Group title="How it runs">
-              <Row name="Use the graphics chip" hint="Much quicker, and the rest of the computer stays free"><Toggle on={m.gpu} set={gpu => put({ gpu })} label="Use the graphics chip" /></Row>
-              <Row name="Give its memory back" hint="After so long without a search or anything new"><Choose label="Give its memory back" now={String(m.rest_minutes)} set={v => put({ rest_minutes: Number(v) })} of={[['5', 'After 5 minutes'], ['20', 'After 20 minutes'], ['60', 'After an hour'], ['0', 'Never']]} /></Row>
-            </Group>
-          )}
-          <details className="fold">
-            <summary>Another model</summary>
-            <Group hint="Any embedding model in GGUF form that llama.cpp can run, from Hugging Face or from this computer. Pictures need a model with a picture part (mmproj).">
-              <Row name="On Hugging Face"><Field label="Repository" now={m.repo} set={repo => put({ repo })} wide mono /></Row>
-              <Row name="Model file"><Field label="Model file" now={m.model} set={model => put({ model })} wide mono /></Row>
-              <Row name="Picture file"><Field label="Picture file" now={m.vision} set={vision => put({ vision })} hint="None: words only" wide mono /></Row>
-              <Row name="Or a file here"><Field label="Path of the model" now={m.model_path} set={model_path => put({ model_path })} hint="/path/to/model.gguf" wide mono /></Row>
-              <Row name="Its picture file"><Field label="Path of the picture file" now={m.vision_path} set={vision_path => put({ vision_path })} hint="/path/to/mmproj.gguf" wide mono /></Row>
-              <Row name="Before a question"><Field label="Before a question" now={m.query_prefix} set={query_prefix => put({ query_prefix })} mono /></Row>
-              <Row name="Before a passage"><Field label="Before a passage" now={m.passage_prefix} set={passage_prefix => put({ passage_prefix })} mono /></Row>
-            </Group>
-          </details>
-        </>
-      )}
-    </>
-  )
 }
 
 // ---- answers and labels
@@ -191,7 +99,7 @@ function Labels({ models }: { models: (readonly [string, string])[] }) {
   return (
     <>
       <Group title="Categories and keywords" hint="Every item gets a category and a few keywords. Search by them (“money from May”), and see them in the preview.">
-        <Row name="Made by"><Pick label="Made by" now={l.with} set={v => put({ with: v })} of={[['meaning', 'The meaning model'], ['llm', 'The language model'], ['off', 'Nobody']]} /></Row>
+        <Row name="Made by"><Pick label="Made by" now={l.with} set={v => put({ with: v })} of={[['meaning', 'Crowl itself'], ['llm', 'The language model'], ['off', 'Nobody']]} /></Row>
         {l.with === 'llm' && !c.llm.on && <p className="bad pad">Switch on “Answer questions” above and choose a model first.</p>}
         {l.with === 'llm' && c.llm.on && models.length > 0 && <Row name="A smaller model for this" hint="It is asked once for every item"><Choose label="Model for labels" now={c.llm.label_model} set={label_model => void set({ llm: { label_model } })} of={[['', 'The same as for answers'], ...models]} wide /></Row>}
         {l.with !== 'off' && <Row name="Keywords"><Toggle on={l.keywords} set={keywords => put({ keywords })} label="Keywords" /></Row>}

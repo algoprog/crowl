@@ -131,7 +131,7 @@ test('a result can be looked at, copied, dragged and compared', async () => {
   if (process.platform === 'darwin') { await act('quick look'); await noted('look', 'crane plan.md') }
   await drag('.left .row')
   await noted('drag', 'crane plan.md', 'with a picture')
-  // without the meaning model: by the words they share
+  // without search by meaning: by the words they share
   await act('find similar')
   await c.search.until('/^Like crane plan\\.md/.test(document.querySelector(".field .chip")?.innerText)')
   await c.search.until('document.querySelectorAll(".left .row").length > 0')
@@ -191,9 +191,9 @@ test('the wall shows pictures by their shape, and narrows them', async () => {
 })
 
 test('a pasted picture is a question, when pictures can be compared', async () => {
-  // without the meaning model this is said, and nothing breaks
+  // where they cannot, this is said, and nothing breaks
   await c.search.run(`(() => { const d = new DataTransfer(); d.items.add(new File([Uint8Array.from(atob('${picture(64, 64, [200, 30, 30]).toString('base64')}'), x => x.charCodeAt(0))], 'red.png', { type: 'image/png' })); dispatchEvent(new ClipboardEvent('paste', { clipboardData: d })) })()`)
-  await c.search.until('/meaning model/.test(document.querySelector(".foot").innerText)')
+  await c.search.until('/Searching with a picture is switched off/.test(document.querySelector(".foot").innerText)')
   await wait(100)
   await c.search.run('document.querySelector(".foot .bad").click()')
 })

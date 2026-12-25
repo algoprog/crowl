@@ -100,12 +100,16 @@ pub struct Engine {
     pub around: Mutex<Around>,
     asked_at: AtomicI64,
     paused_until: AtomicI64,
+    /// The user has not chosen yet what may be read.
+    untold: AtomicBool,
     status_changed: AtomicBool,
     index_changed: AtomicBool,
     events: broadcast::Sender<String>,
     /// Something to tell the first who listens.
     pub news: Mutex<Option<String>>,
-    pub model_files: Fetching,
+    model_files: Fetching,
+    /// The model's files are not asked for again before this, after they did not come through.
+    fetch_after: AtomicI64,
     pub obscura: Fetching,
     pub on: Handle,
 }
@@ -155,6 +159,8 @@ impl Engine {
             around: Mutex::default(),
             asked_at: AtomicI64::new(0),
             paused_until: AtomicI64::new(if waiting { Millis::MAX } else { 0 }),
+            untold: AtomicBool::new(waiting),
+            fetch_after: AtomicI64::new(0),
             status_changed: AtomicBool::new(true),
             index_changed: AtomicBool::new(true),
             events: broadcast::channel(256).0,
@@ -279,6 +285,7 @@ impl Engine {
     /// Sets the meaning model up as the settings say, and opens the vectors made with it.
     pub fn set_meaning(self: &Arc<Self>) {
         let c = self.ix.config();
+        self.fetch_after.store(0, Ordering::Relaxed);
         *self.recent.lock() = Recent::default();
         let new = Meaning::new(&c.meaning, &self.models(), self.on.clone()).unwrap_or_else(|e| {
             self.tell("trouble", json!(said(&e)));
@@ -301,34 +308,61 @@ impl Engine {
             None => {
                 // it has to be loaded to know: not while somebody waits
                 let e = self.clone();
-                std::thread::spawn(move || match m.dims() {
-                    Ok(d) => {
-                        _ = e.ix.store.set(&key, &d.to_string());
-                        open(&e, d);
-                        e.tell_status();
+                std::thread::spawn(move || {
+                    for n in 0u32.. {
+                        match m.dims() {
+                            Ok(d) => {
+                                _ = e.ix.store.set(&key, &d.to_string());
+                                open(&e, d);
+                                e.tell_status();
+                                return;
+                            }
+                            // said once, and tried again later and later: memory may be free then, a server be up
+                            Err(err) if n == 0 => e.tell("trouble", json!(said(&err))),
+                            Err(_) => {}
+                        }
+                        for _ in 0..30 << n.min(6) {
+                            std::thread::sleep(Duration::from_secs(1));
+                            if e.ending.is() || !e.meaning().is_some_and(|now| Arc::ptr_eq(&now, &m)) {
+                                return;
+                            }
+                        }
                     }
-                    Err(err) => e.tell("trouble", json!(said(&err))),
                 });
             }
         }
     }
 
-    /// Fetches the model's files, in the background.
+    /// Fetches the model's files that are not here, in the background. Called again and again: after a pause it goes
+    /// on where it stopped, and after a failure it waits a while. It begins before the user has chosen what may be
+    /// read, because it says nothing of theirs.
     pub fn fetch_model(self: &Arc<Self>) {
-        if !self.model_files.begin() {
+        let c = self.ix.config();
+        let held = |e: &Engine| e.ending.is() || e.paused() && !e.untold.load(Ordering::Relaxed);
+        if held(self) || now() < self.fetch_after.load(Ordering::Relaxed) || models::missing(&c.meaning, &self.models()).is_empty() || !self.model_files.begin() {
             return;
         }
         let e = self.clone();
         self.on.spawn(async move {
-            let c = e.ix.config();
             let r = models::fetch(&e.web, &c.meaning, &e.models(), |p| {
                 e.tell_status();
-                e.model_files.far(p) && !e.ending.is()
+                e.model_files.far(p) && !held(&e)
             })
             .await;
-            e.model_files.end(r);
-            let f = e.clone();
-            _ = tokio::task::spawn_blocking(move || f.set_meaning()).await;
+            match &r {
+                Ok(()) => {
+                    let f = e.clone();
+                    _ = tokio::task::spawn_blocking(move || f.set_meaning()).await;
+                }
+                Err(err) => e.fetch_after.store(now() + if err.is::<models::Damaged>() { 24 * 3_600_000 } else { 5 * 60_000 }, Ordering::Relaxed),
+            }
+            if held(&e) {
+                // not a failure: the user wants it to wait
+                e.fetch_after.store(0, Ordering::Relaxed);
+                e.model_files.end(Ok(()));
+            } else {
+                e.model_files.end(r);
+            }
             e.tell_status();
         });
     }
@@ -381,7 +415,10 @@ impl Engine {
     /// Looks at a picture somebody searches with. Gives back the name to search for it by.
     pub fn look(&self, bytes: &[u8]) -> Result<String> {
         self.asked_at.store(now(), Ordering::Relaxed);
-        let m = self.meaning().filter(|m| m.sees()).context("Searching with a picture needs the meaning model with its picture part. Set it up in Settings, under Meaning.")?;
+        let m = self.meaning().filter(|m| m.sees()).with_context(|| match models::missing(&self.ix.config().meaning, &self.models()).is_empty() {
+            true => "Searching with a picture is switched off in the settings file.",
+            false => "Crowl is still getting ready to search with pictures. Try again in a few minutes.",
+        })?;
         let name = format!("{:016x}", crowl_core::model::hash64(&[&base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes)]));
         if self.recent.lock().by.contains_key(&picture_key(&name)) {
             return Ok(name);
@@ -429,6 +466,7 @@ impl Engine {
     }
     /// Nothing is read or indexed until then. 0 goes on.
     pub fn pause(&self, until: Millis) {
+        self.untold.store(false, Ordering::Relaxed);
         self.paused_until.store(until, Ordering::Relaxed);
         self.board.wake();
         self.bell.ring();
@@ -537,7 +575,7 @@ impl Engine {
             "waiting": {"vectors": vectors, "words": words},
             "reading": self.board.reading(),
             "hold": self.hold().filter(|h| *h != "searching"),
-            "model": {"state": state, "error": why, "missing": models::missing(&c.meaning, &self.models()), "download": self.model_files.now()},
+            "model": {"state": state, "error": why, "download": self.model_files.now()},
             "obscura": crowl_crawl::obscura_release().map(|d| json!({"here": self.obscura_dir().join(OBSCURA).is_file(), "version": d.version, "size": d.size, "download": self.obscura.now()})),
             "size": {"texts": size[0], "words": size[1], "vectors": size[2], "pictures": size[3]},
             "settings_file": self.settings_file(),

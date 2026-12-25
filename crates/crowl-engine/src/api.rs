@@ -107,7 +107,6 @@ pub fn router(e: Arc<Engine>, token: &str, port: u16) -> Router {
         .route("/v1/ingest/{source}", post(ingest))
         .route("/v1/known", post(known))
         .route("/v1/connect", post(connect))
-        .route("/v1/model", post(model))
         .route("/v1/obscura", post(obscura))
         .route("/v1/llm/models", post(llm_models))
         .route("/v1/llm/try", post(llm_try))
@@ -392,14 +391,6 @@ async fn connect(State(e): E, Json(c): Json<Connect>) -> Got {
     Ok(Json(json!({"name": name})))
 }
 
-async fn model(State(e): E, Json(d): Json<Do>) -> Got {
-    match d.what.as_str() {
-        "fetch" => e.fetch_model(),
-        "stop" => e.model_files.stop(),
-        _ => return Err(bad("“fetch” or “stop”")),
-    }
-    Ok(Json(json!({})))
-}
 async fn obscura(State(e): E, Json(d): Json<Do>) -> Got {
     match d.what.as_str() {
         "fetch" => e.fetch_obscura(),
@@ -432,7 +423,9 @@ struct Pause {
 }
 async fn pause(State(e): E, Json(p): Json<Pause>) -> Got {
     e.pause(if p.minutes < 0 { Millis::MAX } else if p.minutes == 0 { 0 } else { now() + p.minutes * 60_000 });
-    if p.minutes != 0 {
+    if p.minutes == 0 {
+        e.fetch_model();
+    } else {
         e.board.stop_all();
     }
     Ok(Json(json!({})))

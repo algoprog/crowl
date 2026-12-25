@@ -67,7 +67,7 @@ export function Storage() {
         <Row name="Speed" hint="How much of the computer it may take for reading and learning"><Pick label="Speed" now={ix.speed} set={speed => void set({ indexing: { speed } })} of={[['gentle', 'Gentle'], ['normal', 'Normal'], ['fast', 'Fast']]} /></Row>
         <Row name="Wait while on battery" hint="Searching works as always"><Toggle on={ix.pause_on_battery} set={pause_on_battery => void set({ indexing: { pause_on_battery } })} label="Wait while on battery" /></Row>
       </Group>
-      <Group title="Privacy" hint="Everything Crowl knows is in one folder on this computer. It sends nothing about you or your things anywhere. The only exceptions are the ones you set up yourself: a language model or a meaning model on a server, the websites and accounts it reads for you, and the one download of the meaning model.">
+      <Group title="Privacy" hint="Everything Crowl knows is in one folder on this computer. It sends nothing about you or your things anywhere. The only exceptions are the ones you set up yourself: a language model on a server, and the websites and accounts it reads for you. What its search needs is downloaded once, and says nothing about you.">
         <Row name="Forget what I opened and picked" hint="Results are then ordered as on the first day"><Sure ask="Forget all of it?" run={() => void post('/v1/forget-use').catch(trouble)}>Forget</Sure></Row>
       </Group>
       <Group title="About">
@@ -81,7 +81,7 @@ export function Storage() {
 
 type Told = [name: string, type: string, about: string]
 interface Explained { groups: [string, string, Told[]][]; plain: Config }
-const PART: Record<string, string> = { look: 'Look and keys', ranking: 'Order of results', indexing: 'Reading', meaning: 'Meaning', files: 'Files', browsers: 'Browsers', llm: 'Language model', labels: 'Categories and keywords', ask: 'Answers', 'meaning.api': 'Meaning, on a server', 'meaning.about': 'Meaning, what it is told' }
+const PART: Record<string, string> = { look: 'Look and keys', ranking: 'Order of results', indexing: 'Reading', files: 'Files', browsers: 'Browsers', llm: 'Language model', labels: 'Categories and keywords', ask: 'Answers' }
 const spoken = (s: string) => s.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase())
 const at = (o: unknown, path: string): unknown => path.split('.').reduce<unknown>((v, k) => (v as Record<string, unknown> | undefined)?.[k], o)
 const patch = (path: string, v: unknown) => path.split('.').reduceRight<unknown>((inner, k) => ({ [k]: inner }), v)
@@ -96,7 +96,8 @@ export function Everything() {
     const out: { part: string; path: string; type: string; about: string }[] = []
     const walk = (of: string, before: string) => { for (const [name, type, about] of by.get(of)?.[2] ?? []) { const path = before ? `${before}.${name}` : name; if (by.has(type)) walk(type, path); else out.push({ part: before, path, type, about: about.replace(/\s+/g, ' ').trim() }) } }
     walk('Config', '')
-    return out
+    // how it searches by meaning is Crowl's own matter
+    return out.filter(s => !s.path.startsWith('meaning.'))
   }, [e])
   if (!c || !e) return null
   const words = find.toLowerCase().split(/\s+/).filter(Boolean)

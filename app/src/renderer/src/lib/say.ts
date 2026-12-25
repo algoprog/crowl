@@ -1,4 +1,4 @@
-import type { Group, Hit, Item, Kind, Why } from '@shared/types'
+import type { Group, Hit, Item, Kind, Status, Why } from '@shared/types'
 import { config } from './app'
 
 export const GROUPS: Record<Group, string> = { files: 'Files', pictures: 'Pictures', messages: 'Messages', mail: 'Mail', web: 'Web', notes: 'Notes', sessions: 'AI sessions', people: 'People', apps: 'Apps' }
@@ -87,6 +87,9 @@ export function why(w: Why): string {
     case 'source': return 'you put this source first'
   }
 }
+
+/** How far Crowl is with fetching what it does not come with. */
+export const readying = ({ model: { download: d } }: Status) => (d.all ? `Getting ready, ${Math.floor(100 * d.done / d.all)}%` : 'Getting ready')
 
 /** The passage's place in words of the window: "page 3" of twelve. */
 export const pageOf = (place: string) => { const n = /\bpage (\d+)\b/i.exec(place)?.[1]; return n ? Number(n) : null }

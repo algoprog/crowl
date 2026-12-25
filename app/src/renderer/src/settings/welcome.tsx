@@ -1,16 +1,15 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { Told } from '@shared/types'
-import { app, config, KEYS_HINT, set, status, useTold } from '../lib/app'
+import { app, config, KEYS_HINT, set, useTold } from '../lib/app'
 import { keys } from '../lib/say'
 import { Icon } from '../parts/bits'
 import { Eyes, Glyph } from '../parts/glyphs'
 import { Group, Keys, Row, Toggle } from './fields'
-import { ModelState } from './models'
 import { Allow, turn, useSources } from './sources'
 
-const STEPS = ['Hello', 'What to search', 'Meaning', 'Your key'] as const
+const STEPS = ['Hello', 'What to search', 'Your key'] as const
 
-/** The first steps: what to look through, the model, and the key that opens Crowl. The window's address says which one is
+/** The first steps: what to look through, and the key that opens Crowl. The window's address says which one is
  *  shown, so that it goes on there when Crowl has to be started again for a permission. */
 export function Welcome({ at, to, done }: { at: number; to: (n: number) => void; done: (then: 'settings' | 'search') => void }) {
   const n = Math.min(at, STEPS.length - 1), last = n === STEPS.length - 1
@@ -21,8 +20,7 @@ export function Welcome({ at, to, done }: { at: number; to: (n: number) => void;
       <div className="step" key={n}>
         {n === 0 && <Hello />}
         {n === 1 && <Places />}
-        {n === 2 && <Model />}
-        {n === 3 && <Key />}
+        {n === 2 && <Key />}
       </div>
       <footer>
         {n > 0 ? <button type="button" className="btn quiet" onClick={() => to(n - 1)}>Back</button> : <button type="button" className="btn quiet" onClick={() => end('settings')}>I will set it up myself</button>}
@@ -67,18 +65,6 @@ function Places() {
       {browsers.length > 0 && <Group title="Browsers: history and bookmarks">{tiles(browsers)}</Group>}
       {sessions.length > 0 && <Group title="AI sessions">{tiles(sessions)}</Group>}
       <Allow of={here.filter(x => x.on)} />
-    </>
-  )
-}
-
-function Model() {
-  const s = status.use()
-  return (
-    <>
-      <h1>Find by meaning, and by picture</h1>
-      <p>A small model on this computer lets you find things without knowing the words: “the place by the sea” finds the booking, “a cat on a red sofa” finds the photo. It is downloaded once, about 360 MB.</p>
-      <Group><ModelState first /></Group>
-      <p className="hint">{s?.model.missing.length ? 'You can go on in the meantime, or leave it: Crowl then finds by words, and you can switch this on later.' : 'It is here. You can go on.'}</p>
     </>
   )
 }

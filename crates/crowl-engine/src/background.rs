@@ -200,6 +200,9 @@ pub fn minutes(e: Arc<Engine>) {
         {
             e.tell("status", s);
         }
+        if ticks % 60 == 1 {
+            e.fetch_model();
+        }
         if ticks.is_multiple_of(3) && e.index_to_tell() {
             e.tell("index", serde_json::json!(e.ix.changes()));
         }

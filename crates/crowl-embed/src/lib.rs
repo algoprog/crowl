@@ -135,7 +135,7 @@ fn c_path(p: &Path) -> Result<CString> {
 impl Weights {
     pub fn load(opts: Options) -> Result<Self> {
         start();
-        ensure!(opts.model.is_file(), "the embedding model is not at {}", opts.model.display());
+        ensure!(opts.model.is_file(), "there is no file at {}", opts.model.display());
         let path = c_path(&opts.model)?;
         let model = unsafe {
             let mut p = sys::llama_model_default_params();
@@ -174,7 +174,7 @@ impl Weights {
             p.pooling_type = sys::LLAMA_POOLING_TYPE_LAST;
             sys::llama_init_from_model(self.model.0, p)
         };
-        ensure!(!ctx.is_null(), "llama.cpp could not set up the embedding model (not enough memory?)");
+        ensure!(!ctx.is_null(), "it could not be set up (not enough memory?)");
         let mut e = Embedder { ctx, vision: None, weights: Weights { opts: opts.clone(), ..self.clone() } };
         if with_vision {
             e.load_vision()?;
@@ -238,8 +238,8 @@ impl Embedder {
         if self.vision.is_some() {
             return Ok(());
         }
-        let Some(file) = self.weights.opts.vision.clone() else { bail!("no picture part is set for this embedding model") };
-        ensure!(file.is_file(), "the picture part of the embedding model is not at {}", file.display());
+        let Some(file) = self.weights.opts.vision.clone() else { bail!("no picture part is set") };
+        ensure!(file.is_file(), "there is no file at {}", file.display());
         let path = c_path(&file)?;
         let v = unsafe {
             let mut p = sys::mtmd_context_params_default();
@@ -402,7 +402,7 @@ impl Embedder {
                 sys::llama_memory_clear(mem, true);
             }
             let rc = sys::llama_decode(self.ctx, b.raw());
-            ensure!(rc == 0, "the embedding model could not read {} tokens (code {rc})", b.pos.len());
+            ensure!(rc == 0, "{} tokens could not be read (code {rc})", b.pos.len());
         }
         Ok(())
     }
@@ -410,10 +410,10 @@ impl Embedder {
     fn answer(&self, seq: i32) -> Result<Vec<f32>> {
         let v = unsafe {
             let p = sys::llama_get_embeddings_seq(self.ctx, seq);
-            ensure!(!p.is_null(), "the embedding model gave no vector");
+            ensure!(!p.is_null(), "no vector came back");
             std::slice::from_raw_parts(p, self.weights.dims)
         };
-        ensure!(v.iter().all(|x| x.is_finite()), "the embedding model gave a broken vector");
+        ensure!(v.iter().all(|x| x.is_finite()), "a broken vector came back");
         Ok(unit(v))
     }
 }

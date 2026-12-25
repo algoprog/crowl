@@ -194,13 +194,6 @@ textarea.txt { display: block; resize: vertical; line-height: 1.5; user-select: 
 .tryit li span { min-width: 0; flex: 1; }
 .tryit li b { display: block; font-weight: 550; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tryit li small { display: block; color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.model { display: flex; align-items: center; gap: 14px; background: var(--raise); border-radius: 12px; padding: 15px 16px; }
-.box > .model { background: none; }
-.model > div { flex: 1; min-width: 0; }
-.model b { font-weight: 600; }
-.model p { color: var(--mut); font-size: 13px; }
-.model .lic { margin-top: 5px; max-width: 58ch; }
-.model .bar { margin-top: 8px; }
 .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--faint); }
 .dot.ok { background: var(--ok); }
 .dot.busy { background: var(--amber); }

@@ -55,10 +55,16 @@ jobs:
       # reads the words in pictures on Linux; the other two have a reader of their own
       - if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libclang-dev tesseract-ocr
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked --no-fail-fast
-      # the usual model and Obscura are still where Crowl downloads them from
-      - if: runner.os == 'Linux'
+      # all hints at once, not only those for the first part that has some
+      - name: Hints of the compiler
+        shell: bash
+        run: |
+          cargo clippy --workspace --all-targets --locked 2>&1 | tee "$RUNNER_TEMP/hints.txt"
+          ! grep -E '^(warning|error)' "$RUNNER_TEMP/hints.txt"
+      - if: ${{ !cancelled() }}
+        run: cargo test --workspace --locked --no-fail-fast
+      # what Crowl downloads is still where it looks for it
+      - if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: cargo test -p crowl-engine -p crowl-crawl --locked -- --ignored is_where
 
   app:

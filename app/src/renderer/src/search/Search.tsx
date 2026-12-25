@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Group, Hit, Remark, Source, Told } from '@shared/types'
 import { api, app, away, config, engine, get, settled, status, trouble, troubles, useLook, useTold, wrong } from '../lib/app'
-import { type Does, GROUPS, day, is, isFile, keyOf, keys, many, pressed } from '../lib/say'
+import { type Does, GROUPS, day, is, isFile, keyOf, keys, many, pressed, readying } from '../lib/say'
 import { Icon, Over } from '../parts/bits'
 import { Eyes, Glyph } from '../parts/glyphs'
 import { type Act, ActMenu, actsFor } from './Actions'
@@ -45,7 +45,7 @@ export function Search() {
   const pick = useCallback((id: number | null) => { before.current.moved = true; setSel(id) }, [])
   useEffect(() => {
     const was = before.current, same = was.asked === asked
-    // while the meaning model still loads only words are compared: the whole answer may begin with another one
+    // while search by meaning still starts only words are compared: the whole answer may begin with another one
     if (!same || (was.half && !was.moved) || !hits.some(h => h.item.id === sel)) setSel(hits[0]?.item.id ?? null)
     before.current = { asked, half: found.half, moved: same && was.moved }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -250,7 +250,7 @@ function Alone({ title, back }: { title: string; back: () => void }) {
     <div className="blank">
       <Eyes size={64} />
       <h3>Nothing is like “{title}”</h3>
-      <p>{s?.model.state === 'missing' || s?.model.state === 'off' ? 'Crowl looked for the words they share. With its search by meaning it also finds what says the same in other words, and pictures that look alike.' : 'Nothing else here comes near it.'}</p>
+      <p>{s?.model.state === 'missing' ? 'Crowl is still getting ready, and looked only for the words they share. Soon it also finds what says the same in other words, and pictures that look alike.' : 'Nothing else here comes near it.'}</p>
       <div className="row2"><button type="button" className="btn p" onClick={back}>Back to the search</button></div>
     </div>
   )
@@ -296,8 +296,7 @@ function Foot({ mode, n, took, half, picks, note, answered }: { mode: Mode; n: n
     : mode === 'ask' ? (answered ? <span className="local"><i className={by.here ? '' : 'away'} />{by.here ? `Answered on this computer with ${by.name}` : `Answered by ${by.name}, which gets the passages it reads`}</span> : <span />)
     : half ? <span>By words so far, the rest is loading</span>
     : what ? <span className="busy"><i />{what}</span>
-    : s?.model.download.running ? <span className="busy"><i />Fetching the model, {Math.round(100 * s.model.download.done / Math.max(1, s.model.download.all))}%</span>
-    : s?.model.state === 'missing' ? <button type="button" className="link" onClick={() => void app.settings('meaning')}>Set up search by meaning and by picture</button>
+    : s?.model.download.running ? <span className="busy"><i />{readying(s)}</span>
     : picks ? <span>{many(n, 'result')} in {Math.max(1, Math.round(took))} ms</span>
     : s && s.waiting.vectors > 0 ? <span className="busy"><i />{many(s.waiting.vectors, 'passage')} still to learn</span>
     : <span>{s ? many(s.items, 'item') : ''}</span>

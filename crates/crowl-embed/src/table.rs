@@ -28,7 +28,7 @@ impl TokenTable {
             let id = sys::gguf_find_tensor(g, name.as_ptr());
             let got = if id < 0 { None } else { Some((sys::gguf_get_data_offset(g) + sys::gguf_get_tensor_offset(g, id), sys::gguf_get_tensor_type(g, id), sys::gguf_get_tensor_size(g, id))) };
             sys::gguf_free(g);
-            let (at, kind, size) = got.context("the model file has no token table")?;
+            let (at, kind, size) = got.context("the file has no token table")?;
             ((at, size), kind)
         };
         let ((at, size), row_bytes) = (at, unsafe { sys::ggml_row_size(kind, dims as i64) });

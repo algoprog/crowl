@@ -54,7 +54,7 @@ try {
   const from = Date.now()
   let s = await ask<Status>('/v1/status'), told = 0, begun = 0
   for (; ; await wait(500), s = await ask<Status>('/v1/status')) {
-    if (s.model.missing.length || s.model.error) throw new Error(`The model cannot be used: ${s.model.error || `${s.model.missing.join(', ')} is not in ${models}`}`)
+    if (s.model.state === 'missing' || s.model.error) throw new Error(`The model cannot be used: ${s.model.error || `it is not in ${models}`}`)
     const all = s.items === corpus.length && !s.reading && !s.waiting.words
     if (all && !begun) begun = Date.now()
     if (all && !s.waiting.vectors) break

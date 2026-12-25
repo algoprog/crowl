@@ -13,7 +13,7 @@ test('on Linux it starts at login by a file of the desktop, and no longer when t
     atLogin(app, false, 'linux')
     assert.ok(!existsSync(file))
     atLogin(app, true, 'linux')
-    assert.match(readFileSync(file, 'utf8'), /^\[Desktop Entry\]\nType=Application\nName=Crowl\n[^]*\nExec="\/.*" --quiet\n/)
+    assert.match(readFileSync(file, 'utf8'), /^\[Desktop Entry\]\nType=Application\nName=Crowl\n[^]*\nExec="[^"]+" --quiet\n/)
     atLogin(app, false, 'linux')
     assert.ok(!existsSync(file))
   } finally { rmSync(at, { recursive: true }) }

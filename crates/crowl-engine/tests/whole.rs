@@ -26,11 +26,15 @@ impl Drop for Running {
 
 impl Running {
     fn start(dir: &Path) -> Running {
+        Running::with(dir, &[], &[])
+    }
+    fn with(dir: &Path, more: &[&str], envs: &[(&str, &str)]) -> Running {
         // a home of its own, so that nothing of this computer's user is looked at
         let home = dir.parent().unwrap().join("home");
         let mut c = Command::new(env!("CARGO_BIN_EXE_crowl-engine"));
         c.envs([("HOME", home.clone()), ("USERPROFILE", home.clone()), ("APPDATA", home.join("AppData/Roaming")), ("LOCALAPPDATA", home.join("AppData/Local")), ("XDG_CONFIG_HOME", home.join(".config")), ("XDG_DATA_HOME", home.join(".local/share"))]);
-        let mut child = c.args(["--data", dir.to_str().unwrap(), "serve", "--with-parent"]).env("CROWL_KEYS", "here").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        c.envs(envs.iter().copied());
+        let mut child = c.args(["--data", dir.to_str().unwrap(), "serve", "--with-parent"]).args(more).env("CROWL_KEYS", "here").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
         let v: Value = serde_json::from_str(&line).unwrap();
@@ -386,6 +390,62 @@ fn learns_texts_and_pictures_without_pauses() {
     let r = e.post("/v1/search", json!({"text": "beach"}));
     let first: Vec<&Value> = r["results"].as_array().unwrap().iter().take(6).collect();
     assert!(first.iter().all(|x| x["item"]["kind"] == "image" && x["why"].as_array().unwrap().iter().any(|w| w["why"] == "looks")), "{first:?}");
+}
+
+/// In the place of Hugging Face: has one file, sends it in small pieces, and tells from where on it was asked for.
+fn hub(all: Vec<u8>) -> (u16, Receiver<usize>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (to, asked) = channel();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let mut s = s.unwrap();
+            let lines: Vec<String> = BufReader::new(s.try_clone().unwrap()).lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
+            let from = lines.iter().find_map(|l| l.to_lowercase().strip_prefix("range: bytes=")?.trim_end_matches('-').parse().ok()).unwrap_or(0);
+            if !lines[0].contains(" /some/model/resolve/1/m.gguf ") {
+                _ = write!(s, "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                continue;
+            }
+            _ = write!(s, "HTTP/1.1 {}\r\ncontent-length: {}\r\nx-linked-size: {}\r\nconnection: close\r\n\r\n", if from > 0 { "206 Partial Content" } else { "200 OK" }, all.len() - from, all.len());
+            if lines[0].starts_with("GET") {
+                _ = to.send(from);
+                for piece in all[from..].chunks(20_000) {
+                    if s.write_all(piece).is_err() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        }
+    });
+    (port, asked)
+}
+
+#[test]
+fn fetches_what_it_needs_by_itself_and_waits_when_told_to() {
+    let all: Vec<u8> = (0..2_000_000u32).map(|n| (n.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+    let (port, asked) = hub(all.clone());
+    let d = folder(json!({"meaning": {"repo": "some/model@1", "model": "m.gguf", "vision": ""}}));
+    let (data, at) = (d.path().join("data"), format!("http://127.0.0.1:{port}"));
+    // the user has not even chosen yet what may be read
+    let e = Running::with(&data, &["--waiting"], &[("HF_ENDPOINT", &at)]);
+    let now = |e: &Running| e.get("/v1/status")["model"]["download"].clone();
+    e.until("the first piece", |e| now(e)["done"].as_u64() > Some(0));
+    assert!(e.titles("rent").is_empty() && e.get("/v1/status")["model"]["state"] == "missing");
+
+    e.post("/v1/pause", json!({"minutes": 60}));
+    e.until("it to stop", |e| now(e)["running"] == false);
+    assert_eq!(now(&e)["error"], "", "to wait is no failure");
+    let have = data.join("models/m.gguf.part").metadata().unwrap().len() as usize;
+    assert!(have > 0 && have < all.len() && !data.join("models/m.gguf").exists());
+
+    e.post("/v1/pause", json!({"minutes": 0}));
+    e.until("all of it", |_| data.join("models/m.gguf").is_file());
+    assert!(std::fs::read(data.join("models/m.gguf")).unwrap() == all);
+    assert_eq!(asked.try_iter().collect::<Vec<_>>(), [0, have], "it goes on from where it was");
+    // these bytes are nothing it could learn with: that is said, and all else works
+    e.until("the reason", |e| e.get("/v1/status")["model"]["state"] == "failed");
+    e.until("the files", |e| e.titles("rent") == ["lease.md"]);
 }
 
 #[test]

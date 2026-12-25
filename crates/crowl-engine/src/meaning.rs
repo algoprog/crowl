@@ -109,7 +109,7 @@ pub fn work() -> Result<()> {
                     // one of them upsets it: find out which, and do the others
                     let mut bad = vec![];
                     let all: Vec<Vec<f32>> = t.iter().enumerate().map(|(i, t)| slow.text(t).unwrap_or_else(|_| { bad.push(i); vec![0.0; dims] })).collect();
-                    ensure!(bad.len() < t.len(), "none of these passages could be read by the model");
+                    ensure!(bad.len() < t.len(), "none of these passages could be learned");
                     Ok((all.concat(), bad))
                 }),
                 What::Picture { before, after, width, height, squares } => RgbImage::from_raw(width, height, body).context("a picture of the wrong size").and_then(|p| slow.picture(&p, &before, &after, Detail::Tokens(squares))).map(|v| (v, vec![])),
@@ -195,7 +195,7 @@ impl Local {
     }
 
     fn launch(&self) -> Result<Running> {
-        let mut child = Command::new(&self.program[0]).args(&self.program[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().context("the meaning model could not be started")?;
+        let mut child = Command::new(&self.program[0]).args(&self.program[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().context("search by meaning could not be started")?;
         let mut input = BufWriter::new(child.stdin.take().context("no way in")?);
         let mut output = BufReader::new(child.stdout.take().context("no way out")?);
         let first = frames::write(&mut input, &self.start, &[]).and_then(|()| frames::read::<Told>(&mut output));
@@ -204,12 +204,12 @@ impl Local {
             Err(_) => {
                 _ = child.kill();
                 _ = child.wait();
-                bail!("The meaning model ended while it was loading. There may be too little free memory.");
+                bail!("Search by meaning could not start. There may be too little free memory.");
             }
         };
         if let Some(e) = told.error {
             _ = child.wait();
-            bail!(e);
+            bail!("Search by meaning could not start ({e}).");
         }
         let waiting: Arc<Mutex<HashMap<u64, SyncSender<(Told, Vec<u8>)>>>> = Default::default();
         let w = waiting.clone();
@@ -235,7 +235,7 @@ impl Local {
                 State::Failed(e, again) if Instant::now() < *again => bail!("{e}"),
                 State::Starting => {
                     if self.changed.wait_until(&mut s, until).timed_out() {
-                        bail!("The meaning model is still loading.");
+                        bail!("Search by meaning is still starting.");
                     }
                 }
                 _ => {
@@ -272,14 +272,14 @@ impl Local {
             }
             Err(RecvTimeoutError::Timeout) => {
                 r.waiting.lock().remove(&id);
-                bail!("The meaning model took too long.")
+                bail!("Search by meaning took too long.")
             }
             Err(RecvTimeoutError::Disconnected) => {
                 let mut s = self.state.lock();
                 if matches!(&*s, State::On(x) if Arc::ptr_eq(x, &r)) {
                     let n = self.ended.fetch_add(1, Ordering::Relaxed) + 1;
                     // ending once can be the fault of what it was given; again and again it is something else
-                    *s = if n < 5 { State::Off } else { State::Failed("The meaning model keeps ending.".into(), Instant::now() + Duration::from_secs(60 * n.min(30) as u64)) };
+                    *s = if n < 5 { State::Off } else { State::Failed("Search by meaning keeps breaking off.".into(), Instant::now() + Duration::from_secs(60 * n.min(30) as u64)) };
                 }
                 Err(anyhow!(Ended))
             }
@@ -292,7 +292,7 @@ impl Local {
 pub struct Ended;
 impl std::fmt::Display for Ended {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("The meaning model ended while it read this.")
+        f.write_str("Search by meaning broke off while it read this.")
     }
 }
 impl std::error::Error for Ended {}
@@ -403,7 +403,7 @@ impl Meaning {
             Meaning::Local(l) => {
                 let (t, b) = l.ask(What::Texts(texts), &[], Duration::from_secs(180))?;
                 let v = frames::floats(&b);
-                ensure!(t.dims > 0 && v.len() == n * t.dims, "the meaning model gave back too little");
+                ensure!(t.dims > 0 && v.len() == n * t.dims, "search by meaning gave back too little");
                 Ok(v.chunks_exact(t.dims).enumerate().map(|(i, v)| (!t.bad.contains(&i)).then(|| v.to_vec())).collect())
             }
             Meaning::Api(a) => {

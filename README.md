@@ -18,7 +18,7 @@ Everything in these pictures is made up. The photos are [by others](docs/picture
 
 ## Your data
 
-Everything is read and kept on your computer. Nothing is read before you switch it on. Crowl only reads: it never changes, sends or deletes anything of yours. It talks to the services you connect, to the websites you name, and to the language model you set, if any. It downloads its search model once from Hugging Face. There is no account and no tracking.
+Everything is read and kept on your computer. Nothing is read before you switch it on. Crowl only reads: it never changes, sends or deletes anything of yours. It talks to the services you connect, to the websites you name, and to the language model you set, if any. What its search by meaning needs is downloaded once, about 360 MB from huggingface.co, and that says nothing about you. There is no account and no tracking.
 
 ## Build it
 
@@ -72,4 +72,4 @@ How the code is written is in [docs/style.md](docs/style.md).
 
 Crowl is free software under the [GNU AGPL, version 3](LICENSE), with the additional terms in [NOTICE](NOTICE). It is also available under other terms, such as a commercial licence.
 
-The search model is not part of Crowl. The usual one, by Jina AI, is for non-commercial use (CC BY-NC 4.0). Crowl shows you its licence before it downloads it, and you can choose another model.
+The model behind the search by meaning is not part of Crowl: Crowl downloads it by itself when it first starts. It is by Jina AI and for non-commercial use ([CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)). For business use, ask Jina AI for a licence, or name another model under `meaning` in `settings.json`.

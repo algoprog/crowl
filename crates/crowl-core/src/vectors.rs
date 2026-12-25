@@ -591,8 +591,8 @@ unsafe fn count_neon(row: &[u8], ask: &[u8], bits: usize) -> (u32, u32) {
 unsafe fn count_avx2(row: &[u8], ask: &[u8], bits: usize) -> (u32, u32) {
     use std::arch::x86_64::*;
     let n = row.len();
-    debug_assert!(n % 8 == 0 && ask.len() == n * bits);
-    if n % 32 != 0 || n > 31 * 32 {
+    debug_assert!(n.is_multiple_of(8) && ask.len() == n * bits);
+    if !n.is_multiple_of(32) || n > 31 * 32 {
         return count_plain(row, ask, bits);
     }
     unsafe {

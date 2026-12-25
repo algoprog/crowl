@@ -287,7 +287,7 @@ settings! {
 
     /// Categories, keywords and one-line summaries.
     Labels {
-        /// "meaning" (by the meaning model, no other model needed), "llm" or "off".
+        /// "meaning" (by Crowl itself), "llm" (by the language model) or "off".
         with: String = "meaning".into(),
         categories: Vec<Category> = default_categories(),
         keywords: bool = true,
@@ -308,7 +308,7 @@ settings! {
         pictures: usize = 3,
         /// Offer questions that go on from an answer.
         follow_ups: bool = true,
-        /// Told to the model with each question.
+        /// Told to the language model with each question.
         instructions: String = String::new(),
     }
 

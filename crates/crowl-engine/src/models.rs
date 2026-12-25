@@ -1,5 +1,5 @@
-//! Fetches what Crowl does not come with, once the user has said yes: the meaning model from Hugging Face, and
-//! Obscura. Goes on where it stopped, and keeps a file only when it is exactly the published one.
+//! Fetches what Crowl does not come with: the meaning model from Hugging Face, by itself, and Obscura, once the user
+//! has said yes. Goes on where it stopped, and keeps a file only when it is exactly the published one.
 
 use std::io::Write;
 use std::path::Path;
@@ -55,6 +55,16 @@ impl Fetching {
     }
 }
 
+/// Something else arrived than what is published. Fetched again at once, it would most likely be the same.
+#[derive(Debug)]
+pub struct Damaged;
+impl std::fmt::Display for Damaged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The download arrived damaged.")
+    }
+}
+impl std::error::Error for Damaged {}
+
 /// The files the settings name that are not here yet.
 pub fn missing(c: &config::Meaning, models: &Path) -> Vec<String> {
     if c.with != "local" || !c.model_path.is_empty() {
@@ -63,20 +73,27 @@ pub fn missing(c: &config::Meaning, models: &Path) -> Vec<String> {
     [&c.model, &c.vision].into_iter().filter(|f| !f.is_empty() && !models.join(f).is_file()).cloned().collect()
 }
 
+/// Where models are fetched from. Hugging Face's own programs mind this name too, for a copy of it nearer by.
+fn hub() -> String {
+    std::env::var("HF_ENDPOINT").ok().filter(|h| !h.is_empty()).map_or_else(|| "https://huggingface.co".into(), |h| h.trim_end_matches('/').into())
+}
+
 /// Fetches what is missing. `on` hears how far it is and says whether to go on.
 pub async fn fetch(web: &reqwest::Client, c: &config::Meaning, models: &Path, mut on: impl FnMut(Progress) -> bool) -> Result<()> {
     std::fs::create_dir_all(models)?;
     let (repo, version) = c.repo.split_once('@').unwrap_or((&c.repo, "main"));
+    let hub = hub();
+    let name = hub.split_once("://").map_or(hub.as_str(), |h| h.1);
     let mut want = vec![];
     for file in missing(c, models) {
         ensure!(!file.contains(['/', '\\']) && !file.starts_with('.'), "{file} is not the name of a model file");
-        let url = format!("https://huggingface.co/{repo}/resolve/{version}/{file}");
+        let url = format!("{hub}/{repo}/resolve/{version}/{file}");
         // the hub says the size and the fingerprint of a large file before it sends one elsewhere for it
         let plain = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(30)).user_agent(crowl_crawl::AGENT).build()?;
-        let a = plain.head(&url).send().await.map_err(|e| anyhow!("Hugging Face does not answer: {}.", crate::llm::plain(&e)))?;
-        ensure!(a.status().is_success() || a.status().is_redirection(), "Hugging Face does not have {file} in {repo} (error {}).", a.status().as_u16());
+        let a = plain.head(&url).send().await.map_err(|e| anyhow!("{name} cannot be reached ({}).", crate::llm::plain(&e)))?;
+        ensure!(a.status().is_success() || a.status().is_redirection(), "{name} does not give it out (error {}).", a.status().as_u16());
         let h = |n: &str| a.headers().get(n).and_then(|v| v.to_str().ok()).map(|s| s.trim_matches('"').to_string());
-        let size: u64 = h("x-linked-size").or(h("content-length")).and_then(|s| s.parse().ok()).context("Hugging Face does not say how large the model is.")?;
+        let size: u64 = h("x-linked-size").or(h("content-length")).and_then(|s| s.parse().ok()).with_context(|| format!("{name} does not say how large it is."))?;
         want.push((file, url, size, h("x-linked-etag").filter(|e| e.len() == 64)));
     }
     let all: u64 = want.iter().map(|w| w.2).sum();
@@ -130,7 +147,7 @@ async fn whole(web: &reqwest::Client, url: &str, part: &Path, size: u64, sum: Op
         let p = part.to_path_buf();
         if tokio::task::spawn_blocking(move || fingerprint(&p)).await?? != sum {
             std::fs::remove_file(part)?;
-            bail!("The download arrived damaged. Try again.");
+            bail!(Damaged);
         }
     }
     Ok(())
@@ -226,7 +243,7 @@ mod tests {
 
         // another file under the same name is not taken, and the old one stays
         let other = Download { sha256: "0".repeat(64), url: server(bytes), ..it };
-        assert_eq!(fetch_program(&web, &other, &dir, |_| true).await.unwrap_err().to_string(), "The download arrived damaged. Try again.");
+        assert!(fetch_program(&web, &other, &dir, |_| true).await.unwrap_err().is::<Damaged>());
         assert!(dir.join("browser").is_file() && !d.path().join("tools/a.zip.part").exists());
     }
 
@@ -244,7 +261,7 @@ mod tests {
         })
         .await;
         assert_eq!(r.unwrap_err().to_string(), "Stopped.");
-        // the first steps and the readme say 360 MB
+        // the readme says 360 MB
         assert_eq!(all / 1_000_000, 360);
     }
 }

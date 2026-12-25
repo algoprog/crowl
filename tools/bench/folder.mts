@@ -62,7 +62,7 @@ try {
   for (;; await wait(200)) {
     const s = await e.ask<Status>('/v1/status')
     most = Math.max(most, e.memory())
-    if (models && (s.model.missing.length || s.model.error)) throw new Error(`The model cannot be used: ${s.model.error || `${s.model.missing.join(', ')} is not in ${models}`}`)
+    if (models && (s.model.state === 'missing' || s.model.error)) throw new Error(`The model cannot be used: ${s.model.error || `it is not in ${models}`}`)
     if (s.items < N || s.reading || s.waiting.words) continue
     words_after ||= e.since()
     if (!s.waiting.vectors) break

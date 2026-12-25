@@ -39,7 +39,7 @@ const nothingWrong = async () => assert.equal(await p.run('document.querySelecto
 
 test('every part opens, and nothing in it goes wrong', async () => {
   const all = await p.run<string[]>('[...document.querySelectorAll("nav button")].map(b => b.innerText.trim())')
-  assert.equal(all.length, 13)
+  assert.equal(all.length, 12)
   for (const name of all) {
     await go(name)
     await p.until('document.querySelector(".in").innerText.trim().length > 40')
@@ -288,6 +288,8 @@ test('a language model is found, tried with its key, and labels what is there', 
   await fill(p, 'Key', 'made-up-key')
   await press(p, 'Keep')
   await p.until('/In your keychain/.test(document.querySelector(".in").innerText)')
+  // the server says which it has
+  await p.until(`document.querySelector('select[aria-label="Model"] option[value="made-up"]')`)
   await put(p, 'Model', 'made-up')
   await keeps('the model', k => k.llm?.model === 'made-up' && k.llm.key === 'llm')
   // the key itself is in no file
@@ -346,8 +348,21 @@ test('the index is tidied, and what was picked forgotten', async () => {
   await nothingWrong()
 })
 
+test('how Crowl searches by meaning is its own matter: no page speaks of it', async () => {
+  const parts = await p.run<string[]>('[...document.querySelectorAll("nav button")].map(b => b.innerText)')
+  assert.ok(parts.length > 10 && !parts.includes('Meaning'), parts.join(', '))
+  for (const part of parts) {
+    await go(part)
+    await p.until('document.querySelector(".page .in")?.innerText.length > 40')
+    assert.doesNotMatch(await p.run<string>('document.body.innerText'), /jina|embedding|hugging|meaning model|search model/i, part)
+  }
+  assert.deepEqual(await p.run('[...document.querySelectorAll(".page code")].map(x => x.innerText).filter(x => x.startsWith("meaning"))'), [])
+  assert.ok(await p.run<number>('document.querySelectorAll(".page code").length') > 40)
+})
+
 test('the folder, the licences and the settings file open', async () => {
   const opened = (end: string) => until(end, async () => c.noted.some(n => n[0] === 'open' && n[1]!.endsWith(end)))
+  await go('Index and privacy')
   await press(p, 'Show the folder')
   await opened('/data')
   await press(p, 'Licences')
@@ -365,11 +380,9 @@ test('the first steps lead through, and stay away afterwards', async () => {
   await press(p, 'Add a folder')
   await until('the folder', async () => (await c.find('tram')).length === 1)
   await press(p, 'Go on')
-  await p.until('/Find by meaning, and by picture/.test(document.body.innerText)')
-  await press(p, 'Go on')
   await p.until('/Press these keys/.test(document.body.innerText)')
   await press(p, 'Back')
-  await p.until('/Find by meaning, and by picture/.test(document.body.innerText)')
+  await p.until('/What should Crowl search/.test(document.body.innerText)')
   await press(p, 'Go on')
   // the window closes with it
   await press(p, 'Start searching').catch(e => assert.match(String(e), /window is gone/))
