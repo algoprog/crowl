@@ -8,6 +8,7 @@ mod batch;
 mod cli;
 mod engine;
 mod frames;
+mod guests;
 mod host;
 mod intake;
 mod keys;
@@ -92,12 +93,15 @@ fn serve(dir: &Path, with_parent: bool, waiting: bool) -> Result<()> {
     }
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(3).max_blocking_threads(24).enable_all().build()?;
     let e = engine::Engine::start(dir, rt.handle().clone(), waiting)?;
-    let token = secret()?;
+    let (token, word) = (secret()?, secret()?);
     let door = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))?;
     let port = door.local_addr()?.port();
-    let app = api::router(e.clone(), &token, port);
-    let file = dir.join("engine.json");
-    write_private(&file, &json!({"port": port, "token": token, "pid": std::process::id()}).to_string())?;
+    let app = api::router(e.clone(), &token, &word, port);
+    // the first opens everything, for Crowl's own window and the user's scripts; with the second an app gets a key
+    // to an index of its own, and nothing else
+    let files = [dir.join("engine.json"), dir.join("connect.json")];
+    write_private(&files[0], &json!({"port": port, "token": token, "pid": std::process::id()}).to_string())?;
+    write_private(&files[1], &json!({"port": port, "word": word, "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION")}).to_string())?;
     // the program that started this reads where to ask from the first line
     println!("{}", json!({"port": port, "token": token}));
     if with_parent {
@@ -123,7 +127,9 @@ fn serve(dir: &Path, with_parent: bool, waiting: bool) -> Result<()> {
         }
     })?;
     e.stop();
-    _ = std::fs::remove_file(&file);
+    for f in &files {
+        _ = std::fs::remove_file(f);
+    }
     // readers finish the item they are at; whatever still runs then is cut off, which the store survives
     rt.shutdown_timeout(Duration::from_secs(3));
     Ok(())
@@ -162,6 +168,10 @@ fn secret() -> Result<String> {
     let mut b = [0u8; 32];
     getrandom::fill(&mut b).map_err(|_| anyhow::anyhow!("the system gave no random numbers"))?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+/// Whether this is the secret. Compared whole, so that the time taken says nothing. An empty one opens nothing.
+fn same(secret: &str, given: &str) -> bool {
+    !secret.is_empty() && secret.len() == given.len() && secret.bytes().zip(given.bytes()).fold(0, |a, (x, y)| a | (x ^ y)) == 0
 }
 
 /// Writes a file only its owner can read.

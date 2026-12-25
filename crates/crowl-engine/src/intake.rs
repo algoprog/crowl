@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use crowl_core::index::Index;
 use crowl_core::model::hash64;
 use crowl_core::source::{Done, Sink};
 use crowl_core::{Found, Media, Millis, Part, now, said};
@@ -15,6 +16,8 @@ const WARNINGS: usize = 50;
 
 pub struct Intake<'a> {
     e: &'a Engine,
+    /// Where it goes: the user's index, or that of an app.
+    ix: &'a Index,
     pub src: u16,
     id: &'a str,
     stop: &'a AtomicBool,
@@ -30,17 +33,20 @@ pub struct Intake<'a> {
 
 impl<'a> Intake<'a> {
     pub fn new(e: &'a Engine, id: &'a str, name: &str, stop: &'a AtomicBool) -> Result<Intake<'a>> {
-        let src = e.ix.source(id, name)?;
-        let cursor = e.ix.store.cursor(src)?;
-        Ok(Intake { e, src, id, stop, scan: now(), cursor, same: vec![], uses: vec![], warnings: vec![], skipped: 0, taken: 0, told: Instant::now() - Duration::from_secs(9) })
+        Intake::into(e, &e.ix, id, name, stop)
+    }
+    pub fn into(e: &'a Engine, ix: &'a Index, id: &'a str, name: &str, stop: &'a AtomicBool) -> Result<Intake<'a>> {
+        let src = ix.source(id, name)?;
+        let cursor = ix.store.cursor(src)?;
+        Ok(Intake { e, ix, src, id, stop, scan: now(), cursor, same: vec![], uses: vec![], warnings: vec![], skipped: 0, taken: 0, told: Instant::now() - Duration::from_secs(9) })
     }
 
     fn flush(&mut self) -> Result<()> {
         if !self.same.is_empty() {
-            self.e.ix.store.seen(self.src, self.scan, &std::mem::take(&mut self.same))?;
+            self.ix.store.seen(self.src, self.scan, &std::mem::take(&mut self.same))?;
         }
         if !self.uses.is_empty() {
-            self.e.ix.set_uses(self.src, &std::mem::take(&mut self.uses))?;
+            self.ix.set_uses(self.src, &std::mem::take(&mut self.uses))?;
         }
         Ok(())
     }
@@ -49,12 +55,12 @@ impl<'a> Intake<'a> {
     pub fn finish(mut self, how: &Result<Done>) -> Result<(Vec<String>, u64, u64)> {
         self.flush()?;
         if matches!(how, Ok(Done::Whole)) && !self.stop() {
-            let gone = self.e.ix.store.unseen(self.src, self.scan)?;
+            let gone = self.ix.store.unseen(self.src, self.scan)?;
             for part in gone.chunks(500) {
-                self.e.ix.remove(part)?;
+                self.ix.remove(part)?;
             }
         }
-        self.e.ix.store.source_read(self.src, &how.as_ref().err().map(said).unwrap_or_default())?;
+        self.ix.store.source_read(self.src, &how.as_ref().err().map(said).unwrap_or_default())?;
         self.e.bell.ring();
         Ok((self.warnings, self.skipped, self.taken))
     }
@@ -62,11 +68,11 @@ impl<'a> Intake<'a> {
 
 impl Sink for Intake<'_> {
     fn version(&mut self, ext: &str) -> Option<String> {
-        self.e.ix.store.version(self.src, ext).ok().flatten().map(|v| v.1)
+        self.ix.store.version(self.src, ext).ok().flatten().map(|v| v.1)
     }
     fn put(&mut self, item: Found) -> Result<()> {
         self.taken += 1;
-        if self.e.ix.put(self.src, self.scan, item)? != crowl_core::store::Put::Same {
+        if self.ix.put(self.src, self.scan, item)? != crowl_core::store::Put::Same {
             self.e.bell.ring();
         }
         Ok(())
@@ -80,7 +86,7 @@ impl Sink for Intake<'_> {
         }
     }
     fn gone(&mut self, ext: &str) {
-        let r = self.e.ix.store.by_ext(self.src, &[ext.to_string()]).and_then(|ids| self.e.ix.remove(&ids));
+        let r = self.ix.store.by_ext(self.src, &[ext.to_string()]).and_then(|ids| self.ix.remove(&ids));
         if let Err(e) = r {
             self.warn(said(&e));
         }
@@ -97,14 +103,14 @@ impl Sink for Intake<'_> {
         self.cursor.clone()
     }
     fn set_cursor(&mut self, cursor: &str) {
-        if let Err(e) = self.flush().and_then(|()| self.e.ix.store.set_cursor(self.src, cursor)) {
+        if let Err(e) = self.flush().and_then(|()| self.ix.store.set_cursor(self.src, cursor)) {
             self.warn(said(&e));
             return;
         }
         self.cursor = cursor.into();
     }
     fn inside(&mut self, name: &str, mime: &str, bytes: &[u8]) -> Vec<Part> {
-        let c = self.e.ix.config();
+        let c = self.ix.config();
         if !c.indexing.attachments {
             return vec![];
         }
@@ -125,11 +131,11 @@ impl Sink for Intake<'_> {
         };
         let ending: String = name.rsplit_once('.').map_or("", |x| x.1).chars().filter(char::is_ascii_alphanumeric).take(5).collect();
         let file = format!("{:x}-{:016x}{}{ending}", self.src, hash64(&[&name]), if ending.is_empty() { "" } else { "." });
-        let at = self.e.ix.kept().join(&file);
+        let at = self.ix.kept().join(&file);
         if std::fs::metadata(&at).is_ok_and(|m| m.len() == bytes.len() as u64) && std::fs::read(&at)? == bytes {
             return Ok(Media::Kept(file));
         }
-        std::fs::create_dir_all(self.e.ix.kept())?;
+        std::fs::create_dir_all(self.ix.kept())?;
         let new = at.with_extension("new");
         std::fs::write(&new, bytes)?;
         std::fs::rename(&new, &at)?;
@@ -139,8 +145,8 @@ impl Sink for Intake<'_> {
         self.stop.load(Ordering::Relaxed) || self.e.ending.is()
     }
     fn progress(&mut self, done: u64, all: u64) {
-        // the window needs no more than a few of these a second
-        if self.told.elapsed() > Duration::from_millis(250) || done == all {
+        // the window needs no more than a few of these a second, and none of what an app does
+        if std::ptr::eq(self.ix, &self.e.ix) && (self.told.elapsed() > Duration::from_millis(250) || done == all) {
             self.told = Instant::now();
             self.e.board.progress(self.id, done, all);
             self.e.tell_status();

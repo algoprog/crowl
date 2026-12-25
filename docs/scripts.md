@@ -2,6 +2,8 @@
 
 While Crowl runs, other programs on your computer can search it, ask it, and hand it things to find. Nothing outside your computer can reach it.
 
+You are making an app that needs a search of its own? [It can use Crowl](apps.md) without seeing your things.
+
 ## The command line
 
 The engine inside the app is also a command. Give it a short name once:

@@ -5,11 +5,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crowl_core::config::Category;
+use crowl_core::index::Index;
 use crowl_core::store::Todo;
 use crowl_core::{Kind, Media, now, said};
 
 use crate::engine::Engine;
 use crate::meaning::{Ended, Meaning, in_background};
+use crate::pictures::Thumbs;
 
 const SECOND: Duration = Duration::from_secs(1);
 /// Passages given to the model at once, and pictures between two such rounds.
@@ -46,14 +48,18 @@ pub fn words(e: Arc<Engine>) {
     }
 }
 
-/// Gives passages and pictures their vectors.
+/// Gives passages and pictures their vectors: those of the user and those of each app in turn, so that none waits for
+/// all of the others.
 pub fn vectors(e: Arc<Engine>) {
     in_background();
-    let (mut seen, mut round) = (0, 0u32);
+    let (mut seen, mut round) = (0, 0usize);
     while !e.ending.is() {
-        // asked before the model, so that vectors made by the one of before are noticed when they come in
-        let turn = e.ix.turn();
-        let Some(m) = e.meaning().filter(|_| e.ix.vectors().is_some()) else {
+        // the turns are asked before the model, so that vectors made by the one of before are noticed when they come in
+        let guests = e.guests.open();
+        let mut all: Vec<(&Index, u64)> = [&e.ix].into_iter().chain(guests.iter().map(|g| &g.ix)).map(|ix| (ix, ix.turn())).collect();
+        let Some(m) = e.meaning() else {
+            drop(all);
+            drop(guests);
             e.bell.wait(&mut seen, 10 * SECOND);
             continue;
         };
@@ -63,25 +69,27 @@ pub fn vectors(e: Arc<Engine>) {
         }
         let t = Instant::now();
         round = round.wrapping_add(1);
-        let sees = m.sees();
-        // texts go many at a time, pictures one by one: some of each, so that neither waits for all the others
-        let some = |pictures: bool| e.ix.to_embed(if pictures { PICTURES } else { TEXTS }, Some(pictures)).unwrap_or_default();
-        let mut pictures = if sees && round % 4 == 0 { some(true) } else { vec![] };
-        let texts = if pictures.is_empty() { some(false) } else { vec![] };
-        if sees && pictures.is_empty() && texts.is_empty() {
-            pictures = some(true);
+        let n = all.len();
+        all.rotate_left(round % n);
+        let mut done = Ok(0);
+        let mut whose = &e.ix;
+        for (ix, turn) in all.into_iter().filter(|x| x.0.vectors().is_some()) {
+            (done, whose) = (some(&e, &m, ix, turn, (round / n).is_multiple_of(4)), ix);
+            if !matches!(done, Ok(0)) {
+                break;
+            }
         }
-        let done = match () {
-            _ if !texts.is_empty() => read(&e, &m, turn, texts),
-            _ if !pictures.is_empty() => look(&e, &m, turn, pictures),
-            _ => Ok(0),
-        };
         match done {
-            // nothing of either is waiting
-            Ok(0) => e.bell.wait(&mut seen, 10 * SECOND),
+            // nothing is waiting
+            Ok(0) => {
+                drop(guests);
+                e.bell.wait(&mut seen, 10 * SECOND);
+            }
             Ok(_) => {
-                e.tell_status();
-                e.tell_index();
+                if std::ptr::eq(whose, &e.ix) {
+                    e.tell_status();
+                    e.tell_index();
+                }
                 std::thread::sleep(e.breath(t.elapsed()));
             }
             Err(err) => {
@@ -92,33 +100,32 @@ pub fn vectors(e: Arc<Engine>) {
     }
 }
 
+/// Some of what waits in one index. Texts go many at a time, pictures one by one, and now and then those go first.
+fn some(e: &Engine, m: &Meaning, ix: &Index, turn: u64, pictures_first: bool) -> anyhow::Result<usize> {
+    for pictures in [pictures_first, !pictures_first] {
+        if pictures && !m.sees() {
+            continue;
+        }
+        let todo = ix.to_embed(if pictures { PICTURES } else { TEXTS }, Some(pictures))?;
+        if !todo.is_empty() {
+            return if pictures { look(e, m, ix, turn, todo) } else { read(m, ix, turn, todo) };
+        }
+    }
+    Ok(0)
+}
+
 type Made = (u64, u32, bool, Option<Vec<f32>>);
 
-fn read(e: &Engine, m: &Meaning, turn: u64, todo: Vec<Todo>) -> anyhow::Result<usize> {
-    let texts: Vec<String> = todo.iter().map(|t| e.ix.passage(t)).collect();
-    let got = match m.texts(texts.clone()) {
-        Err(err) if err.is::<Ended>() => {
-            // one of them ends the model: each by itself, and that one is left out
-            let mut all = vec![];
-            for t in texts {
-                all.push(match m.texts(vec![t]) {
-                    Ok(mut v) => v.pop().flatten(),
-                    Err(err) if err.is::<Ended>() => None,
-                    Err(err) => return Err(err),
-                });
-            }
-            all
-        }
-        other => other?,
-    };
+fn read(m: &Meaning, ix: &Index, turn: u64, todo: Vec<Todo>) -> anyhow::Result<usize> {
+    let got = m.texts_apart(todo.iter().map(|t| ix.passage(t)).collect())?;
     let made: Vec<Made> = todo.iter().zip(got).map(|(t, v)| (t.chunk.id, t.item.id, false, v)).collect();
-    e.ix.embedded(turn, &made)?;
+    ix.embedded(turn, &made)?;
     Ok(made.len())
 }
 
-fn look(e: &Engine, m: &Meaning, turn: u64, todo: Vec<Todo>) -> anyhow::Result<usize> {
-    let c = e.ix.config();
-    let kept = e.ix.kept();
+fn look(e: &Engine, m: &Meaning, ix: &Index, turn: u64, todo: Vec<Todo>) -> anyhow::Result<usize> {
+    let c = ix.config();
+    let kept = ix.kept();
     // pictures are opened side by side, while the model looks at them one by one
     let made = std::thread::scope(|s| -> anyhow::Result<Vec<Made>> {
         let open: Vec<_> = todo
@@ -139,7 +146,7 @@ fn look(e: &Engine, m: &Meaning, turn: u64, todo: Vec<Todo>) -> anyhow::Result<u
                 // it is gone, or cannot be opened
                 None => None,
                 Some(p) => {
-                    let (before, after) = e.ix.around(t);
+                    let (before, after) = ix.around(t);
                     match m.picture(&p, &before, &after, squares) {
                         Ok(v) => Some(v),
                         Err(err) if err.is::<Ended>() => m.picture(&p, &before, &after, squares).ok(),
@@ -151,7 +158,7 @@ fn look(e: &Engine, m: &Meaning, turn: u64, todo: Vec<Todo>) -> anyhow::Result<u
         }
         Ok(made)
     })?;
-    e.ix.embedded(turn, &made)?;
+    ix.embedded(turn, &made)?;
     Ok(made.len())
 }
 
@@ -221,6 +228,13 @@ pub fn minutes(e: Arc<Engine>) {
         if !ticks.is_multiple_of(60) {
             continue;
         }
+        if ticks == 60 {
+            e.guests.go_on();
+            e.bell.ring();
+        }
+        if let Err(err) = e.guests.look_after(now()) {
+            tracing::warn!("looking after the apps did not work: {err:#}");
+        }
         if let Some(m) = e.meaning()
             && !e.around.lock().open
         {
@@ -252,16 +266,21 @@ pub fn tidy(e: &Engine, go_on: &(dyn Fn() -> bool + Sync)) -> anyhow::Result<()>
             e.crawler()?.forget(own)?;
         }
     }
-    let used: std::collections::HashSet<String> = e.ix.store.kept_media()?.into_iter().collect();
-    for f in std::fs::read_dir(e.ix.kept()).into_iter().flatten().flatten() {
+    tidy_one(&e.ix, &e.thumbs, go_on)?;
+    e.guests.tidy(now(), go_on)
+}
+/// One index: the user's, or an app's.
+pub fn tidy_one(ix: &Index, thumbs: &Thumbs, go_on: &(dyn Fn() -> bool + Sync)) -> anyhow::Result<()> {
+    let used: std::collections::HashSet<String> = ix.store.kept_media()?.into_iter().collect();
+    for f in std::fs::read_dir(ix.kept()).into_iter().flatten().flatten() {
         // new ones may belong to an item that is about to be kept
         let old = f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > 3600 * SECOND);
         if old && f.file_name().to_str().is_some_and(|n| !used.contains(n)) {
             std::fs::remove_file(f.path())?;
         }
     }
-    e.thumbs.tidy()?;
-    e.ix.tidy(go_on)
+    thumbs.tidy()?;
+    ix.tidy(go_on)
 }
 
 /// Kinds that are labelled when the settings name none: those with something to say.

@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import type { Page } from '../drive'
-import { Crowl, fill, press, put, until, wait } from './kit'
+import { Crowl, type Hit, fill, press, put, until, wait } from './kit'
 import { model } from './model'
 
 const files = {
@@ -133,6 +133,31 @@ test('what another program hands in is seen, and can be taken out', async () => 
   await press(p, 'Take out 1 item')
   await p.until('!document.body.innerText.includes("Plants")')
   await until('the fern to go', async () => (await fern()).length === 0)
+})
+
+test('an app that searches with Crowl is seen, and can be shut out and let in again', async () => {
+  const at = JSON.parse(readFileSync(join(c.at, 'data/connect.json'), 'utf8')) as { port: number; word: string }
+  const ask = async (key: string, method: string, path: string, body?: object) => {
+    const r = await fetch(`http://127.0.0.1:${at.port}${path}`, { method, headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, ...(body && { body: JSON.stringify(body) }) })
+    return [r.status, await r.json()] as [number, { key: string; results: Hit[] }]
+  }
+  const connect = () => ask(at.word, 'POST', '/v1/apps/connect', { id: 'garden', name: 'Garden diary' })
+  await go('What is searched')
+  assert.equal(await p.run('document.body.innerText.includes("Apps that search with Crowl")'), false)
+  const [, { key }] = await connect()
+  await p.until('/Garden diary\\s+0 items, used just now/.test(document.body.innerText)')
+  await ask(key, 'POST', '/v1/ingest/entries', { items: [{ id: '1', title: 'Quince', text: 'Pruned in March.' }, { id: '2', title: 'Medlar', text: 'Planted by the wall.' }], done: 'whole' })
+  assert.deepEqual((await ask(key, 'POST', '/v1/search', { text: 'quince' }))[1].results.map(h => h.item.title), ['Quince'])
+  assert.deepEqual(await c.find('quince'), [])
+  await p.until('/Garden diary\\s+2 items, [\\d.]+ .B, used just now/.test(document.body.innerText)')
+  await press(p, 'Let Garden diary search with Crowl')
+  await p.until('/Garden diary\\s+Not let in/.test(document.body.innerText)')
+  assert.equal((await ask(key, 'POST', '/v1/search', { text: 'quince' }))[0], 401)
+  assert.equal((await connect())[0], 403)
+  await press(p, 'Let Garden diary search with Crowl')
+  await p.until('/Garden diary\\s+0 items/.test(document.body.innerText)')
+  assert.equal((await connect())[0], 200)
+  await nothingWrong()
 })
 
 test('while it is paused nothing new comes in, and all of it when it goes on', async () => {

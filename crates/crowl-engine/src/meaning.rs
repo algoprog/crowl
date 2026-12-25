@@ -414,6 +414,15 @@ impl Meaning {
         }
     }
 
+    /// The same, also when one of them ends the model: then each goes by itself, and that one is left out.
+    pub fn texts_apart(&self, texts: Vec<String>) -> Result<Vec<Option<Vec<f32>>>> {
+        let ended = |e: &anyhow::Error| e.is::<Ended>();
+        match self.texts(texts.clone()) {
+            Err(e) if ended(&e) => texts.into_iter().map(|t| self.texts(vec![t]).map(|mut v| v.pop().flatten()).or_else(|e| if ended(&e) { Ok(None) } else { Err(e) })).collect(),
+            other => other,
+        }
+    }
+
     pub fn picture(&self, p: &RgbImage, before: &str, after: &str, squares: u32) -> Result<Vec<f32>> {
         match self {
             Meaning::Local(l) => {

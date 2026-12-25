@@ -177,6 +177,8 @@ settings! {
         place: bool = true,
         people: bool = true,
         date: bool = true,
+        /// When it came to Crowl, if it has no date of its own or a much older one.
+        added: bool = true,
         category: bool = true,
     }
 

@@ -1,7 +1,7 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react'
-import type { Kind, Source, Told } from '@shared/types'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import type { Guest, Kind, Source, Told } from '@shared/types'
 import { Kept, api, app, config, get, post, set, status, trouble, useTold } from '../lib/app'
-import { KINDS, ago, many, readying } from '../lib/say'
+import { KINDS, ago, bytes, many, readying } from '../lib/say'
 import { Icon } from '../parts/bits'
 import { Eyes, Glyph } from '../parts/glyphs'
 import { Bar, Choose, Count, Field, Group, Pick, Row, Some, Sure, Toggle, Words } from './fields'
@@ -111,6 +111,31 @@ export function Allow({ of }: { of: Source[] }) {
 }
 export const list = (of: string[]) => (of.length < 2 ? of.join('') : of.length > 4 ? `${of.slice(0, 3).join(', ')} and ${of.length - 3} more` : `${of.slice(0, -1).join(', ')} and ${of.at(-1)}`)
 
+// ---- other apps that search with Crowl
+
+/** Nothing is shown before the first one does. The window is told when an app comes, not what each of them does. */
+function Guests() {
+  const [all, setAll] = useState<Guest[]>([]), some = all.length > 0
+  const look = useCallback(() => void get<Guest[]>('/v1/apps').then(setAll, () => {}), [])
+  useEffect(look, [look])
+  useTold(useCallback((t: Told) => { if (t.what === 'status') look() }, [look]))
+  useEffect(() => { if (!some) return; const t = setInterval(look, 3000); return () => clearInterval(t) }, [some, look])
+  if (!some) return null
+  const turn = (g: Guest, on: boolean) => void api('PATCH', `/v1/apps/${encodeURIComponent(g.id)}`, { on }).then(look, trouble)
+  return (
+    <Group title="Apps that search with Crowl" hint="They have Crowl search their own things. They do not see yours, and theirs are not among your results. Switching one off deletes what Crowl keeps for it.">
+      {all.map(g => (
+        <Row
+          key={g.id} name={g.name} dim={!g.on} face={<span className="face drawn" style={{ width: 30, height: 30 }}><Glyph of="app" size={18} /></span>}
+          hint={g.on ? `${many(g.items, 'item')}${g.items ? `, ${bytes(g.size)}` : ''}, ${g.learning ? 'still learning them' : `used ${ago(g.used)}`}` : 'Not let in'}
+        >
+          <Toggle on={g.on} set={on => turn(g, on)} label={`Let ${g.name} search with Crowl`} />
+        </Row>
+      ))}
+    </Group>
+  )
+}
+
 // ---- all of them
 
 export function Overview({ go }: { go: (part: string) => void }) {
@@ -142,6 +167,7 @@ export function Overview({ go }: { go: (part: string) => void }) {
           <button type="button" key={to} className="set go" onClick={() => go(to)}><span className="face drawn" style={{ width: 30, height: 30 }}><Glyph of={glyph} size={18} /></span><span className="what"><b>{name}</b><small>{hint}</small></span><Glyph of="right" size={16} /></button>
         ))}
       </Group>
+      <Guests />
     </>
   )
 }

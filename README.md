@@ -9,6 +9,7 @@ Crowl finds things on your computer and in your online accounts: files, messages
 - **It keeps up by itself.** New and changed things come in within seconds or minutes, while your computer has nothing better to do.
 - **Ask it.** With a language model of your choice (Ollama, vLLM, OpenAI, OpenRouter, or any server that speaks OpenAI's language) Crowl answers questions from what you have, says where each part comes from, and sorts and labels things. This is off until you set it up.
 - **Yours to change.** The keys, the look, the order of results, what is read and what never is: all of it is in Settings, and in one file, `settings.json`. Your own scripts can [search it and hand it things](docs/scripts.md).
+- **A search engine for other apps, too.** An app on your computer can [have Crowl search its things](docs/apps.md). It gets an index to itself, and does not see yours.
 
 | Ask, and see where the answer comes from | All pictures, found by what they show |
 |---|---|

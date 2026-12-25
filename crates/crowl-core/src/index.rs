@@ -11,6 +11,7 @@ use jiff::Zoned;
 use parking_lot::RwLock;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::chunk::{self, Sizes};
 use crate::config::{About, Config};
@@ -73,6 +74,9 @@ const DAMAGED: &str = "damaged";
 
 pub struct Index {
     dir: PathBuf,
+    /// It holds the things of another app, which knows best what to say of them: nothing is added to that, and what
+    /// is alike stays apart.
+    of_app: bool,
     anew: bool,
     config: RwLock<Arc<Config>>,
     pub store: Store,
@@ -106,6 +110,8 @@ pub struct Request {
     pub picture: String,
     /// The same as before, asked by a window because something new came in. Indexing does not wait for it.
     pub again: bool,
+    /// The text is taken as it is: quotes, a minus or a "from:" in it mean nothing.
+    pub as_is: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -199,7 +205,7 @@ pub fn describe(item: &Item, source: &str, about: &About, tz: &jiff::tz::TimeZon
         // the day it was made; the day it came here when that says more
         let made = item.created.or(item.modified);
         add(made.is_some(), "on", &made.map(day).unwrap_or_default());
-        add(made.is_none_or(|m| item.added - m > 40 * 86_400_000), "added", &day(item.added));
+        add(about.added && made.is_none_or(|m| item.added - m > 40 * 86_400_000), "added", &day(item.added));
     }
     if about.category && !item.category.is_empty() {
         s.push_str(". Category: ");
@@ -208,12 +214,36 @@ pub fn describe(item: &Item, source: &str, about: &About, tz: &jiff::tz::TimeZon
     s
 }
 
+/// What a file really takes on the disk: it may be laid out larger than it is filled.
+fn takes(m: std::fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    return m.len().min(std::os::unix::fs::MetadataExt::blocks(&m) * 512);
+    #[cfg(not(unix))]
+    m.len()
+}
+/// What a folder takes on the disk, with all in it.
+pub fn room(dir: &Path) -> u64 {
+    std::fs::read_dir(dir).map_or(0, |d| d.flatten().map(|e| e.metadata().map_or(0, |m| if m.is_dir() { room(&e.path()) } else { takes(m) })).sum())
+}
+
+/// What is said of an app's things beside their own words: only what the app says itself.
+pub fn of_an_app() -> About {
+    About { kind: false, source: false, added: false, ..About::default() }
+}
+
 impl Index {
     /// Opens the index in `dir`, making what is missing. One that is damaged is made anew: everything in it can be
     /// read once more, but for what was pinned and how often things were opened.
     pub fn open(dir: &Path, config: Config) -> Result<Index> {
+        Self::open_for(dir, config, false)
+    }
+    /// The same for the things of another app.
+    pub fn open_of_app(dir: &Path, config: Config) -> Result<Index> {
+        Self::open_for(dir, config, true)
+    }
+    fn open_for(dir: &Path, config: Config, of_app: bool) -> Result<Index> {
         let mark = dir.join(DAMAGED);
-        match Self::open_in(dir, config.clone()) {
+        match Self::open_in(dir, config.clone(), of_app) {
             // what was read from it the last time may have been damaged by chance, and the file be as it should
             Ok(i) if !mark.exists() || i.store.sound() => {
                 _ = std::fs::remove_file(mark);
@@ -223,10 +253,10 @@ impl Index {
             _ => {}
         }
         std::fs::remove_dir_all(dir)?;
-        Ok(Index { anew: true, ..Self::open_in(dir, config)? })
+        Ok(Index { anew: true, ..Self::open_in(dir, config, of_app)? })
     }
 
-    fn open_in(dir: &Path, config: Config) -> Result<Index> {
+    fn open_in(dir: &Path, config: Config, of_app: bool) -> Result<Index> {
         std::fs::create_dir_all(dir)?;
         let store = Store::open(&dir.join("crowl.db"))?;
         let (words, new) = Lexical::open(&dir.join("words"))?;
@@ -236,6 +266,7 @@ impl Index {
         let sources: Vec<(u16, String)> = store.sources()?.into_iter().map(|s| (s.0, s.1)).collect();
         let i = Index {
             dir: dir.to_path_buf(),
+            of_app,
             anew: false,
             lifts: RwLock::new(Lifts::new(&config.ranking, &sources)),
             config: RwLock::new(Arc::new(config)),
@@ -458,11 +489,15 @@ impl Index {
             return Ok(0);
         }
         let batch = self.store.whole(&todo.iter().map(|t| t.0).collect::<Vec<_>>())?;
-        let (all, tz) = (About::default(), jiff::tz::TimeZone::system());
+        let (all, tz) = (self.about(), jiff::tz::TimeZone::system());
         self.words.write(&batch, |i| describe(i, &self.source_name(&i.source), &all, &tz))?;
         self.store.words_done(&todo)?;
         self.changed();
         Ok(todo.len())
+    }
+    /// What is said of an item with its words.
+    fn about(&self) -> About {
+        if self.of_app { of_an_app() } else { About::default() }
     }
     /// Lets go of memory and tidies the journal, when nothing more comes in for now.
     pub fn rest(&self) -> Result<()> {
@@ -512,8 +547,8 @@ impl Index {
     pub fn passage(&self, t: &Todo) -> String {
         let c = self.config();
         let head = describe(&t.item, &self.source_name(&t.item.source), &c.meaning.about, &jiff::tz::TimeZone::system());
-        let place = if t.chunk.place.is_empty() { String::new() } else { format!("{}\n", t.chunk.place) };
-        format!("{}{}\n{head}\n{place}{}", c.meaning.passage_prefix, t.item.title, t.chunk.text)
+        let line = |s: &str| if s.is_empty() { String::new() } else { format!("{s}\n") };
+        format!("{}{}\n{}{}{}", c.meaning.passage_prefix, t.item.title, line(&head), line(&t.chunk.place), t.chunk.text)
     }
     /// The words before and after a picture given to the meaning model. The words before say that it is something
     /// to be found; without them a picture lands far from its descriptions.
@@ -560,18 +595,8 @@ impl Index {
 
     /// Bytes on the disk: store, words, vectors, kept pictures.
     pub fn size(&self) -> [u64; 4] {
-        /// What it really takes: files may be laid out larger than they are filled.
-        fn one(m: std::fs::Metadata) -> u64 {
-            #[cfg(unix)]
-            return m.len().min(std::os::unix::fs::MetadataExt::blocks(&m) * 512);
-            #[cfg(not(unix))]
-            m.len()
-        }
-        fn of(p: &Path) -> u64 {
-            std::fs::read_dir(p).map_or(0, |d| d.flatten().map(|e| e.metadata().map_or(0, |m| if m.is_dir() { of(&e.path()) } else { one(m) })).sum())
-        }
-        let store = ["crowl.db", "crowl.db-wal"].iter().map(|f| std::fs::metadata(self.dir.join(f)).map_or(0, one)).sum();
-        [store, of(&self.dir.join("words")), of(&self.dir.join("vectors")), of(&self.kept())]
+        let store = ["crowl.db", "crowl.db-wal"].iter().map(|f| std::fs::metadata(self.dir.join(f)).map_or(0, takes)).sum();
+        [store, room(&self.dir.join("words")), room(&self.dir.join("vectors")), room(&self.kept())]
     }
 
     // ---- searching
@@ -599,20 +624,37 @@ impl Index {
         any(&f.people, &|n| format!("(i.author LIKE ?{n} ESCAPE '\\' OR i.people LIKE ?{n} ESCAPE '\\')"), &like);
         any(&f.places, &|n| format!("(i.place LIKE ?{n} ESCAPE '\\' OR i.ext LIKE ?{n} ESCAPE '\\')"), &like);
         any(&f.categories, &|n| format!("i.category LIKE ?{n} ESCAPE '\\'"), &like);
+        for (name, wanted) in &f.extra {
+            // SQLite reads "true" in JSON as 1
+            let said = |v: &Value| match v {
+                Value::String(s) => s.clone(),
+                Value::Bool(b) => (*b as u8).to_string(),
+                v => v.to_string(),
+            };
+            args.push(format!("$.{}", json!(name)));
+            let at = args.len();
+            let ways: Vec<String> = wanted.as_array().map_or(vec![said(wanted)], |a| a.iter().map(said).collect()).into_iter().map(|w| { args.push(w); format!("CAST(x.atom AS TEXT) = ?{}", args.len()) }).collect();
+            // none of none will do
+            sql.push(if ways.is_empty() { format!("?{at} IS NULL") } else { format!("EXISTS (SELECT 1 FROM json_each(i.extra, ?{at}) x WHERE {})", ways.join(" OR ")) });
+        }
         let only = if sql.is_empty() { None } else { Some(self.store.matching(&sql.join(" AND "), &args)?.into_iter().collect()) };
         Ok(Allowed { pages: self.pages.read().clone(), kinds: if kinds == 0 { u32::MAX } else { kinds }, sources, after: f.after.unwrap_or(Millis::MIN), before: f.before.unwrap_or(Millis::MAX), pinned: f.pinned, looks: f.looks, only })
     }
 
+    fn read(&self, r: &Request) -> Query {
+        if r.as_is { query::as_is(&r.text, r.typing, &Zoned::now()) } else { query::read(&r.text, &self.known(), r.typing, &Zoned::now()) }
+    }
+
     /// What the meaning model should be given for this search; none when there is nothing to compare.
     pub fn question(&self, r: &Request) -> Option<String> {
-        let q = query::read(&r.text, &self.known(), r.typing, &Zoned::now());
+        let q = self.read(r);
         let c = self.config();
         (q.plain.trim().chars().count() > 2 && c.ranking.meaning > 0.0).then(|| format!("{}{}", c.meaning.query_prefix, q.plain))
     }
 
     pub fn search(&self, r: &Request, question: Option<&[f32]>) -> Result<Answer> {
         let t = Instant::now();
-        let q = query::read(&r.text, &self.known(), r.typing, &Zoned::now());
+        let q = self.read(r);
         let filter = q.filter.clone().and(&r.filter);
         let mut allowed = self.allowed(&filter)?;
         if !r.only.is_empty() {
@@ -701,7 +743,7 @@ impl Index {
         let look = Lookup::new(q, meant);
         let typed = typed_key(&q.plain);
         let picked = rank::picked(&typed, &self.store.picks(&typed)?, now());
-        let (all, tz, t) = (About::default(), jiff::tz::TimeZone::system(), now());
+        let (all, tz, t) = (self.about(), jiff::tz::TimeZone::system(), now());
 
         let mut hits: Vec<Hit> = items
             .into_par_iter()
@@ -710,7 +752,8 @@ impl Index {
                 let x = cands[&item.id];
                 let (_, lift) = allowed.brief(item.id)?;
                 let fits = rank::fits(q, &item);
-                let about = describe(&item, "", &all, &tz) + " " + &self.source_name(&item.source);
+                let from = if self.of_app { String::new() } else { self.source_name(&item.source) };
+                let about = describe(&item, "", &all, &tz) + " " + &from;
                 // the passage found by its words, and the one found by its meaning: the better one is shown
                 let mut best: Option<(f32, rank::Fit, Option<&Chunk>, f32)> = None;
                 let mut seen = vec![];
@@ -750,7 +793,7 @@ impl Index {
         let (score, fits) = (floor(hits.first().map_or(0.0, |h| h.score)), floor(hits.iter().map(|h| h.fits).fold(0.0, f32::max)));
         hits.retain(|h| h.score >= score || h.fits >= fits);
 
-        let mut hits = once(hits);
+        let mut hits = if self.of_app { hits } else { once(hits) };
         varied(&mut hits, c.ranking.variety);
         let mut a = Answer { of: allowed.pages.iter().map(|p| p.briefs.len()).sum(), ..Default::default() };
         for h in &hits {
@@ -876,7 +919,7 @@ impl Index {
                 Some(Hit { group: item.kind.group(), source_name: self.source_name(&item.source), title: vec![item.title.clone()], text: vec![], chunk: 0, ord: 0, place: String::new(), passages: 0, picture: item.kind == Kind::Image, date: item.date(), score: s, fits: s, why: if times > 1 { vec![Why::Used { times, last: item.used.max(item.opened) }] } else { vec![] }, also: vec![], item })
             })
             .collect();
-        let mut hits = once(hits);
+        let mut hits = if self.of_app { hits } else { once(hits) };
         if !newest {
             varied(&mut hits, c.ranking.variety);
         }
@@ -1095,8 +1138,6 @@ fn varied(hits: &mut [Hit], how: f32) {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
     use crate::model::Part;
 
@@ -1234,6 +1275,39 @@ mod tests {
         assert_eq!(only(Filter { groups: vec![Group::Messages], ..Default::default() }).len(), 1);
         assert_eq!(only(Filter { exts: vec!["pdf".into()], ..Default::default() }).len(), 1);
         assert_eq!(only(Filter { places: vec!["documents".into()], ..Default::default() }).len(), 3);
+    }
+
+    #[test]
+    fn the_things_of_an_app_are_left_as_they_are() {
+        let d = tempfile::tempdir().unwrap();
+        let ix = Index::open_of_app(d.path(), Config::default()).unwrap();
+        ix.set_model("test", 64).unwrap();
+        let (guide, settings) = (ix.source("guide", "Guide").unwrap(), ix.source("settings", "Settings").unwrap());
+        let same = "How long a boat may stay in the harbour before the keeper is told.";
+        let extra = |v: Value| v.as_object().unwrap().clone();
+        ix.put(guide, 1, Found { extra: extra(json!({"for": ["ana", "ben"], "level": 2, "new": true})), ..item(Kind::Note, "a", "Stay", same) }).unwrap();
+        ix.put(settings, 1, Found { extra: extra(json!({"for": "ana", "level": 10})), ..item(Kind::Note, "b", "Stay", same) }).unwrap();
+        let todo = ix.to_embed(9, None).unwrap();
+        let mut config = Config::default();
+        config.meaning.about = of_an_app();
+        ix.set_config(config).unwrap();
+        // nothing is added to its words, neither for the model nor for the word index
+        assert_eq!(ix.passage(&todo[0]), format!("Document: Stay\n{same}"));
+        settle(&ix);
+        assert!(["note", "guide", "from", "2026"].iter().all(|w| titles(&ix, w).is_empty()));
+        // what is alike stays apart: it may be two things to the app
+        let only = |v: Value| { let mut e = ix.search(&Request { text: "harbour keeper".into(), filter: Filter { extra: extra(v), ..Default::default() }, ..Default::default() }, None).unwrap().results.into_iter().map(|h| h.item.ext).collect::<Vec<_>>(); e.sort(); e };
+        assert_eq!(only(json!({})), ["a", "b"]);
+        // by the app's own marks: one value, one of several, one of a list, and all marks at once
+        assert_eq!(only(json!({"for": "ana"})), ["a", "b"]);
+        assert_eq!(only(json!({"for": "ben"})), ["a"]);
+        assert_eq!(only(json!({"for": ["ben", "cleo"], "level": 2})), ["a"]);
+        assert_eq!(only(json!({"level": [2, 10]})), ["a", "b"]);
+        assert_eq!(only(json!({"new": true})), ["a"]);
+        assert!(only(json!({"for": "an"})).is_empty() && only(json!({"for": []})).is_empty() && only(json!({"none\" OR 1": 1})).is_empty());
+        // a text that nobody typed
+        let ask = |as_is| ix.search(&Request { text: "from:keeper -boat \"told harbour\"".into(), as_is, ..Default::default() }, None).unwrap().results.len();
+        assert_eq!((ask(false), ask(true)), (0, 2));
     }
 
     #[test]

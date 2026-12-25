@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use crowl_apps::Browser;
 use crowl_core::config::Config;
 use crowl_core::index::{Answer, Index, Request};
@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::broadcast;
 
+use crate::guests::{Guest, Guests};
 use crate::host::{Around, Ending, Host, Windows};
 use crate::llm::Llm;
 use crate::meaning::Meaning;
@@ -33,6 +34,9 @@ const HUSH: Millis = 1500;
 const OBSCURA: &str = if cfg!(windows) { "obscura.exe" } else { "obscura" };
 const BY_HAND: &str = "settings.json was changed but cannot be used";
 const ANEW: &str = "Crowl’s index was damaged and is being made anew. What you had pinned has to be pinned again.";
+const NOT_YET: &str = "Crowl is still getting ready to search by meaning. Try again in a few minutes.";
+/// Texts given to the model at once for an app.
+const AT_ONCE: usize = 32;
 
 /// Wakes threads that wait for something to do.
 #[derive(Default)]
@@ -78,6 +82,37 @@ fn picture_key(name: &str) -> String {
     format!("\0picture {name}")
 }
 
+/// Whose things a request is about.
+#[derive(Clone)]
+pub enum Whose {
+    User,
+    /// The app with this id.
+    App(Arc<str>),
+}
+/// An index with what goes with it: the user's own, or that of an app.
+pub enum Place<'a> {
+    User(&'a Engine),
+    App(Arc<Guest>),
+}
+impl Place<'_> {
+    pub fn ix(&self) -> &Index {
+        match self {
+            Place::User(e) => &e.ix,
+            Place::App(g) => &g.ix,
+        }
+    }
+    pub fn thumbs(&self) -> &Thumbs {
+        match self {
+            Place::User(e) => &e.thumbs,
+            Place::App(g) => &g.thumbs,
+        }
+    }
+    /// What came in is found from now on. For the user's own things that is done a moment later, many at a time.
+    pub fn settle(&self) -> Result<()> {
+        if let Place::App(g) = self { g.settle() } else { Ok(()) }
+    }
+}
+
 pub struct Engine {
     pub dir: PathBuf,
     settings: PathBuf,
@@ -97,6 +132,8 @@ pub struct Engine {
     watch: Mutex<Option<Watch>>,
     meaning: RwLock<Option<Arc<Meaning>>>,
     recent: Mutex<Recent>,
+    /// Other apps that search with Crowl.
+    pub guests: Guests,
     pub around: Mutex<Around>,
     asked_at: AtomicI64,
     paused_until: AtomicI64,
@@ -156,6 +193,7 @@ impl Engine {
             watch: Mutex::default(),
             meaning: RwLock::default(),
             recent: Mutex::default(),
+            guests: Guests::new(dir.join("apps"), config),
             around: Mutex::default(),
             asked_at: AtomicI64::new(0),
             paused_until: AtomicI64::new(if waiting { Millis::MAX } else { 0 }),
@@ -209,7 +247,7 @@ impl Engine {
         self.ending.now();
         self.board.stop_all();
         self.bell.ring();
-        if let Some(v) = self.ix.vectors() {
+        for v in self.guests.open().iter().map(|g| &g.ix).chain([&self.ix]).filter_map(Index::vectors) {
             _ = v.flush();
         }
         *self.meaning.write() = None;
@@ -231,6 +269,7 @@ impl Engine {
     fn apply(self: &Arc<Self>, new: Config) -> Result<()> {
         let old = self.ix.config();
         self.ix.set_config(new.clone())?;
+        self.guests.set_config(&new)?;
         if old.meaning != new.meaning {
             self.set_meaning();
         }
@@ -292,13 +331,14 @@ impl Engine {
             None
         });
         self.ix.no_model();
+        _ = self.guests.set_model(None);
         *self.meaning.write() = new.map(Arc::new);
         let Some(m) = self.meaning() else { return };
         let name = Meaning::name(&c.meaning, &self.models());
         let key = format!("dims:{name}");
         let known = self.ix.store.get(&key).ok().flatten().and_then(|d| d.parse().ok());
         let open = move |e: &Engine, dims: usize| {
-            if let Err(err) = e.ix.set_model(&name, dims) {
+            if let Err(err) = e.ix.set_model(&name, dims).and_then(|()| e.guests.set_model(Some((name.clone(), dims)))) {
                 e.tell("trouble", json!(said(&err)));
             }
             e.bell.ring();
@@ -435,13 +475,22 @@ impl Engine {
         Ok(name)
     }
 
+    pub fn place(&self, whose: &Whose) -> Result<Place<'_>> {
+        Ok(match whose {
+            Whose::User => Place::User(self),
+            Whose::App(id) => Place::App(self.guests.get(id)?),
+        })
+    }
+
     /// Searches. While the meaning model loads, by words alone: `Answer::took[1]` is then below zero, and asking
     /// again a moment later gives the whole answer.
-    pub fn search(&self, r: &Request, patience: Duration) -> Result<Answer> {
-        if !r.again {
+    pub fn search(&self, p: &Place, r: &Request, patience: Duration) -> Result<Answer> {
+        let ix = p.ix();
+        // the user waits for this one
+        if matches!(p, Place::User(_)) && !r.again {
             self.asked_at.store(now(), Ordering::Relaxed);
         }
-        let question = self.ix.question(r).filter(|_| self.ix.vectors().is_some_and(|v| !v.is_empty()));
+        let question = ix.question(r).filter(|_| ix.vectors().is_some_and(|v| !v.is_empty()));
         let t = Instant::now();
         let mut v = question.as_ref().and_then(|q| self.vector_of(q, patience));
         if !r.picture.is_empty() {
@@ -450,9 +499,68 @@ impl Engine {
             v = Some(v.map_or(p.clone(), |w| Arc::new(p.iter().zip(w.iter()).map(|(a, b)| a + b).collect())));
         }
         let asked = t.elapsed().as_secs_f32() * 1e3;
-        let mut a = self.ix.search(r, v.as_ref().map(|v| v.as_slice()))?;
+        let mut a = ix.search(r, v.as_ref().map(|v| v.as_slice()))?;
         a.took[1] = if question.is_some() && v.is_none() { -1.0 } else { a.took[1] + asked };
         Ok(a)
+    }
+
+    /// The vectors of texts, for an app that compares them itself; none for a text that cannot be read. With them the
+    /// name of what they can be compared with: vectors made under another name are something else.
+    pub fn vectors_of(&self, texts: &[String], questions: bool) -> Result<(String, Vec<Option<Vec<f32>>>)> {
+        let (Some(m), Some((name, _))) = (self.meaning(), self.guests.model()) else { bail!(self.not_ready()) };
+        let c = self.ix.config();
+        let mut all = Vec::with_capacity(texts.len());
+        if questions {
+            for t in texts {
+                let v = self.vector_of(&format!("{}{t}", c.meaning.query_prefix), Duration::from_secs(20)).with_context(|| self.not_ready())?;
+                all.push(Some(v.to_vec()));
+            }
+        } else {
+            for some in texts.chunks(AT_ONCE) {
+                // a search of the user goes first
+                for _ in 0..25 {
+                    match self.hold() {
+                        Some("ending" | "paused") => bail!("Crowl is paused."),
+                        Some("searching") => std::thread::sleep(Duration::from_millis(100)),
+                        _ => break,
+                    }
+                }
+                let t = Instant::now();
+                all.extend(m.texts_apart(some.iter().map(|t| format!("{}{t}", c.meaning.passage_prefix)).collect())?);
+                if all.len() < texts.len() {
+                    std::thread::sleep(self.breath(t.elapsed()));
+                }
+            }
+        }
+        // another model may have come meanwhile
+        ensure!(self.guests.model().is_some_and(|now| now.0 == name), self.not_ready());
+        Ok((space(&name), all))
+    }
+    /// Why vectors cannot be made now.
+    fn not_ready(&self) -> String {
+        match self.meaning().map(|m| m.state()) {
+            Some(("failed", why)) if !why.is_empty() => why,
+            None if self.ix.config().meaning.with == "off" => "Searching by meaning is switched off in Crowl.".into(),
+            _ => NOT_YET.into(),
+        }
+    }
+    /// What an app is told of itself, and of what Crowl can do for it now.
+    pub fn status_of(&self, g: &Guest) -> Result<Value> {
+        let (passages, vectors, _) = g.ix.store.waiting()?;
+        let (meaning, model) = (self.meaning(), self.guests.model());
+        let now = match &meaning {
+            Some(m) if m.state().0 != "failed" && model.is_some() => "ready",
+            None if self.ix.config().meaning.with == "off" => "off",
+            _ => "soon",
+        };
+        Ok(json!({
+            "id": g.id,
+            "items": g.ix.items(),
+            "passages": passages,
+            "learning": if model.is_some() { vectors } else { 0 },
+            "meaning": now,
+            "vectors": model.map(|(name, dims)| json!({"model": space(&name), "dimensions": dims})),
+        }))
     }
     pub fn question_vector(&self, r: &Request, patience: Duration) -> Option<Arc<Vec<f32>>> {
         self.asked_at.store(now(), Ordering::Relaxed);
@@ -582,6 +690,11 @@ impl Engine {
             "app": self.host.listening.load(Ordering::Relaxed) > 0,
         }))
     }
+}
+
+/// The name of a model's vectors for others. It says nothing but when vectors can be compared.
+fn space(name: &str) -> String {
+    format!("crowl-{:016x}", crowl_core::model::hash64(&[name]))
 }
 
 const SESSIONS: &[&str] = &["claude-code", "codex", "hydor", "cursor", "copilot-chat", "gemini-cli", "opencode", "zed", "continue", "lm-studio", "aider"];

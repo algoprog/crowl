@@ -5,6 +5,7 @@
 use jiff::civil::{Date, Weekday, date};
 use jiff::{ToSpan, Zoned};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::model::{Group, Kind, Millis};
 use crate::words::{Words, fold, is_common, stemmed};
@@ -68,6 +69,10 @@ pub struct Filter {
     pub pinned: bool,
     /// Only what there is a picture of: photos, and documents and web pages that were looked at.
     pub looks: bool,
+    /// By what an item was handed in with under `extra`: the value it must have there, or a list of which one will do.
+    /// Where the item has a list, one of its entries has to fit.
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    pub extra: Map<String, Value>,
 }
 
 impl Filter {
@@ -88,6 +93,7 @@ impl Filter {
         };
         self.pinned |= o.pinned;
         self.looks |= o.looks;
+        self.extra.extend(o.extra.clone());
         self
     }
 }
@@ -97,10 +103,18 @@ pub type Known = (String, String);
 
 /// Reads what was typed. `open`: the last word may still be growing.
 pub fn read(typed: &str, known: &[Known], open: bool, today: &Zoned) -> Query {
+    understood(typed, tokens(typed), known, open, today)
+}
+/// Takes a text as it is: quotes, a minus or a "from:" in it are not meant for the search.
+pub fn as_is(text: &str, open: bool, today: &Zoned) -> Query {
+    understood(text, vec![Token::Plain(text.trim().to_string())], &[], open, today)
+}
+
+fn understood(typed: &str, tokens: Vec<Token>, known: &[Known], open: bool, today: &Zoned) -> Query {
     let mut q = Query { typed: typed.to_string(), ..Default::default() };
     let mut plain: Vec<String> = vec![];
     let mut last_open = false;
-    for t in tokens(typed) {
+    for t in tokens {
         match t {
             Token::Phrase(p) => {
                 let w: Vec<String> = whole_words(&p).into_iter().map(|w| w.stem).collect();

@@ -40,7 +40,7 @@ pub struct Kept {
 #[serde(default)]
 pub struct Handed {
     pub id: String,
-    /// Left out for a file: then what the file is.
+    /// Left out: a note, or what the file is.
     pub kind: String,
     pub title: String,
     /// What opens it.
@@ -134,7 +134,7 @@ impl Handed {
             bail!("an item without an id");
         }
         let kind = match self.kind.as_str() {
-            "" if !self.file.is_empty() => Kind::File,
+            "" => if self.file.is_empty() { Kind::Note } else { Kind::File },
             k => Kind::from_id(k).with_context(|| format!("“{k}” is not a kind Crowl knows"))?,
         };
         let mut parts: Vec<Part> = vec![];

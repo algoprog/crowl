@@ -125,6 +125,9 @@ export interface Source {
   skipped: number
 }
 
+/** Another app on this computer that has Crowl search its own things. */
+export interface Guest { id: string; name: string; on: boolean; added: number; used: number; items: number; learning: boolean; size: number }
+
 export interface Fetching { running: boolean; done: number; all: number; file: string; error: string }
 export interface Status {
   items: number

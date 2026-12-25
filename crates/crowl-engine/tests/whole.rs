@@ -41,7 +41,10 @@ impl Running {
         Running { child, port: v["port"].as_u64().unwrap(), token: v["token"].as_str().unwrap().into(), web: reqwest::Client::builder().no_proxy().build().unwrap(), rt: tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap() }
     }
     fn send(&self, how: &str, path: &str, body: Option<Value>) -> (u16, Value) {
-        let mut r = self.web.request(how.parse().unwrap(), format!("http://127.0.0.1:{}{path}", self.port)).bearer_auth(&self.token);
+        self.ask(&self.token, how, path, body)
+    }
+    fn ask(&self, key: &str, how: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        let mut r = self.web.request(how.parse().unwrap(), format!("http://127.0.0.1:{}{path}", self.port)).bearer_auth(key);
         if let Some(b) = body {
             r = r.json(&b);
         }
@@ -205,6 +208,152 @@ fn lets_nobody_else_in() {
     assert!(!second.status.success() && String::from_utf8_lossy(&second.stderr).contains("already running"));
 }
 
+/// What an app reads to connect, and its key.
+fn connect(e: &Running, data: &Path, id: &str) -> (u16, Value) {
+    let c: Value = serde_json::from_str(&std::fs::read_to_string(data.join("connect.json")).unwrap()).unwrap();
+    assert_eq!(c["port"].as_u64(), Some(e.port));
+    e.ask(c["word"].as_str().unwrap(), "POST", "/v1/apps/connect", Some(json!({"id": id, "name": "Plant  Book"})))
+}
+fn found(v: &(u16, Value)) -> Vec<&str> {
+    assert_eq!(v.0, 200, "{}", v.1);
+    v.1["results"].as_array().unwrap().iter().map(|h| h["item"]["ext"].as_str().unwrap()).collect()
+}
+
+#[test]
+fn each_app_has_an_index_of_its_own() {
+    let d = folder(json!({}));
+    let data = d.path().join("data");
+    let e = Running::start(&data);
+    e.until("the first files", |e| e.titles("rent") == ["lease.md"]);
+    let (s, v) = connect(&e, &data, "plants");
+    assert_eq!(s, 200, "{v}");
+    let key = v["key"].as_str().unwrap().to_string();
+    let ask = |e: &Running, how: &str, path: &str, body: Value| e.ask(&key, how, path, (!body.is_null()).then_some(body));
+    let search = |e: &Running, text: &str| ask(e, "POST", "/v1/search", json!({"text": text}));
+
+    // what it hands in is found as soon as it is taken in
+    let fern = json!({"id": "fern", "title": "Fern in the hall", "text": "Water it twice a week. The rent of the pot is free.", "extra": {"room": "hall"}});
+    let cactus = json!({"id": "cactus", "title": "Cactus", "text": "Hardly any water, much sun.", "extra": {"room": "kitchen"}});
+    let (s, v) = ask(&e, "POST", "/v1/ingest/care", json!({"items": [fern, cactus]}));
+    assert!(s == 200 && v == json!({"taken": 2, "warnings": []}), "{v}");
+    assert_eq!(found(&search(&e, "fern")), ["fern"]);
+    assert_eq!(found(&ask(&e, "POST", "/v1/search", json!({"text": "wat", "typing": true}))).len(), 2);
+    assert_eq!(found(&ask(&e, "POST", "/v1/search", json!({"text": "water", "filter": {"extra": {"room": "kitchen"}}}))), ["cactus"]);
+    assert_eq!(ask(&e, "GET", "/v1/sources", Value::Null).1, json!([{"id": "care", "items": 2}]));
+    let v = ask(&e, "GET", "/v1/status", Value::Null).1;
+    assert!(v["id"] == "plants" && v["items"] == 2 && v["meaning"] == "off" && v["vectors"].is_null(), "{v}");
+
+    // neither sees the other's things
+    assert_eq!(e.titles("rent"), ["lease.md"]);
+    assert!(e.titles("cactus").is_empty() && found(&search(&e, "lease")).is_empty() && found(&search(&e, "rent")) == ["fern"]);
+    assert!(!e.get("/v1/sources").as_array().unwrap().iter().any(|s| s["id"] == "care"));
+    for (how, path) in [("GET", "/v1/settings"), ("PATCH", "/v1/settings"), ("GET", "/v1/apps"), ("GET", "/v1/key/x"), ("POST", "/v1/ask"), ("GET", "/v1/events"), ("GET", "/v1/calls"), ("POST", "/v1/stop"), ("PATCH", "/v1/source/files"), ("PATCH", "/v1/apps/plants"), ("GET", "/v1/item/1/page/1")] {
+        assert_eq!(ask(&e, how, path, json!({})).0, 403, "{how} {path}");
+    }
+    let other = connect(&e, &data, "stamps").1["key"].as_str().unwrap().to_string();
+    assert!(found(&e.ask(&other, "POST", "/v1/search", Some(json!({"text": "water"})))).is_empty());
+    assert!(e.ask(&other, "DELETE", "/v1/apps/plants", None).0 == 403 && e.ask(&other, "GET", "/v1/item/1", None).0 == 404);
+
+    // the word only connects, and a wrong key does nothing
+    let word: Value = serde_json::from_str(&std::fs::read_to_string(data.join("connect.json")).unwrap()).unwrap();
+    assert_eq!(e.ask(word["word"].as_str().unwrap(), "GET", "/v1/status", None).0, 401);
+    assert_eq!(e.ask("", "POST", "/v1/apps/connect", Some(json!({"id": "x", "name": "X"}))).0, 401);
+    for (id, name) in [("", "X"), ("../x", "X"), ("X", "X"), ("x", " "), (".x", "X")] {
+        assert_eq!(e.ask(word["word"].as_str().unwrap(), "POST", "/v1/apps/connect", Some(json!({"id": id, "name": name}))).0, 400, "{id} {name}");
+    }
+    #[cfg(unix)]
+    for f in ["connect.json", "apps/apps.json"] {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(data.join(f)).unwrap().permissions().mode() & 0o777, 0o600, "{f}");
+    }
+
+    // only what changed: a version stays, one goes, one is taken out by name
+    ask(&e, "POST", "/v1/ingest/care", json!({"items": [{"id": "fern", "version": "2", "title": "Fern in the bath", "text": "Water it once a week."}], "done": "whole"}));
+    assert_eq!(ask(&e, "POST", "/v1/known", json!({"source": "care", "ids": ["fern", "cactus"]})).1, json!({"fern": "2"}));
+    assert!(found(&search(&e, "cactus")).is_empty() && found(&search(&e, "hall")).is_empty() && found(&search(&e, "bath")) == ["fern"]);
+
+    // it is all there after Crowl was closed
+    e.post("/v1/stop", json!({}));
+    drop(e);
+    let e = Running::start(&data);
+    assert_eq!(found(&search(&e, "bath")), ["fern"]);
+    let v = e.get("/v1/apps");
+    assert!(v[0]["id"] == "plants" && v[0]["name"] == "Plant Book" && v[0]["items"] == 1 && v[0]["size"].as_u64() > Some(0) && v[0].get("key").is_none(), "{v}");
+
+    // the user switches it off: what it handed in is gone, and it is not let in again until it is switched on
+    assert_eq!(e.send("PATCH", "/v1/apps/plants", Some(json!({"on": false}))).0, 200);
+    assert!(search(&e, "bath").0 == 401 && connect(&e, &data, "plants").0 == 403);
+    let left = || std::fs::read_dir(data.join("apps")).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("plants")).count();
+    assert_eq!(left(), 0);
+    e.send("PATCH", "/v1/apps/plants", Some(json!({"on": true})));
+    assert_eq!(search(&e, "bath").0, 401);
+    let new = connect(&e, &data, "plants").1["key"].as_str().unwrap().to_string();
+    assert!(new != key && found(&e.ask(&new, "POST", "/v1/search", Some(json!({"text": "bath"})))).is_empty());
+
+    // whoever comes without the key of before begins with nothing, and that key is worth nothing any more
+    e.ask(&new, "POST", "/v1/ingest/care", Some(json!({"items": [{"id": "ivy", "title": "Ivy"}]})));
+    let newest = connect(&e, &data, "plants").1["key"].as_str().unwrap().to_string();
+    assert!(e.ask(&new, "GET", "/v1/status", None).0 == 401 && found(&e.ask(&newest, "POST", "/v1/search", Some(json!({"text": "ivy"})))).is_empty());
+    // with its key it stays as it is, and may say something new of itself
+    e.ask(&newest, "POST", "/v1/ingest/care", Some(json!({"items": [{"id": "ivy", "title": "Ivy"}]})));
+    assert_eq!(e.ask(&newest, "POST", "/v1/apps/connect", Some(json!({"id": "plants", "name": "Garden", "ranking": {"fresh": 1}}))), (200, json!({})));
+    assert!(e.get("/v1/apps")[0]["name"] == "Garden" && found(&e.ask(&newest, "POST", "/v1/search", Some(json!({"text": "ivy"})))) == ["ivy"]);
+    assert_eq!(e.ask(&newest, "POST", "/v1/apps/connect", Some(json!({"id": "plants", "name": "Garden", "ranking": {"fresh": "much"}}))).0, 400);
+
+    // it leaves by itself
+    assert_eq!(e.ask(&newest, "DELETE", "/v1/apps/plants", None).0, 200);
+    assert!(e.ask(&newest, "GET", "/v1/status", None).0 == 401 && left() == 0 && e.get("/v1/apps").as_array().unwrap().len() == 1);
+}
+
+#[test]
+fn gives_apps_vectors_and_learns_their_things() {
+    let (port, _asked) = pretend(&[]);
+    let d = folder(json!({"meaning": {"with": "api", "api": {"base_url": format!("http://127.0.0.1:{port}/v1"), "model": "text-embed"}}}));
+    let data = d.path().join("data");
+    let e = Running::start(&data);
+    let key = connect(&e, &data, "plants").1["key"].as_str().unwrap().to_string();
+    let ask = |how: &str, path: &str, body: Option<Value>| e.ask(&key, how, path, body);
+    e.until("the model", |_| ask("GET", "/v1/status", None).1["meaning"] == "ready");
+    let v = ask("GET", "/v1/status", None).1;
+    let space = v["vectors"]["model"].as_str().unwrap().to_string();
+    assert!(v["vectors"]["dimensions"] == 64 && space.starts_with("crowl-") && !space.contains("embed"), "{v}");
+
+    // in OpenAI's form: one or several, for what is searched and for what is found
+    let vector = |v: &Value| v["embedding"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect::<Vec<_>>();
+    let near = |a: &[f32], b: &[f32]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5);
+    let (s, one) = ask("POST", "/v1/embeddings", Some(json!({"input": "tall fern", "model": "any"})));
+    assert!(s == 200 && one["model"] == space.as_str() && near(&vector(&one["data"][0]), &of_words("Document: tall fern")), "{one}");
+    let (_, v) = ask("POST", "/v1/embeddings", Some(json!({"input": ["tall fern", "small cactus"], "input_type": "query"})));
+    assert!(v["data"].as_array().unwrap().len() == 2 && v["data"][1]["index"] == 1 && near(&vector(&v["data"][1]), &of_words("Query: small cactus")));
+    // packed, and shorter
+    let (_, v) = ask("POST", "/v1/embeddings", Some(json!({"input": "tall fern", "encoding_format": "base64"})));
+    let b = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, v["data"][0]["embedding"].as_str().unwrap()).unwrap();
+    assert!(near(&b.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>(), &vector(&one["data"][0])));
+    let short = vector(&ask("POST", "/v1/embeddings", Some(json!({"input": "tall fern", "dimensions": 16}))).1["data"][0]);
+    assert!(short.len() == 16 && (short.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() < 1e-4);
+    for wrong in [json!({"input": []}), json!({"input": [1, 2]}), json!({"input": 7})] {
+        assert_eq!(ask("POST", "/v1/embeddings", Some(wrong)).0, 400);
+    }
+
+    // its own things are learned too, beside the user's
+    ask("POST", "/v1/ingest/care", Some(json!({"items": [{"id": "fern", "title": "Fern", "text": "Water it twice a week, more in summer."}, {"id": "cactus", "title": "Cactus", "text": "Hardly anything, much sunshine."}]})));
+    e.until("what the app handed in", |_| ask("GET", "/v1/status", None).1["learning"] == 0);
+    e.until("the files", |e| e.get("/v1/status")["waiting"]["vectors"] == 0);
+    let (_, v) = ask("POST", "/v1/search", Some(json!({"text": "summer water"})));
+    assert!(v["results"][0]["item"]["ext"] == "fern" && v["took"][1].as_f64() >= Some(0.0), "{v}");
+
+    // while the user wants quiet, only what somebody waits for is done
+    e.post("/v1/pause", json!({"minutes": 5}));
+    assert_eq!(ask("POST", "/v1/embeddings", Some(json!({"input": "tall fern"}))).0, 503);
+    assert_eq!(ask("POST", "/v1/embeddings", Some(json!({"input": "tall fern", "input_type": "query"}))).0, 200);
+    e.post("/v1/pause", json!({"minutes": 0}));
+    // without the model, it is said
+    e.send("PATCH", "/v1/settings", Some(json!({"meaning": {"with": "off"}})));
+    let (s, v) = ask("POST", "/v1/embeddings", Some(json!({"input": "tall fern"})));
+    assert!(s == 503 && v["error"].as_str().unwrap().contains("switched off"), "{v}");
+    assert_eq!(found(&ask("POST", "/v1/search", Some(json!({"text": "summer"})))), ["fern"]);
+}
+
 #[test]
 fn ends_with_the_program_that_started_it() {
     let d = folder(json!({}));
@@ -215,7 +364,7 @@ fn ends_with_the_program_that_started_it() {
         assert!(t.elapsed() < Duration::from_secs(10), "it goes on by itself");
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(!d.path().join("data/engine.json").exists());
+    assert!(["engine.json", "connect.json"].iter().all(|f| !d.path().join("data").join(f).exists()));
 }
 
 /// A vector that says which words a text has.
