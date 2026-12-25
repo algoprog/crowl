@@ -1,0 +1,568 @@
+//! Everything together: the index, the models, the readers and the threads that keep them busy.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
+
+use anyhow::{Context, Result, anyhow};
+use crowl_apps::Browser;
+use crowl_core::config::Config;
+use crowl_core::index::{Answer, Index, Request};
+use crowl_core::source::{Access, Reader};
+use crowl_core::{Kind, Media, Millis, now, said};
+use crowl_crawl::Crawler;
+use parking_lot::{Condvar, Mutex, RwLock};
+use serde::Serialize;
+use serde_json::{Value, json};
+use tokio::runtime::Handle;
+use tokio::sync::broadcast;
+
+use crate::host::{Around, Ending, Host, Windows};
+use crate::llm::Llm;
+use crate::meaning::Meaning;
+use crate::models::{self, Fetching};
+use crate::pictures::Thumbs;
+use crate::work::{self, Board, Lane, Shown, Sort, Watch};
+
+/// Heavy work waits this long after a search.
+const HUSH: Millis = 1500;
+/// The name of its program.
+const OBSCURA: &str = if cfg!(windows) { "obscura.exe" } else { "obscura" };
+const BY_HAND: &str = "settings.json was changed but cannot be used";
+const ANEW: &str = "Crowl’s index was damaged and is being made anew. What you had pinned has to be pinned again.";
+
+/// Wakes threads that wait for something to do.
+#[derive(Default)]
+pub struct Bell {
+    n: Mutex<u64>,
+    rung: Condvar,
+}
+impl Bell {
+    pub fn ring(&self) {
+        *self.n.lock() += 1;
+        self.rung.notify_all();
+    }
+    /// Until it rings (again, since `seen`), or this long.
+    pub fn wait(&self, seen: &mut u64, most: Duration) {
+        let mut n = self.n.lock();
+        if *n == *seen {
+            self.rung.wait_for(&mut n, most);
+        }
+        *seen = *n;
+    }
+}
+
+/// The vectors of the last questions: going back a letter costs nothing.
+#[derive(Default)]
+struct Recent {
+    by: HashMap<String, Arc<Vec<f32>>>,
+    order: VecDeque<String>,
+}
+impl Recent {
+    fn keep(&mut self, question: String, v: Arc<Vec<f32>>) {
+        if self.by.insert(question.clone(), v).is_none() {
+            self.order.push_back(question);
+        }
+        if self.order.len() > 300
+            && let Some(old) = self.order.pop_front()
+        {
+            self.by.remove(&old);
+        }
+    }
+}
+/// Told apart from what is typed.
+fn picture_key(name: &str) -> String {
+    format!("\0picture {name}")
+}
+
+pub struct Engine {
+    pub dir: PathBuf,
+    settings: PathBuf,
+    settings_at: Mutex<Option<SystemTime>>,
+    pub ix: Index,
+    pub tools: Arc<crowl_files::Tools>,
+    pub thumbs: Thumbs,
+    crawler: OnceLock<Crawler>,
+    pub readers: Vec<Arc<dyn Reader>>,
+    pub browsers: Vec<Browser>,
+    pub host: Host,
+    pub llm: Llm,
+    pub web: reqwest::Client,
+    pub board: Board,
+    pub bell: Bell,
+    pub ending: Ending,
+    watch: Mutex<Option<Watch>>,
+    meaning: RwLock<Option<Arc<Meaning>>>,
+    recent: Mutex<Recent>,
+    pub around: Mutex<Around>,
+    asked_at: AtomicI64,
+    paused_until: AtomicI64,
+    status_changed: AtomicBool,
+    index_changed: AtomicBool,
+    events: broadcast::Sender<String>,
+    /// Something to tell the first who listens.
+    pub news: Mutex<Option<String>>,
+    pub model_files: Fetching,
+    pub obscura: Fetching,
+    pub on: Handle,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SourceInfo {
+    pub id: String,
+    pub name: String,
+    pub about: String,
+    pub sort: Sort,
+    pub on: bool,
+    pub access: Access,
+    pub items: u32,
+    #[serde(flatten)]
+    pub shown: Shown,
+}
+
+impl Engine {
+    /// Opens what is kept in `dir` and starts working; when `waiting`, only once `pause(0)` is called.
+    pub fn start(dir: &Path, on: Handle, waiting: bool) -> Result<Arc<Engine>> {
+        std::fs::create_dir_all(dir)?;
+        let settings = dir.join("settings.json");
+        let config = Config::load(&settings)?;
+        let ix = Index::open(&dir.join("index"), config.clone())?;
+        let anew = ix.anew();
+        let beside = std::env::current_exe()?.parent().map(Path::to_path_buf).unwrap_or_default();
+        let tools = Arc::new(crowl_files::Tools::find(&[&dir.join("tools"), &beside, &beside.join("tools")]));
+        let e = Arc::new(Engine {
+            dir: dir.to_path_buf(),
+            settings_at: Mutex::new(modified(&settings)),
+            settings,
+            thumbs: Thumbs::new(dir.join("small pictures")),
+            ix,
+            tools: tools.clone(),
+            crawler: OnceLock::new(),
+            readers: crowl_apps::readers(Some(&dir.join("recipes"))).into_iter().map(Arc::from).collect(),
+            browsers: crowl_apps::browsers(),
+            host: Host::default(),
+            llm: Llm::new()?,
+            web: crate::llm::web()?,
+            board: Board::default(),
+            bell: Bell::default(),
+            ending: Ending::default(),
+            watch: Mutex::default(),
+            meaning: RwLock::default(),
+            recent: Mutex::default(),
+            around: Mutex::default(),
+            asked_at: AtomicI64::new(0),
+            paused_until: AtomicI64::new(if waiting { Millis::MAX } else { 0 }),
+            status_changed: AtomicBool::new(true),
+            index_changed: AtomicBool::new(true),
+            events: broadcast::channel(256).0,
+            news: Mutex::new(anew.then(|| ANEW.into())),
+            model_files: Fetching::default(),
+            obscura: Fetching::default(),
+            on,
+        });
+        let windows = Arc::new(Windows(Arc::downgrade(&e)));
+        let documents = Arc::new(Documents { tools, of: Arc::downgrade(&e) });
+        let crawler = Crawler::new(&dir.join("sites"), crowl_crawl::Tools { obscura: Some(e.obscura_dir().join(OBSCURA)), renderer: Some(windows.clone()), cookies: Some(windows), documents: Some(documents), ..Default::default() })?;
+        _ = e.crawler.set(crawler);
+        *e.watch.lock() = Some(Watch::new(&e));
+        e.set_meaning();
+        e.plan();
+        let run = |name: &str, f: fn(Arc<Engine>)| -> Result<()> {
+            let e = e.clone();
+            // a fault ends what it was at, not its work for good
+            let go = move || {
+                while catch_unwind(AssertUnwindSafe(|| f(e.clone()))).is_err() {
+                    std::thread::sleep(Duration::from_secs(10));
+                }
+            };
+            std::thread::Builder::new().name(name.into()).spawn(go)?;
+            Ok(())
+        };
+        run("files", |e| work::lane(e, Lane::Files))?;
+        run("apps", |e| work::lane(e, Lane::Apps))?;
+        run("web 1", |e| work::lane(e, Lane::Web))?;
+        run("web 2", |e| work::lane(e, Lane::Web))?;
+        for n in 1..=4 {
+            run(&format!("accounts {n}"), |e| work::lane(e, Lane::Accounts))?;
+        }
+        run("words", crate::background::words)?;
+        run("vectors", crate::background::vectors)?;
+        run("labels", crate::background::labels)?;
+        run("minutes", crate::background::minutes)?;
+        Ok(e)
+    }
+
+    pub fn crawler(&self) -> Result<&Crawler> {
+        self.crawler.get().context("Crowl is still starting.")
+    }
+
+    pub fn stop(&self) {
+        self.ending.now();
+        self.board.stop_all();
+        self.bell.ring();
+        if let Some(v) = self.ix.vectors() {
+            _ = v.flush();
+        }
+        *self.meaning.write() = None;
+    }
+
+    // ---- settings
+
+    /// Changes some settings, keeps them, and works by them at once. One change waits for the other, so that none is
+    /// lost, and what the user has just written into the file by hand counts too.
+    pub fn change_settings(self: &Arc<Self>, patch: &Value) -> Result<Arc<Config>> {
+        let mut at = self.settings_at.lock();
+        let now = if modified(&self.settings) == *at { self.ix.config() } else { Arc::new(Config::load(&self.settings).context(BY_HAND)?) };
+        let new = now.patched(patch)?;
+        new.save(&self.settings)?;
+        *at = modified(&self.settings);
+        self.apply(new)?;
+        Ok(self.ix.config())
+    }
+    fn apply(self: &Arc<Self>, new: Config) -> Result<()> {
+        let old = self.ix.config();
+        self.ix.set_config(new.clone())?;
+        if old.meaning != new.meaning {
+            self.set_meaning();
+        }
+        self.plan();
+        self.bell.ring();
+        self.tell("settings", json!(new));
+        self.tell_status();
+        Ok(())
+    }
+    /// Takes in what the user changed in the file by hand. What is wrong in it is said, and the old settings stay.
+    pub fn reread_settings(self: &Arc<Self>) {
+        let mut at = self.settings_at.lock();
+        let now = modified(&self.settings);
+        if now == *at {
+            return;
+        }
+        *at = now;
+        match Config::load(&self.settings).and_then(|c| self.apply(c)) {
+            Ok(()) => self.tell("settings-error", Value::Null),
+            Err(e) => self.tell("settings-error", json!(format!("{BY_HAND}: {}", said(&e)))),
+        }
+    }
+    pub fn settings_file(&self) -> &Path {
+        &self.settings
+    }
+
+    /// Puts up the sources the settings ask for.
+    fn plan(self: &Arc<Self>) {
+        let jobs = work::jobs(self, &self.ix.config());
+        // most are not read right away, but what they hold is found at once
+        jobs.iter().for_each(|j| self.ix.call(&j.id, &j.name));
+        if let Some(w) = self.watch.lock().as_mut() {
+            w.set(&jobs);
+        }
+        let kept = self.ix.store.sources().unwrap_or_default();
+        let last: HashMap<&str, Option<Millis>> = kept.iter().map(|s| (s.1.as_str(), s.2)).collect();
+        // what the settings no longer ask for stays in the index until it is taken out, but is not found
+        let on: HashSet<&str> = jobs.iter().map(|j| j.id.as_str()).collect();
+        let ours = |id: &str| id.contains(':') || id == "files" || id == "pages" || self.readers.iter().any(|r| r.id() == id) || self.browsers.iter().any(|b| b.id == id);
+        self.ix.hide(kept.iter().map(|s| s.1.as_str()).filter(|id| ours(id) && !on.contains(id)).map(String::from).collect());
+        self.board.set(jobs, |id| last.get(id).copied().flatten());
+    }
+
+    // ---- meaning
+
+    pub fn models(&self) -> PathBuf {
+        self.dir.join("models")
+    }
+    pub fn meaning(&self) -> Option<Arc<Meaning>> {
+        self.meaning.read().clone()
+    }
+    /// Sets the meaning model up as the settings say, and opens the vectors made with it.
+    pub fn set_meaning(self: &Arc<Self>) {
+        let c = self.ix.config();
+        *self.recent.lock() = Recent::default();
+        let new = Meaning::new(&c.meaning, &self.models(), self.on.clone()).unwrap_or_else(|e| {
+            self.tell("trouble", json!(said(&e)));
+            None
+        });
+        self.ix.no_model();
+        *self.meaning.write() = new.map(Arc::new);
+        let Some(m) = self.meaning() else { return };
+        let name = Meaning::name(&c.meaning, &self.models());
+        let key = format!("dims:{name}");
+        let known = self.ix.store.get(&key).ok().flatten().and_then(|d| d.parse().ok());
+        let open = move |e: &Engine, dims: usize| {
+            if let Err(err) = e.ix.set_model(&name, dims) {
+                e.tell("trouble", json!(said(&err)));
+            }
+            e.bell.ring();
+        };
+        match known {
+            Some(d) => open(self, d),
+            None => {
+                // it has to be loaded to know: not while somebody waits
+                let e = self.clone();
+                std::thread::spawn(move || match m.dims() {
+                    Ok(d) => {
+                        _ = e.ix.store.set(&key, &d.to_string());
+                        open(&e, d);
+                        e.tell_status();
+                    }
+                    Err(err) => e.tell("trouble", json!(said(&err))),
+                });
+            }
+        }
+    }
+
+    /// Fetches the model's files, in the background.
+    pub fn fetch_model(self: &Arc<Self>) {
+        if !self.model_files.begin() {
+            return;
+        }
+        let e = self.clone();
+        self.on.spawn(async move {
+            let c = e.ix.config();
+            let r = models::fetch(&e.web, &c.meaning, &e.models(), |p| {
+                e.tell_status();
+                e.model_files.far(p) && !e.ending.is()
+            })
+            .await;
+            e.model_files.end(r);
+            let f = e.clone();
+            _ = tokio::task::spawn_blocking(move || f.set_meaning()).await;
+            e.tell_status();
+        });
+    }
+
+    // ---- Obscura, a small browser for pages that are empty without their own code
+
+    pub fn obscura_dir(&self) -> PathBuf {
+        self.dir.join("tools").join("obscura")
+    }
+    /// Fetches it, in the background. The next website read uses it.
+    pub fn fetch_obscura(self: &Arc<Self>) {
+        let Some(d) = crowl_crawl::obscura_release().filter(|_| self.obscura.begin()) else { return };
+        let e = self.clone();
+        self.on.spawn(async move {
+            let r = models::fetch_program(&e.web, &d, &e.obscura_dir(), |p| {
+                e.tell_status();
+                e.obscura.far(p) && !e.ending.is()
+            })
+            .await;
+            e.obscura.end(r);
+            e.tell_status();
+        });
+    }
+    pub fn remove_obscura(&self) -> Result<()> {
+        std::fs::remove_dir_all(self.obscura_dir()).context("Obscura could not be removed. It may be at work: try again in a moment")?;
+        self.tell_status();
+        Ok(())
+    }
+
+    // ---- searching
+
+    fn vector_of(&self, question: &str, patience: Duration) -> Option<Arc<Vec<f32>>> {
+        if let Some(v) = self.recent.lock().by.get(question) {
+            return Some(v.clone());
+        }
+        let v = Arc::new(self.meaning()?.question(question, patience).ok()?);
+        self.recent.lock().keep(question.into(), v.clone());
+        Some(v)
+    }
+
+    /// What a question means, to compare it with others. Only with the model Crowl comes with: how alike two
+    /// questions are in numbers is something else for each model.
+    pub fn meant(&self, question: &str) -> Option<Arc<Vec<f32>>> {
+        let c = self.ix.config();
+        let known = c.meaning.model == Config::default().meaning.model && c.meaning.model_path.is_empty();
+        self.meaning().filter(|m| known && matches!(**m, Meaning::Local(_)))?;
+        self.vector_of(&format!("{}{question}", c.meaning.query_prefix), Duration::from_secs(5))
+    }
+
+    /// Looks at a picture somebody searches with. Gives back the name to search for it by.
+    pub fn look(&self, bytes: &[u8]) -> Result<String> {
+        self.asked_at.store(now(), Ordering::Relaxed);
+        let m = self.meaning().filter(|m| m.sees()).context("Searching with a picture needs the meaning model with its picture part. Set it up in Settings, under Meaning.")?;
+        let name = format!("{:016x}", crowl_core::model::hash64(&[&base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes)]));
+        if self.recent.lock().by.contains_key(&picture_key(&name)) {
+            return Ok(name);
+        }
+        // opened like any other picture, which may be in a form only the system knows
+        let file = self.dir.join(format!("asked-{name}"));
+        std::fs::write(&file, bytes)?;
+        let p = crowl_files::look(&Media::File(file.to_string_lossy().into_owned()), &self.ix.kept(), 1100, &self.tools);
+        _ = std::fs::remove_file(&file);
+        let (p, c) = (p.context("This picture cannot be read.")?, self.ix.config());
+        let squares = if crowl_files::looks_like_page(&p) { c.indexing.page_tokens } else { c.indexing.photo_tokens };
+        let v = m.picture(&p, &c.meaning.passage_prefix, "", squares)?;
+        self.recent.lock().keep(picture_key(&name), Arc::new(v));
+        Ok(name)
+    }
+
+    /// Searches. While the meaning model loads, by words alone: `Answer::took[1]` is then below zero, and asking
+    /// again a moment later gives the whole answer.
+    pub fn search(&self, r: &Request, patience: Duration) -> Result<Answer> {
+        if !r.again {
+            self.asked_at.store(now(), Ordering::Relaxed);
+        }
+        let question = self.ix.question(r).filter(|_| self.ix.vectors().is_some_and(|v| !v.is_empty()));
+        let t = Instant::now();
+        let mut v = question.as_ref().and_then(|q| self.vector_of(q, patience));
+        if !r.picture.is_empty() {
+            let p = self.recent.lock().by.get(&picture_key(&r.picture)).cloned().context("This picture is no longer at hand. Paste it again.")?;
+            // with words beside it, both count
+            v = Some(v.map_or(p.clone(), |w| Arc::new(p.iter().zip(w.iter()).map(|(a, b)| a + b).collect())));
+        }
+        let asked = t.elapsed().as_secs_f32() * 1e3;
+        let mut a = self.ix.search(r, v.as_ref().map(|v| v.as_slice()))?;
+        a.took[1] = if question.is_some() && v.is_none() { -1.0 } else { a.took[1] + asked };
+        Ok(a)
+    }
+    pub fn question_vector(&self, r: &Request, patience: Duration) -> Option<Arc<Vec<f32>>> {
+        self.asked_at.store(now(), Ordering::Relaxed);
+        self.ix.question(r).and_then(|q| self.vector_of(&q, patience))
+    }
+
+    // ---- when to work
+
+    pub fn paused(&self) -> bool {
+        self.paused_until.load(Ordering::Relaxed) > now()
+    }
+    /// Nothing is read or indexed until then. 0 goes on.
+    pub fn pause(&self, until: Millis) {
+        self.paused_until.store(until, Ordering::Relaxed);
+        self.board.wake();
+        self.bell.ring();
+        self.tell_status();
+    }
+    /// Why heavy work waits now, if it does.
+    pub fn hold(&self) -> Option<&'static str> {
+        let a = *self.around.lock();
+        match () {
+            _ if self.ending.is() => Some("ending"),
+            _ if self.paused() => Some("paused"),
+            _ if a.on_battery && self.ix.config().indexing.pause_on_battery => Some("battery"),
+            _ if now() - self.asked_at.load(Ordering::Relaxed) < HUSH => Some("searching"),
+            _ => None,
+        }
+    }
+    /// Nobody is at the computer. The app tells when this changes, not each second.
+    pub fn away(&self) -> bool {
+        let a = *self.around.lock();
+        a.idle > 120 || a.locked
+    }
+    /// How long to rest after work that took this long, so that the computer stays quick.
+    pub fn breath(&self, took: Duration) -> Duration {
+        match self.ix.config().indexing.speed.as_str() {
+            "fast" => Duration::ZERO,
+            _ if self.away() => Duration::ZERO,
+            "gentle" => took * 2,
+            _ => took / 4,
+        }
+    }
+
+    // ---- telling
+
+    pub fn listen(&self) -> broadcast::Receiver<String> {
+        self.events.subscribe()
+    }
+    pub fn tell(&self, what: &str, v: Value) {
+        _ = self.events.send(json!({"what": what, "value": v}).to_string());
+    }
+    /// Something in `status` changed; it is told a little later, together with what else does.
+    pub fn tell_status(&self) {
+        self.status_changed.store(true, Ordering::Relaxed);
+    }
+    pub fn status_to_tell(&self) -> bool {
+        self.status_changed.swap(false, Ordering::Relaxed)
+    }
+    /// More can be found now than before. Told once a second at most.
+    pub fn tell_index(&self) {
+        self.index_changed.store(true, Ordering::Relaxed);
+    }
+    pub fn index_to_tell(&self) -> bool {
+        self.index_changed.swap(false, Ordering::Relaxed)
+    }
+
+    /// Every source there is or could be.
+    pub fn sources(&self) -> Result<Vec<SourceInfo>> {
+        let c = self.ix.config();
+        let mut n: HashMap<String, u32> = HashMap::new();
+        for (s, _, k) in self.ix.store.counts()? {
+            *n.entry(s).or_default() += k;
+        }
+        let one = |id: String, name: String, about: &str, sort: Sort, on: bool, access: Access| SourceInfo { items: n.get(&id).copied().unwrap_or(0), shown: self.board.shown(&id).unwrap_or_default(), id, name, about: about.into(), sort, on, access };
+        let mut all = vec![one("files".into(), "Files".into(), "Documents, pictures, code and apps in the folders you choose", Sort::Files, c.files.on, Access::Ready)];
+        for b in &self.browsers {
+            all.push(one(b.id.clone(), b.name.clone(), "History and bookmarks", Sort::Browser, c.browsers.on.contains(&b.id), b.access.clone()));
+        }
+        if !c.browsers.on.is_empty() || n.contains_key("pages") {
+            all.push(one("pages".into(), "Pages you keep".into(), "What is on the pages you bookmarked or visit often", Sort::Pages, !c.browsers.on.is_empty() && c.browsers.read_pages != "none", Access::Ready));
+        }
+        for r in &self.readers {
+            let sort = if SESSIONS.contains(&r.id()) { Sort::Session } else { Sort::App };
+            all.push(one(r.id().into(), r.name().into(), r.about(), sort, c.apps.get(r.id()).is_some_and(|a| a.on), r.access()));
+        }
+        for s in &c.sites {
+            all.push(one(format!("web:{}", s.id), if s.name.is_empty() { s.start.first().cloned().unwrap_or_default() } else { s.name.clone() }, "Website", Sort::Site, s.on, Access::Ready));
+        }
+        for a in &c.accounts {
+            all.push(one(format!("{}:{}", a.service, a.id), work::account(&a.service, &a.name), "Online account", Sort::Account, a.on, Access::Ready));
+        }
+        let mut handed: Vec<&String> = n.keys().filter(|id| !id.contains(':') && !all.iter().any(|s| s.id == **id)).collect();
+        handed.sort();
+        let handed: Vec<_> = handed.into_iter().map(|id| one(id.clone(), self.ix.source_name(id), "Handed in by another program", Sort::Own, true, Access::Ready)).collect();
+        all.extend(handed);
+        Ok(all)
+    }
+
+    pub fn status(&self) -> Result<Value> {
+        let c = self.ix.config();
+        let (passages, vectors, words) = self.ix.store.waiting()?;
+        let (state, why) = match self.meaning() {
+            Some(m) => m.state(),
+            None if c.meaning.with == "off" => ("off", String::new()),
+            None => ("missing", String::new()),
+        };
+        // without a model there is nothing they wait for
+        let vectors = if matches!(state, "off" | "missing") { 0 } else { vectors };
+        let mut kinds: HashMap<Kind, u32> = HashMap::new();
+        for (_, k, n) in self.ix.store.counts()? {
+            *kinds.entry(k).or_default() += n;
+        }
+        let size = self.ix.size();
+        Ok(json!({
+            "items": self.ix.items(),
+            "kinds": kinds.iter().map(|(k, n)| (k.id().to_string(), *n)).collect::<std::collections::BTreeMap<String, u32>>(),
+            "passages": passages,
+            "waiting": {"vectors": vectors, "words": words},
+            "reading": self.board.reading(),
+            "hold": self.hold().filter(|h| *h != "searching"),
+            "model": {"state": state, "error": why, "missing": models::missing(&c.meaning, &self.models()), "download": self.model_files.now()},
+            "obscura": crowl_crawl::obscura_release().map(|d| json!({"here": self.obscura_dir().join(OBSCURA).is_file(), "version": d.version, "size": d.size, "download": self.obscura.now()})),
+            "size": {"texts": size[0], "words": size[1], "vectors": size[2], "pictures": size[3]},
+            "settings_file": self.settings_file(),
+            "app": self.host.listening.load(Ordering::Relaxed) > 0,
+        }))
+    }
+}
+
+const SESSIONS: &[&str] = &["claude-code", "codex", "hydor", "cursor", "copilot-chat", "gemini-cli", "opencode", "zed", "continue", "lm-studio", "aider"];
+
+fn modified(p: &Path) -> Option<SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+/// PDF and Office files met on websites.
+struct Documents {
+    tools: Arc<crowl_files::Tools>,
+    of: std::sync::Weak<Engine>,
+}
+impl crowl_crawl::Documents for Documents {
+    fn read(&self, bytes: &[u8], mime: &str, name: &str) -> Result<Vec<crowl_core::Part>> {
+        let e = self.of.upgrade().ok_or_else(|| anyhow!("Crowl is closing."))?;
+        let mut r = crowl_files::read_bytes(bytes, name, mime, &self.tools, &e.ix.config().indexing).context("this document cannot be read")?;
+        // pictures inside it are left out: only its words count here
+        r.parts.retain(|p| matches!(p, crowl_core::Part::Text { .. }));
+        Ok(r.parts)
+    }
+}

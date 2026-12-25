@@ -1,0 +1,30 @@
+# Needs macOS 13 or later: before that, lists were kept in another table.
+id = "apple-reminders"
+name = "Reminders"
+about = "Reminders with their notes, dates and lists"
+
+[files]
+macos = ["~/Library/Group Containers/group.com.apple.reminders/Container_v1/Stores/Data-*.sqlite"]
+use = "all"
+
+[[read]]
+kind = "task"
+dates = "apple"
+needs = ["ZREMCDREMINDER.ZTITLE", "ZREMCDBASELIST.ZNAME"]
+optional = ["r.ZCKIDENTIFIER", "r.ZFLAGGED", "r.ZPRIORITY", "r.ZCOMPLETIONDATE"]
+open = "x-apple-reminderkit://REMCDReminder/{ext}"
+sql = """
+SELECT coalesce(r.ZCKIDENTIFIER, 'row ' || r.Z_PK) AS ext,
+       r.ZTITLE AS title,
+       r.ZNOTES AS text,
+       l.ZNAME AS place,
+       r.ZCREATIONDATE AS created,
+       r.ZLASTMODIFIEDDATE AS modified,
+       r.ZFLAGGED AS starred,
+       CASE WHEN r.ZCOMPLETED = 1 THEN 'done' ELSE 'open' END AS extra_status,
+       CAST((r.ZDUEDATE + 978307200) * 1000 AS INTEGER) AS extra_due,
+       nullif(r.ZPRIORITY, 0) AS extra_priority
+  FROM ZREMCDREMINDER r
+  LEFT JOIN ZREMCDBASELIST l ON l.Z_PK = r.ZLIST
+ WHERE coalesce(r.ZMARKEDFORDELETION, 0) = 0
+"""

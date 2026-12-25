@@ -1,0 +1,377 @@
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { join } from 'node:path'
+import { after, before, test } from 'node:test'
+import type { Page } from '../drive'
+import { Crowl, fill, press, put, until, wait } from './kit'
+import { model } from './model'
+
+const files = {
+  'Harbour/crane plan.md': '# The new crane\n\nThe crane stands on the west pier. Its base needs forty bolts.\n',
+  'Harbour/tide table.txt': 'High water at noon, low water at six. The west pier floods in spring.\n',
+  'Harbour/pier.csv': 'pier,length\nwest pier,120\neast pier,90\n',
+  // a name too long for any list
+  'Harbour/A letter to everybody who lives on the other side of the river and crosses it each morning.md': 'The first boat leaves at six.\n',
+  // not looked at before it is chosen
+  '../more/tram lines.txt': 'The yellow tram climbs the hill every nine minutes.\n',
+  '../more/WhatsApp Chat with Mia.txt': '14/03/2026, 21:05 - Mia: The lantern is in the shed\n14/03/2026, 21:06 - Robin: Thank you\n',
+}
+const MOD = process.platform === 'darwin' ? 'Meta' : 'Control'
+let c: Crowl, p: Page, llm: Awaited<ReturnType<typeof model>>
+
+before(async () => {
+  llm = await model(last => (last.includes('clear sky') ? 'Blue' : JSON.stringify({ about: 'Something about the harbour.', keywords: last.includes('crane') ? ['lifting gear'] : ['shoreline'], topic: last.includes('crane') ? 'Work' : 'Travel' })))
+  c = await Crowl.start({ files, picks: 'more', args: ['--host-resolver-rules=MAP inner.example 127.0.0.1'] })
+  await until('the files', async () => (await c.find('west pier')).length === 3)
+  p = await c.settings('sources')
+})
+after(async () => { await c?.end(); llm?.end() })
+
+const kept = () => JSON.parse(readFileSync(join(c.at, 'data/settings.json'), 'utf8')) as Record<string, Record<string, unknown>>
+const keeps = (what: string, f: (k: Record<string, Record<string, unknown>>) => unknown) => until(what, async () => f(kept()))
+async function go(name: string): Promise<void> {
+  await press(p, name, 'nav')
+  await p.until(`document.querySelector('nav [aria-current=page]')?.innerText.trim() === ${JSON.stringify(name)} && document.querySelector('.in > *')`)
+}
+const nothingWrong = async () => assert.equal(await p.run('document.querySelector(".trouble, .blank")?.innerText ?? ""'), '')
+
+test('every part opens, and nothing in it goes wrong', async () => {
+  const all = await p.run<string[]>('[...document.querySelectorAll("nav button")].map(b => b.innerText.trim())')
+  assert.equal(all.length, 13)
+  for (const name of all) {
+    await go(name)
+    await p.until('document.querySelector(".in").innerText.trim().length > 40')
+    await nothingWrong()
+    // nothing sticks out at the side, and the end of a long page can be reached
+    assert.ok(await p.run('document.querySelector(".page").scrollWidth <= document.querySelector(".page").clientWidth'), name)
+    assert.ok(await p.run('document.querySelector(".page").getBoundingClientRect().bottom <= innerHeight'), name)
+  }
+})
+
+test('a long page follows the wheel', async () => {
+  await go('Look and keys')
+  await p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 600, y: 400, deltaX: 0, deltaY: 500 })
+  await p.until('document.querySelector(".page").scrollTop > 200')
+})
+
+test('what is changed is kept at once, and only that', async () => {
+  await go('Look and keys')
+  await press(p, 'Light', '.themes')
+  await press(p, 'Tight')
+  await keeps('the look', k => k.look?.theme === 'light' && k.look.rows === 'tight')
+  await c.search.until('document.documentElement.dataset.rows === "tight" && matchMedia("(prefers-color-scheme: light)").matches')
+  await press(p, 'Like the system', '.themes')
+  await press(p, 'Roomy')
+  await keeps('the usual look to leave the file', k => !('theme' in (k.look ?? {})) && !('rows' in (k.look ?? {})))
+  await nothingWrong()
+})
+
+test('a tab that is switched off is gone from the search window', async () => {
+  await c.type('west', 'document.querySelectorAll(".tabs [role=tab]").length > 1')
+  await press(p, 'Files', '.tabset')
+  await c.search.until('![...document.querySelectorAll(".tabs [role=tab]")].some(t => t.innerText.startsWith("Files"))')
+  await press(p, 'Files', '.tabset')
+  await keeps('every tab, which needs no word in the file', k => !('tabs' in (k.look ?? {})))
+})
+
+test('other keys are heard, work, and are put back', async () => {
+  const keyb = (name: string) => `[...document.querySelectorAll('.keyb')].find(b => b.getAttribute('aria-label').startsWith('${name}:'))`
+  await p.run(`(() => { const b = ${keyb('Picture wall')}; b.focus(); b.click() })()`)
+  await p.until(`${keyb('Picture wall')}.innerText === 'Press keys…'`)
+  await p.key('j', [MOD])
+  await keeps('the keys', k => (k.look?.keys as Record<string, string> | undefined)?.wall === 'Mod+J')
+  await c.search.run('document.querySelector(".q input").focus()')
+  await c.search.key('j', [MOD])
+  await c.search.until('document.querySelector(".wall, .blank")')
+  await c.search.key('Escape')
+  // the same keys for two things are pointed out
+  await p.run(`(() => { const b = ${keyb('Find similar')}; b.focus(); b.click() })()`)
+  await p.key('j', [MOD])
+  await p.until('/Also set for “Picture wall”/.test(document.querySelector(".in").innerText)')
+  for (const name of ['Picture wall', 'Find similar']) await p.run(`${keyb(name)}.parentElement.querySelector('[aria-label="Put back"]').click()`)
+  await keeps('the usual keys', k => !Object.keys((k.look?.keys as object | undefined) ?? {}).length)
+})
+
+test('a folder is found as soon as it is added, and gone when it is taken out', async () => {
+  assert.equal((await c.find('tram')).length, 0)
+  await go('Files')
+  await press(p, 'Add a folder')
+  await until('what is in it', async () => (await c.find('tram')).length === 1)
+  await press(p, `Take out ${join(c.at, 'more')}`)
+  await until('it to be forgotten', async () => !(await c.find('tram')).length)
+  await nothingWrong()
+})
+
+test('a downloaded chat is found as a chat, until its folder is taken out', async () => {
+  await go('Apps')
+  await press(p, 'Add a folder')
+  await until('the chat', async () => (await c.find('lantern'))[0]?.item.source === 'downloads')
+  const its = () => kept().apps?.downloads as { on?: boolean; with: { folder: string[] } }
+  assert.deepEqual([its().on, its().with.folder], [true, [join(c.at, 'more')]])
+  await press(p, `Take out ${join(c.at, 'more')}`)
+  await until('it to be out of the search', async () => !(await c.find('lantern')).length)
+  await p.until('/1 item kept, but not searched/.test(document.querySelector(".in").innerText)')
+  await press(p, 'More about Downloaded data')
+  await press(p, 'Take out of Crowl')
+  await press(p, 'Take out 1 item?')
+  await p.until('![...document.querySelectorAll("button")].some(b => b.getAttribute("aria-label") === "More about Downloaded data")')
+  await nothingWrong()
+})
+
+test('what another program hands in is seen, and can be taken out', async () => {
+  await c.api('/v1/ingest/plants', 'POST', { items: [{ id: '7', kind: 'note', title: 'Fern', text: 'Water it twice a week.' }], done: 'whole' })
+  const fern = async () => (await c.find('fern')).map(h => [h.item.title, h.item.open])
+  await until('the fern', async () => (await fern()).length === 1)
+  assert.deepEqual(await fern(), [['Fern', '']])
+  await go('What is searched')
+  await p.until('/Plants\\s+1 item, handed in by another program/.test(document.body.innerText)')
+  assert.equal(await p.run('document.querySelectorAll("[aria-label=\\"Search Plants\\"]").length'), 0)
+  await press(p, 'More about Plants')
+  await press(p, 'Take out of Crowl')
+  await press(p, 'Take out 1 item')
+  await p.until('!document.body.innerText.includes("Plants")')
+  await until('the fern to go', async () => (await fern()).length === 0)
+})
+
+test('while it is paused nothing new comes in, and all of it when it goes on', async () => {
+  await go('What is searched')
+  await press(p, 'Pause for an hour')
+  await p.until('/Paused\\. What is there can be searched/.test(document.querySelector(".in").innerText)')
+  const rope = join(c.at, 'files/Harbour/rope.txt')
+  writeFileSync(rope, 'A new rope for the pilot boat.\n')
+  await wait(2500)
+  assert.deepEqual([(await c.find('rope')).length, (await c.find('crane')).length > 0], [0, true])
+  await press(p, 'Go on')
+  await until('the new file', async () => (await c.find('rope')).length === 1)
+  await p.until('/All up to date/.test(document.querySelector(".in").innerText)')
+  rmSync(rope)
+  await until('it to be gone', async () => !(await c.find('rope')).length)
+})
+
+test('names that are left out are gone, and back when they are not', async () => {
+  await go('Files')
+  await fill(p, 'Files and folders left out', '*.csv')
+  await until('the table to go', async () => (await c.find('west pier')).length === 2)
+  await press(p, 'Take out *.csv')
+  await until('the table to come back', async () => (await c.find('west pier')).length === 3)
+})
+
+/** A made-up website whose pages are empty until their own code has run. With `door`, only for who has signed in. */
+async function website(words: Record<string, [string, string]>, door = false): Promise<{ at: string; end(): void }> {
+  const s = createServer((q, r) => {
+    const at = q.url ?? '/', of = words[at.replace(/^\/words/, '') || '/']
+    const html = (body: string) => { r.setHeader('content-type', 'text/html'); r.end(`<!doctype html>${body}`) }
+    if (at === '/login') {
+      if (q.method === 'POST') { r.writeHead(303, { location: '/', 'set-cookie': 'member=yes; HttpOnly; Path=/' }).end(); return }
+      html('<title>Sign in</title><form method="post"><input name="word" type="password"><button>Sign in</button></form>')
+      return
+    }
+    if (!of) { r.writeHead(404).end(); return }
+    if (door && !/member=yes/.test(q.headers.cookie ?? '')) { r.writeHead(302, { location: '/login' }).end(); return }
+    if (at.startsWith('/words')) { r.setHeader('content-type', 'application/json'); r.end(JSON.stringify(of)); return }
+    html(`<title>Loading</title><div id="app"></div><script>fetch('/words' + location.pathname).then(r => r.json()).then(([title, text]) => setTimeout(() => { document.title = title; document.querySelector('#app').innerHTML = '<main style="background:#204060;color:white;padding:200px"><h1>' + title + '</h1><p>' + text + '</p></main>' }, 50))</script>`)
+  })
+  await new Promise<void>(go => s.listen(0, '127.0.0.1', go))
+  return { at: `http://127.0.0.1:${(s.address() as AddressInfo).port}/`, end: () => { s.close(); s.closeAllConnections() } }
+}
+const named = (label: string) => `document.querySelector('[aria-label="${label}"]')`
+async function click(label: string): Promise<void> { await p.until(named(label)); await p.run(`${named(label)}.click()`) }
+async function addSite(at: string): Promise<void> { await go('Websites'); await fill(p, 'Address of a website', at); await press(p, 'Add', '.add') }
+async function outWithSite(name = '127.0.0.1', word = 'lamp'): Promise<void> {
+  await press(p, 'Take out of Crowl')
+  // the list hears of the pages a moment after the engine has them
+  await p.until('[...document.querySelectorAll("button")].some(b => b.innerText.startsWith("Take out it and"))')
+  await press(p, 'Take out it and')
+  await p.until(`!${named(`More about ${name}`)}`)
+  await until('its pages to go', async () => !(await c.find(word)).length)
+}
+
+test('a website whose pages are empty without their own code is read in a hidden window', async () => {
+  const s = await website({
+    '/': ['Friends of the lighthouse', 'We paint the lighthouse each summer. <a href="/keepers">Who kept the lamp</a>'],
+    '/keepers': ['Who kept the lamp', 'Ada Wren kept the lamp for thirty years, and wrote down every ship that passed in the fog.'],
+  })
+  try {
+    await addSite(s.at)
+    await until('both pages', async () => (await c.find('lamp')).length === 2 && (await c.find('fog'))[0]?.item.title === 'Who kept the lamp')
+    // and as they look
+    await click('More about 127.0.0.1')
+    await click('A picture of each page')
+    const look = async () => { const [h] = await c.find('fog'); return c.search.run<string>(`fetch('/v1/item/${h?.item.id}/picture').then(r => r.status + ' ' + r.headers.get('content-type'))`) }
+    await until('its picture', async () => /^200 image/.test(await look()))
+    // what could open them with less is offered, not fetched
+    await p.until('/Obscura\\s+A download of 68 MB/.test(document.querySelector(".in").innerText)')
+    await outWithSite()
+    await nothingWrong()
+  } finally { s.end() }
+})
+
+test('a public website gets at nothing in this computer or its network', async () => {
+  const asked: string[] = []
+  const inner = createServer((q, r) => { asked.push(q.url ?? ''); r.setHeader('access-control-allow-origin', '*'); r.end('within') })
+  await new Promise<void>(go => inner.listen(0, '127.0.0.1', go))
+  const at = (host: string, path: string) => `http://${host}:${(inner.address() as AddressInfo).port}/${path}`
+  // by its number, by a name that only leads there, by being sent on, and by helpers that belong to no window
+  const page = `<title>Loading</title><div id="app"></div><script>
+    try { new SharedWorker('/shared.js') } catch {}
+    navigator.serviceWorker?.register('/service.js').catch(() => {})
+    new Image().src = '${at('inner.example', 'picture')}'
+    Promise.allSettled(['${at('127.0.0.1', 'number')}', '${at('inner.example', 'name')}', '/on'].map(a => fetch(a, { mode: 'no-cors' }))).then(all => setTimeout(() => {
+      document.title = 'Harmless'
+      document.querySelector('#app').innerHTML = '<main><h1>Harmless</h1><p>This gentle page asked for ' + all.length + ' things and was given ' + all.filter(x => x.status === 'fulfilled').length + '.</p></main>'
+    }, 500))</script>`
+  const outer = createServer((q, r) => {
+    if (q.url === '/on') { r.writeHead(302, { location: at('127.0.0.1', 'on') }).end(); return }
+    const helper = /^\/(shared|service)\.js$/.exec(q.url ?? '')
+    if (helper) { r.setHeader('content-type', 'text/javascript'); r.end(`fetch('${at('inner.example', helper[1]!)}', { mode: 'no-cors' }).catch(() => {})`); return }
+    if (q.url !== '/') { r.writeHead(404).end(); return }
+    r.setHeader('content-type', 'text/html')
+    r.end(`<!doctype html>${page}`)
+  })
+  await new Promise<void>(go => outer.listen(0, '127.0.0.1', go))
+  try {
+    await addSite(`http://[::ffff:7f00:1]:${(outer.address() as AddressInfo).port}/`)
+    const [hit] = await until('the page', async () => { const all = await c.find('gentle page'); return all.length && all })
+    const { chunks } = await c.api<{ chunks: { text: string }[] }>(`/v1/item/${hit!.item.id}?most=9`)
+    assert.match(chunks.map(x => x.text).join(' '), /asked for 3 things and was given 0\./)
+    assert.deepEqual(asked, [])
+    await click('More about [::ffff:7f00:1]')
+    await outWithSite('[::ffff:7f00:1]', 'gentle')
+    await nothingWrong()
+  } finally { for (const s of [inner, outer]) { s.close(); s.closeAllConnections() } }
+})
+
+test('a website behind a sign-in is read once the user has signed in', async () => {
+  const s = await website({ '/': ['Lamp keepers only', 'The spare lamp is behind the third stair. <a href="/rota">Rota</a>'], '/rota': ['Rota', 'Mia minds the lamp in March, Robin in April.'] }, true)
+  try {
+    await addSite(s.at)
+    await p.until('/This site asks you to sign in/.test(document.querySelector(".in").innerText)')
+    assert.equal((await c.find('lamp')).length, 0)
+    await click('More about 127.0.0.1')
+    await press(p, 'Sign in…')
+    const bar = await c.page('signin.html'), view = await c.page('/login')
+    // it says whose page this is, and the page itself reaches nothing of Crowl or of the computer
+    await bar.until('/127\\.0\\.0\\.1/.test(document.querySelector("header")?.innerText)')
+    assert.equal(await view.run('typeof process + typeof require + typeof window.crowl'), 'undefinedundefinedundefined')
+    await view.run('document.querySelector("button").click()')
+    await view.until('document.querySelector("main")')
+    await bar.run('document.querySelector("header button").click()')
+    await until('the pages behind the door', async () => (await c.find('lamp')).map(h => h.item.title).sort().join() === 'Lamp keepers only,Rota')
+    await p.until('/Read as you see it when you are signed in/.test(document.querySelector(".in").innerText)')
+    await outWithSite()
+    await nothingWrong()
+  } finally { s.end() }
+})
+
+test('the order page shows what its sliders do', async () => {
+  await go('Order of results')
+  await fill(p, 'Words to try', 'west pier')
+  const first = () => p.run<string>('document.querySelector(".tryit li b")?.innerText ?? ""')
+  await p.until('document.querySelectorAll(".tryit li").length === 3')
+  await put(p, 'Spreadsheets', 0)
+  await until('the table to be last', async () => (await p.run('[...document.querySelectorAll(".tryit li b")].at(-1).innerText')) === 'pier.csv')
+  await put(p, 'Spreadsheets', 2)
+  await until('the table to be first', async () => (await first()) === 'pier.csv')
+  await put(p, 'Spreadsheets', 1)
+  await keeps('the usual order', k => !Object.keys((k.ranking?.kinds as object | undefined) ?? {}).length)
+  await nothingWrong()
+})
+
+test('a language model is found, tried with its key, and labels what is there', async () => {
+  await go('Answers')
+  await press(p, 'Answer questions')
+  await p.until('document.querySelector(".services")')
+  await press(p, 'Another', '.services')
+  await fill(p, 'Address', (llm.settings as { base_url: string }).base_url)
+  await fill(p, 'Key', 'made-up-key')
+  await press(p, 'Keep')
+  await p.until('/In your keychain/.test(document.querySelector(".in").innerText)')
+  await put(p, 'Model', 'made-up')
+  await keeps('the model', k => k.llm?.model === 'made-up' && k.llm.key === 'llm')
+  // the key itself is in no file
+  assert.ok(!JSON.stringify(kept()).includes('made-up-key'))
+  await press(p, 'Ask', '.ctl')
+  await p.until('/It says “Blue”/.test(document.querySelector(".in").innerText)')
+  await press(p, 'The language model')
+  // asked for each file, once nobody searches for a moment
+  await until('all to be labelled', async () => llm.asked.filter(m => JSON.stringify(m).includes('You label items')).length === 4, 60_000)
+  // found by a keyword that stands in none of the files
+  await until('the labels', async () => (await c.find('lifting gear'))[0]?.item.title === 'crane plan.md')
+  await nothingWrong()
+})
+
+test('a short word looks up the web, and an action of one’s own runs', async () => {
+  await go('Own actions')
+  await press(p, 'Start with Wikipedia')
+  await p.until('document.querySelectorAll(".cat").length === 3')
+  await c.type('w low water', '/Search Wikipedia for “low water”/.test(document.querySelector(".left")?.innerText)')
+  await c.search.key('Enter')
+  await until('the address', async () => c.noted.some(n => n[0] === 'address' && n[1] === 'https://en.wikipedia.org/w/index.php?search=low%20water'))
+  const out = join(c.at, 'copied')
+  await p.run('[...document.querySelectorAll(".grp")].at(-1).querySelector("header button").click()')
+  await p.until('document.querySelector(".act")')
+  await fill(p, 'Name', 'Keep a copy')
+  await fill(p, 'Runs', [process.execPath, '-e', 'require("fs").copyFileSync(process.argv[1], process.argv[2])', '{path}', out].join('\n'))
+  await keeps('the action', k => (k.actions as unknown as { name: string; run: string[] }[])?.[0]?.run.length === 5)
+  await c.type('crane', 'document.querySelector(".left .row b")?.innerText === "crane plan.md"')
+  await c.search.key('k', [MOD])
+  await c.search.until('document.querySelector(".acts-menu input")')
+  await c.search.type('keep a')
+  await c.search.key('Enter')
+  await until('the copy', async () => existsSync(out) && readFileSync(out, 'utf8') === files['Harbour/crane plan.md'])
+})
+
+test('any setting can be found, changed and put back', async () => {
+  await go('All settings')
+  await fill(p, 'Find a setting', 'half life')
+  await p.until('document.querySelectorAll(".in .set").length > 0 && document.querySelectorAll(".in .set").length < 8')
+  await fill(p, 'Find a setting', 'remember seconds')
+  await fill(p, 'look.remember_seconds', '45')
+  await keeps('the number', k => k.look?.remember_seconds === 45)
+  await press(p, 'Put the usual value back')
+  await keeps('the usual one', k => !('remember_seconds' in (k.look ?? {})))
+  await fill(p, 'Find a setting', 'no such thing')
+  await p.until('/No setting fits/.test(document.querySelector(".in").innerText)')
+})
+
+test('the index is tidied, and what was picked forgotten', async () => {
+  await go('Index and privacy')
+  await press(p, 'Tidy up')
+  await p.until('!/Tidying/.test(document.querySelector(".in").innerText)', 30_000)
+  await press(p, 'Forget')
+  await press(p, 'Forget all of it?')
+  await until('nothing opened', async () => (await c.api<{ results: { item: { opens: number } }[] }>('/v1/search', 'POST', { text: 'crane' })).results.every(h => !h.item.opens))
+  await nothingWrong()
+})
+
+test('the folder, the licences and the settings file open', async () => {
+  const opened = (end: string) => until(end, async () => c.noted.some(n => n[0] === 'open' && n[1]!.endsWith(end)))
+  await press(p, 'Show the folder')
+  await opened('/data')
+  await press(p, 'Licences')
+  await opened('/licences')
+  await go('All settings')
+  await press(p, 'Open settings.json')
+  await opened('/data/settings.json')
+})
+
+test('the first steps lead through, and stay away afterwards', async () => {
+  await p.run('location.hash = "welcome"; location.reload()')
+  await p.until('document.querySelector(".welcome .hello")')
+  await press(p, 'Go on')
+  await p.until('/What should Crowl search/.test(document.body.innerText)')
+  await press(p, 'Add a folder')
+  await until('the folder', async () => (await c.find('tram')).length === 1)
+  await press(p, 'Go on')
+  await p.until('/Find by meaning, and by picture/.test(document.body.innerText)')
+  await press(p, 'Go on')
+  await p.until('/Press these keys/.test(document.body.innerText)')
+  await press(p, 'Back')
+  await p.until('/Find by meaning, and by picture/.test(document.body.innerText)')
+  await press(p, 'Go on')
+  // the window closes with it
+  await press(p, 'Start searching').catch(e => assert.match(String(e), /window is gone/))
+  await until('it to be remembered', async () => (JSON.parse(readFileSync(join(c.at, 'data/window.json'), 'utf8')) as { welcomed?: boolean }).welcomed)
+})

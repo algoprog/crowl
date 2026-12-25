@@ -1,0 +1,25 @@
+id = "kobo"
+name = "Kobo"
+about = "Books, and what you highlighted in them (from Kobo's app, or a reader plugged in)"
+apps = ["Kobo.app"]
+
+[files]
+macos = ["~/Library/Application Support/Kobo/Kobo Desktop Edition/Kobo.sqlite", "/Volumes/KOBOeReader/.kobo/KoboReader.sqlite"]
+windows = ["%LOCALAPPDATA%/Kobo/Kobo Desktop Edition/Kobo.sqlite"]
+linux = ["/run/media/*/KOBOeReader/.kobo/KoboReader.sqlite", "/media/*/KOBOeReader/.kobo/KoboReader.sqlite"]
+
+[[read]]
+kind = "note"
+dates = "text"
+needs = ["Bookmark.VolumeID", "content"]
+sql = """
+SELECT 'marks ' || b.VolumeID AS ext,
+       'Highlights in ' || c.Title AS title,
+       trim(coalesce(b.Text, '') || char(10) || coalesce(b.Annotation, ''), char(10)) AS text,
+       c.Attribution AS author,
+       c.Title AS place,
+       b.DateCreated AS created
+  FROM Bookmark b JOIN content c ON c.ContentID = b.VolumeID
+ WHERE coalesce(b.Text, '') <> '' OR coalesce(b.Annotation, '') <> ''
+ ORDER BY ext, b.DateCreated
+"""

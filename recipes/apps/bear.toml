@@ -1,0 +1,28 @@
+id = "bear"
+name = "Bear"
+about = "Notes with their pictures"
+apps = ["Bear.app"]
+
+[files]
+macos = ["~/Library/Group Containers/9K33E3U3T4.net.shinyfrog.bear/Application Data/database.sqlite"]
+
+[[read]]
+kind = "note"
+dates = "apple"
+needs = ["ZSFNOTE.ZTEXT", "ZSFNOTEFILE"]
+optional = ["n.ZENCRYPTED", "n.ZPERMANENTLYDELETED", "n.ZPINNED"]
+open = "bear://x-callback-url/open-note?id={ext}"
+# a note is a row with its words, then one for each of its files
+sql = """
+WITH notes AS (
+  SELECT n.Z_PK AS pk, n.ZUNIQUEIDENTIFIER AS ext, n.ZTITLE AS title, n.ZTEXT AS text, n.ZCREATIONDATE AS created, n.ZMODIFICATIONDATE AS modified, n.ZPINNED AS starred
+    FROM ZSFNOTE n
+   WHERE n.ZTRASHED = 0 AND coalesce(n.ZPERMANENTLYDELETED, 0) = 0 AND coalesce(n.ZENCRYPTED, 0) = 0
+)
+SELECT ext, title, text, created, modified, starred, picture FROM (
+  SELECT ext, title, text, created, modified, starred, NULL AS picture, 0 AS nth FROM notes
+  UNION ALL
+  SELECT notes.ext, NULL, NULL, NULL, NULL, NULL, 'Local Files/Note Images/' || f.ZUNIQUEIDENTIFIER || '/' || f.ZFILENAME, f.Z_PK
+    FROM ZSFNOTEFILE f JOIN notes ON notes.pk = f.ZNOTE
+) ORDER BY ext, nth
+"""

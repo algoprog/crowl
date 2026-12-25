@@ -1,0 +1,11 @@
+/target
+/.dev
+node_modules
+/app/dist
+/app/out
+/app/release
+/app/bundle
+.DS_Store
+# drafts of the windows, with the icons of other companies' apps in them, and the photos they were made with
+/design
+/images

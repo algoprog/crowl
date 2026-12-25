@@ -1,0 +1,34 @@
+{
+  "name": "crowl",
+  "productName": "Crowl",
+  "desktopName": "com.hydor.crowl.desktop",
+  "version": "0.1.0",
+  "description": "Finds anything on your computer and in your accounts, by words, by meaning and by picture.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "main": "out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "check": "tsc --noEmit -p .",
+    "test": "node --import ./test/ts.ts --test \"test/accounts/*.test.ts\" test/login.test.ts",
+    "test:windows": "node --import ./test/ts.ts --test --test-concurrency=1 \"test/windows/*.test.ts\"",
+    "test:packed": "node --import ./test/ts.ts --test test/packed.test.ts",
+    "pack": "node bundle.ts && electron-vite build && electron-builder --dir --config electron-builder.config.mjs",
+    "dist": "node bundle.ts && electron-vite build && electron-builder --config electron-builder.config.mjs --publish never"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.1",
+    "electron-vite": "^6.0.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  },
+  "author": "Crowl contributors"
+}

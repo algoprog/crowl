@@ -1,0 +1,13 @@
+id = "apple-stickies"
+name = "Stickies"
+about = "The notes on your desktop"
+
+[files]
+macos = ["~/Library/Containers/com.apple.Stickies/Data/Library/Stickies"]
+
+[[read]]
+from = "files"
+kind = "note"
+match = ["*.rtfd"]
+text_is = "rtf"
+open = "/System/Applications/Stickies.app"

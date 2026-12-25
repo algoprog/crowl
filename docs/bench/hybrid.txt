@@ -1,0 +1,8 @@
+5183 items · kept in 0.8 s, words in 0.5 s, tidied in 1.6 s · on the disk: texts 3672 KB, words 1636 KB, vectors 1036 KB
+words      nDCG@10 0.6711 · right first 56.3% · recall@10 77.8% · 3.6 ms (slowest twentieth 5.8; words 0.6, meaning 0.4, ordering 2.7)
+meaning    nDCG@10 0.7453 · right first 62.0% · recall@10 86.7% · 2.2 ms (slowest twentieth 3.0; words 0.1, meaning 0.3, ordering 1.8)
+both       nDCG@10 0.7616 · right first 64.0% · recall@10 88.7% · 3.0 ms (slowest twentieth 4.2; words 0.5, meaning 0.3, ordering 2.3)
+3633 items · kept in 0.6 s, words in 0.3 s, tidied in 1.0 s · on the disk: texts 2696 KB, words 1163 KB, vectors 727 KB
+words      nDCG@10 0.3160 · right first 43.3% · recall@10 28.3% · 2.4 ms (slowest twentieth 5.0; words 0.3, meaning 0.3, ordering 2.2)
+meaning    nDCG@10 0.3712 · right first 48.0% · recall@10 35.0% · 2.2 ms (slowest twentieth 4.9; words 0.1, meaning 0.4, ordering 2.2)
+both       nDCG@10 0.3820 · right first 50.2% · recall@10 35.2% · 3.3 ms (slowest twentieth 7.8; words 0.4, meaning 0.4, ordering 3.0)

@@ -1,0 +1,150 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { test } from 'node:test'
+import { Driven } from '../drive'
+import { Crowl, press, until, wait } from './kit'
+
+const files = { 'crane plan.md': 'The crane stands on the west pier.\n' }
+const shown = (c: Crowl) => c.noted.filter(n => n[0] === 'show').map(n => n[1])
+const kept = <T>(c: Crowl, file: string) => JSON.parse(readFileSync(join(c.at, 'data', file), 'utf8')) as T
+
+test('the first steps go on where they were, and later a start opens the search', async () => {
+  const env = { CROWL_QUIET: '' }, c = await Crowl.start({ files, env })
+  try {
+    let p = await c.page('settings.html')
+    await p.until('document.querySelector(".welcome .hello")')
+    await press(p, 'Go on')
+    await p.until('/What should Crowl search/.test(document.body.innerText)')
+    // some permissions only count for a program that is started again
+    await c.again({ env })
+    p = await c.page('settings.html')
+    await p.until('/What should Crowl search/.test(document.body.innerText)')
+    await until('the window', async () => shown(c).length)
+    assert.deepEqual(shown(c), ['settings.html#welcome/1'])
+    await press(p, 'Go on')
+    await press(p, 'Go on')
+    await press(p, 'Start searching').catch(e => assert.match(String(e), /window is gone/))
+    await until('the search', async () => shown(c).includes('index.html'))
+    await until('it to be remembered', async () => kept<{ welcomed?: boolean }>(c, 'window.json').welcomed)
+
+    await c.again({ env })
+    await until('the search again', async () => shown(c).length)
+    assert.deepEqual(shown(c), ['index.html'])
+    // with the settings open, they come back, once
+    await c.settings('apps')
+    await c.again({ env })
+    await until('the settings', async () => shown(c).length)
+    assert.deepEqual(shown(c), ['settings.html#apps'])
+    // after a login it only waits to be called
+    await c.again({ env, args: ['--quiet'] })
+    await until('the file', async () => (await c.find('crane')).length === 1)
+    await wait(1000)
+    assert.deepEqual(shown(c), [])
+  } finally { await c.end() }
+})
+
+test('an engine that falls is started again, and the search goes on', async () => {
+  const c = await Crowl.start({ files })
+  try {
+    await until('the file', async () => (await c.find('crane')).length === 1)
+    const pid = () => kept<{ pid: number }>(c, 'engine.json').pid, before = pid()
+    process.kill(before, 'SIGKILL')
+    const t = Date.now()
+    // typed at that very moment: the marks show that it is an answer to these words
+    await c.type('west pier', '[...document.querySelectorAll(".left .row .l2 mark")].map(m => m.innerText).join(" ") === "west pier"')
+    assert.notEqual(pid(), before)
+    assert.ok(Date.now() - t < 8000, `it took ${Date.now() - t} ms`)
+    assert.equal(await c.search.run('document.querySelector(".foot .bad")?.innerText ?? ""'), '')
+    // search by meaning is switched off here: nothing is said to be left to learn
+    await c.type('')
+    await c.search.until('document.querySelector(".foot span")?.innerText === "1 item"')
+  } finally { await c.end() }
+})
+
+/** The programs a program has started, and theirs. */
+function under(pid: number): { pid: number; what: string }[] {
+  const all = execFileSync('ps', ['-axo', 'pid=,ppid=,command='], { encoding: 'utf8', maxBuffer: 1 << 26 }).split('\n').map(l => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l)).filter(m => m !== null).map(m => ({ pid: Number(m[1]), of: Number(m[2]), what: m[3]! }))
+  const out = all.filter(p => p.of === pid)
+  for (let i = 0; i < out.length; i++) out.push(...all.filter(p => p.of === out[i]!.pid))
+  return out
+}
+const pages = (c: Crowl) => under(c.pid).filter(p => p.what.includes('--type=renderer'))
+
+test('a page that falls is opened again', { skip: process.platform === 'win32' }, async () => {
+  const c = await Crowl.start({ files })
+  try {
+    await until('the file', async () => (await c.find('crane')).length === 1)
+    for (const p of pages(c)) process.kill(p.pid, 'SIGKILL')
+    await assert.rejects(c.search.run('1'))
+    c.search = await c.page('index.html')
+    await c.search.until('document.querySelector(".q input")')
+    await c.type('west pier', 'document.querySelector(".left .row b")?.textContent === "crane plan.md"')
+  } finally { await c.end() }
+})
+
+test('it ends even when its pages and its engine are ended with it, as at a logout', { skip: process.platform === 'win32' }, async () => {
+  const c = await Crowl.start({ files })
+  try {
+    await c.settings('look')
+    const all = under(c.pid)
+    assert.ok(all.length >= 4, JSON.stringify(all))
+    for (const p of [...all.reverse(), c]) process.kill(p.pid, 'SIGTERM')
+    assert.ok(await c.gone(), 'it still runs')
+  } finally { await c.end() }
+})
+
+test('settings that cannot be read are said in a box, and when they are mended it starts', async () => {
+  const at = mkdtempSync(join(tmpdir(), 'crowl-test-')), file = join(at, 'settings.json')
+  const good = JSON.stringify({ files: { folders: [at], apps: false }, meaning: { with: 'off' }, look: { shortcut: '', wall_shortcut: '' } })
+  writeFileSync(file, good.replace(',', ''))
+  let c = new Driven(at, 9371, { CROWL_SAYS: 'Show its folder' })
+  const boxes = () => c.noted.filter(n => n[0] === 'box')
+  try {
+    await until('the box', async () => boxes().length)
+    assert.equal(boxes()[0]![1], 'Crowl could not start')
+    assert.match(boxes()[0]![2]!, /settings\.json is not valid: .* at line 1 column \d+$/)
+    // it goes on trying, and does not say the same thing twice
+    await wait(3000)
+    assert.deepEqual(c.noted.map(n => n[0]), ['box', 'open'])
+    writeFileSync(file, good)
+    await (await c.page('index.html')).until('document.querySelector(".q input")')
+    await c.end()
+
+    writeFileSync(file, '{')
+    c = new Driven(at, 9371, { CROWL_SAYS: 'Try again,Quit' })
+    assert.ok(await c.gone(20_000), 'it still runs')
+    assert.equal(boxes().length, 2)
+  } finally { await c.end(); rmSync(at, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) }
+})
+
+test('a damaged index is made anew, and that is said', async () => {
+  const c = await Crowl.start({ files, settings: { look: { close_on_blur: false, shortcut: 'Nope+Nope', wall_shortcut: '' } } })
+  const told = () => c.search.run<string>('document.querySelector(".foot .bad")?.innerText ?? ""')
+  /** Damages the part of the index that holds these words, or its beginning. */
+  const spoil = (words: string) => () => {
+    const file = join(c.at, 'data/index/crowl.db'), db = new DatabaseSync(file)
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    db.close()
+    const b = readFileSync(file), at = words ? b.indexOf(words) : 0
+    assert.ok(at >= 0)
+    b.fill(0xa5, at - at % 8192, at - at % 8192 + 8192)
+    writeFileSync(file, b)
+  }
+  try {
+    await until('the file', async () => (await c.find('crane')).length === 1)
+    // what is said before the window is there is not lost either
+    assert.equal(await told(), 'Nope+Nope is not a name of keys. Choose other keys in Settings, under Look and keys.')
+    await c.api('/v1/settings', 'PATCH', { look: { shortcut: '' } })
+    // the first is noticed when it starts; the second when it is read, while the window is open
+    for (const words of ['', 'west pier']) {
+      await c.again({ between: spoil(words) })
+      if (words) await c.search.run(`fetch('/v1/search', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"text":"crane"}' }).then(r => r.text())`)
+      await until('the word of it', async () => (await told()).startsWith('Crowl’s index was damaged and is being made anew.'))
+      await until('the file again', async () => (await c.find('crane')).length === 1)
+    }
+  } finally { await c.end() }
+})

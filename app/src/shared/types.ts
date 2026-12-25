@@ -1,0 +1,272 @@
+/** What the engine says, and what the windows ask of the app. */
+
+export type Group = 'files' | 'pictures' | 'messages' | 'mail' | 'web' | 'notes' | 'sessions' | 'people' | 'apps'
+export type Kind =
+  | 'file' | 'document' | 'sheet' | 'slides' | 'code' | 'image' | 'video' | 'audio' | 'page' | 'bookmark'
+  | 'mail' | 'message' | 'note' | 'event' | 'task' | 'contact' | 'app' | 'folder' | 'post' | 'session'
+
+export interface Item {
+  id: number
+  source: string
+  ext: string
+  kind: Kind
+  title: string
+  /** What opens it: a path or an address. */
+  open: string
+  place: string
+  author: string
+  people: string[]
+  created: number | null
+  modified: number | null
+  added: number
+  mime: string
+  size: number
+  uses: number
+  used: number | null
+  opens: number
+  opened: number | null
+  starred: boolean
+  pinned: boolean
+  category: string
+  keywords: string[]
+  summary: string
+  extra: Record<string, unknown>
+}
+
+export type Why =
+  | { why: 'title' | 'pinned' | 'starred' | 'source' }
+  | { why: 'text' | 'told'; words: string[] }
+  | { why: 'guess'; word: string }
+  | { why: 'meaning' | 'looks'; how: number }
+  | { why: 'used'; times: number; last: number | null }
+  | { why: 'new'; at: number }
+  | { why: 'picked'; times: number }
+  | { why: 'fits'; what: string }
+
+export interface Hit {
+  item: Item
+  group: Group
+  source_name: string
+  /** Pieces of the title and of the text: every second one is a match. */
+  title: string[]
+  text: string[]
+  chunk: number
+  ord: number
+  place: string
+  passages: number
+  picture: boolean
+  date: number
+  score: number
+  why: Why[]
+  /** The same thing found elsewhere too: item number and where. */
+  also: [number, string][]
+}
+
+export interface Filter {
+  groups?: Group[]
+  kinds?: Kind[]
+  sources?: string[]
+  exts?: string[]
+  people?: string[]
+  places?: string[]
+  categories?: string[]
+  after?: number | null
+  before?: number | null
+  pinned?: boolean
+  /** Only what has a picture: photos, pages that were looked at, pictures in web pages. */
+  looks?: boolean
+}
+
+export interface Request {
+  text: string
+  filter?: Filter
+  limit?: number
+  typing?: boolean
+  only?: number[]
+  /** A picture handed in before (`/v1/look`). */
+  picture?: string
+  /** The same as before, because something new came in: indexing does not wait for it. */
+  again?: boolean
+}
+
+export interface Remark { said: string; kind: string; from: number | null; to: number | null }
+export interface Answer {
+  results: Hit[]
+  groups: [Group, number][]
+  sources: [string, number][]
+  understood: { filter: Filter; remarks: Remark[]; guessed: [string, string][]; asks: boolean }
+  /** Milliseconds for words, meaning (below zero: the model was not ready) and ordering. */
+  took: [number, number, number]
+  of: number
+}
+
+export interface Chunk { id: number; ord: number; place: string; text: string; picture: boolean; page: boolean }
+export interface Whole { item: Item; group: Group; source_name: string; chunks: Chunk[] }
+
+export interface Cited { n: number; item: Item; group: Group; source_name: string; place: string[]; chunk: number; picture: boolean }
+
+export type Access = { state: 'absent' | 'ready' } | { state: 'needs'; what: string; how: string; settings: string | null }
+export type Sort = 'files' | 'browser' | 'pages' | 'app' | 'session' | 'site' | 'account' | 'own'
+export interface Source {
+  id: string
+  name: string
+  about: string
+  sort: Sort
+  on: boolean
+  access: Access
+  items: number
+  reading: boolean
+  done: number
+  all: number
+  read_at: number | null
+  due: number | null
+  error: string
+  warnings: string[]
+  skipped: number
+}
+
+export interface Fetching { running: boolean; done: number; all: number; file: string; error: string }
+export interface Status {
+  items: number
+  kinds: Partial<Record<Kind, number>>
+  passages: number
+  waiting: { vectors: number; words: number }
+  reading: boolean
+  hold: 'ending' | 'paused' | 'battery' | null
+  model: { state: string; error: string; missing: string[]; download: Fetching }
+  /** The small browser that can be fetched; none for this kind of computer. */
+  obscura: { here: boolean; version: string; size: number; download: Fetching } | null
+  size: { texts: number; words: number; vectors: number; pictures: number }
+  settings_file: string
+  app: boolean
+}
+
+export interface Look {
+  theme: 'system' | 'dark' | 'light'
+  accent: string
+  rows: 'roomy' | 'tight'
+  scale: number
+  position: 'top' | 'center'
+  preview: boolean
+  shortcut: string
+  wall_shortcut: string
+  keys: Record<string, string>
+  tabs: string[]
+  css: string
+  start_at_login: boolean
+  in_dock: boolean
+  close_on_blur: boolean
+  start_with: 'recent' | 'used' | 'nothing'
+  remember_seconds: number
+}
+export interface Llm { on: boolean; service: string; base_url: string; model: string; label_model: string; key: string; vision: boolean; temperature: number; context: number; answer: number; extra: Record<string, unknown> }
+export interface AppSource { on: boolean; days: number; skip: string[]; with: Record<string, unknown> }
+export interface Site { id: string; name: string; on: boolean; start: string[]; keep: string[]; skip: string[]; depth: number; pages: number; every_hours: number; at_once: number; pause_ms: number; robots: boolean; javascript: string; pictures: boolean; screenshots: boolean; signed_in: string }
+export interface Account { id: string; service: string; name: string; on: boolean; every_minutes: number; days: number; keep: string[]; skip: string[]; with: Record<string, unknown> }
+export interface Action { name: string; kinds: Kind[]; run: string[]; open: string; key: string }
+export interface WebSearch { key: string; name: string; url: string }
+export interface Category { name: string; about: string }
+export interface Config {
+  look: Look
+  ranking: Record<string, unknown> & { sources: Record<string, number>; kinds: Record<string, number>; half_life_days: Record<string, number> }
+  indexing: Record<string, unknown>
+  meaning: Record<string, unknown> & { with: string; api: Record<string, unknown>; about: Record<string, boolean> }
+  files: { on: boolean; folders: string[]; skip: string[]; gitignore: boolean; hidden: boolean; most_mb: number; kinds: string[]; apps: boolean }
+  browsers: { on: string[]; history: boolean; bookmarks: boolean; days: number; read_pages: string; skip: string[] }
+  apps: Record<string, AppSource>
+  sites: Site[]
+  accounts: Account[]
+  llm: Llm
+  labels: { with: string; categories: Category[]; keywords: boolean; summary: boolean; kinds: string[] }
+  ask: Record<string, unknown>
+  actions: Action[]
+  web_searches: WebSearch[]
+}
+/** A part of a settings change: objects are merged, `null` puts the default back. */
+export type Patch<T> = { [K in keyof T]?: (T[K] extends unknown[] ? T[K] : T[K] extends object ? Patch<T[K]> : T[K]) | null }
+
+/** What the app tells its windows. */
+export type Told =
+  | { what: 'status'; value: Status }
+  | { what: 'settings'; value: Config }
+  | { what: 'settings-error' | 'trouble'; value: string | null }
+  | { what: 'index'; value: unknown }
+  /** The window was opened. `again`: soon after it was closed, so what was typed is still wanted. */
+  | { what: 'shown'; value: { wall: boolean; again: boolean } }
+  | { what: 'hidden'; value: null }
+  | { what: 'engine'; value: { ready: boolean; error: string } }
+  /** Settings should show this part. */
+  | { what: 'go'; value: string }
+  | { what: 'signing-in'; value: SigningIn }
+
+/** What stands over a page that the user signs in with. */
+export interface SigningIn {
+  name: string
+  address: string
+  /** Who ends it: the window closes itself once somebody is signed in, or the user says so. */
+  by: 'itself' | 'user'
+  state: 'open' | 'done'
+  /** Something to tell, instead of what to do. */
+  said: string
+}
+
+export type OpenHow = 'open' | 'folder' | 'look' | 'with'
+
+/** What the windows can ask of the app itself. */
+export interface Bridge {
+  hide(): void
+  /** How much of the screen the search window takes. */
+  size(as: 'bar' | 'full' | 'wall'): void
+  /** Opens an item, or shows it where it is. Gives back what went wrong, for people. */
+  open(id: number, how: OpenHow, words: string): string
+  openAddress(url: string): void
+  copy(text: string): void
+  copyPicture(id: number, chunk: number): string
+  act(id: number, action: number, words: string): string
+  drag(id: number): void
+  settings(part?: string): void
+  /** Lets the user choose folders. */
+  folders(): string[]
+  archives(): string[]
+  systemSettings(address: string): void
+  /** Opens a window to sign in with. `id`: the account it is for, when it is there already. */
+  signIn(service: string, id?: string): { id: string; name: string } | null
+  /** Connects with what was typed: a key, or an address and a password. */
+  connect(service: string, typed: Typed, id?: string): { id: string; name: string }
+  signSite(url: string): string | null
+  /** From the bar over a page to sign in with. */
+  signingIn(how: 'done' | 'cancel'): void
+  services(): Service[]
+  openSettingsFile(): void
+  showData(): void
+  /** Shows the licences of Crowl and of all the work of others in it. */
+  licences(): void
+  relaunch(): void
+  quit(): void
+  shortcutWorks(keys: string): boolean
+  /** Keys are being chosen: the app's own do nothing meanwhile. */
+  record(on: boolean): void
+  /** Opens the search window. */
+  search(): void
+  about(): { version: string; electron: string; platform: string; packaged: boolean }
+  /** The first steps are done. */
+  welcomed(): void
+}
+/** An online service Crowl can read. */
+export interface Service {
+  id: string
+  name: string
+  about: string
+  /** What stands for it until its own icon is known. */
+  colour: string
+  /** What the user types to connect it. Empty: it is signed in to in a window of its own. */
+  fields: { id: keyof Typed; label: string; hint?: string; hidden?: boolean; optional?: boolean }[]
+  /** How to get what is typed, and the page where. */
+  steps?: string[]
+  link?: string
+  /** Its terms let no program read an account. */
+  forbids?: boolean
+}
+export interface Typed { address?: string; secret?: string; server?: string }
+
+export type Asked = { [K in keyof Bridge]: (...a: Parameters<Bridge[K]>) => Promise<ReturnType<Bridge[K]>> }

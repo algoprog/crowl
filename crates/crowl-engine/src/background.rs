@@ -1,0 +1,278 @@
+//! The threads that keep the index whole: words at once, then vectors, then labels, each when nothing else needs
+//! the computer.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crowl_core::config::Category;
+use crowl_core::store::Todo;
+use crowl_core::{Kind, Media, now, said};
+
+use crate::engine::Engine;
+use crate::meaning::{Ended, Meaning, in_background};
+
+const SECOND: Duration = Duration::from_secs(1);
+/// Passages given to the model at once, and pictures between two such rounds.
+const TEXTS: u32 = 32;
+const PICTURES: u32 = 4;
+
+/// Puts new and changed items into the word index, moments after they come in.
+pub fn words(e: Arc<Engine>) {
+    let mut seen = 0;
+    let (mut quiet, mut rested) = (Instant::now(), false);
+    while !e.ending.is() {
+        match e.ix.write_words(2000) {
+            Ok(0) => {
+                if quiet.elapsed() > 30 * SECOND && !rested {
+                    rested = e.ix.rest().is_ok();
+                }
+                e.bell.wait(&mut seen, 5 * SECOND);
+                // what comes in together goes in together
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            Ok(n) => {
+                (quiet, rested) = (Instant::now(), false);
+                e.tell("index", serde_json::json!(e.ix.changes()));
+                e.tell_status();
+                if n < 500 {
+                    std::thread::sleep(Duration::from_millis(400));
+                }
+            }
+            Err(err) => {
+                e.tell("trouble", serde_json::json!(format!("New things cannot be added to the word index: {}", said(&err))));
+                std::thread::sleep(30 * SECOND);
+            }
+        }
+    }
+}
+
+/// Gives passages and pictures their vectors.
+pub fn vectors(e: Arc<Engine>) {
+    in_background();
+    let (mut seen, mut round) = (0, 0u32);
+    while !e.ending.is() {
+        // asked before the model, so that vectors made by the one of before are noticed when they come in
+        let turn = e.ix.turn();
+        let Some(m) = e.meaning().filter(|_| e.ix.vectors().is_some()) else {
+            e.bell.wait(&mut seen, 10 * SECOND);
+            continue;
+        };
+        if let Some(why) = e.hold() {
+            std::thread::sleep(if why == "searching" { Duration::from_millis(200) } else { SECOND });
+            continue;
+        }
+        let t = Instant::now();
+        round = round.wrapping_add(1);
+        let sees = m.sees();
+        // texts go many at a time, pictures one by one: some of each, so that neither waits for all the others
+        let some = |pictures: bool| e.ix.to_embed(if pictures { PICTURES } else { TEXTS }, Some(pictures)).unwrap_or_default();
+        let mut pictures = if sees && round % 4 == 0 { some(true) } else { vec![] };
+        let texts = if pictures.is_empty() { some(false) } else { vec![] };
+        if sees && pictures.is_empty() && texts.is_empty() {
+            pictures = some(true);
+        }
+        let done = match () {
+            _ if !texts.is_empty() => read(&e, &m, turn, texts),
+            _ if !pictures.is_empty() => look(&e, &m, turn, pictures),
+            _ => Ok(0),
+        };
+        match done {
+            // nothing of either is waiting
+            Ok(0) => e.bell.wait(&mut seen, 10 * SECOND),
+            Ok(_) => {
+                e.tell_status();
+                e.tell_index();
+                std::thread::sleep(e.breath(t.elapsed()));
+            }
+            Err(err) => {
+                e.tell("trouble", serde_json::json!(said(&err)));
+                std::thread::sleep(20 * SECOND);
+            }
+        }
+    }
+}
+
+type Made = (u64, u32, bool, Option<Vec<f32>>);
+
+fn read(e: &Engine, m: &Meaning, turn: u64, todo: Vec<Todo>) -> anyhow::Result<usize> {
+    let texts: Vec<String> = todo.iter().map(|t| e.ix.passage(t)).collect();
+    let got = match m.texts(texts.clone()) {
+        Err(err) if err.is::<Ended>() => {
+            // one of them ends the model: each by itself, and that one is left out
+            let mut all = vec![];
+            for t in texts {
+                all.push(match m.texts(vec![t]) {
+                    Ok(mut v) => v.pop().flatten(),
+                    Err(err) if err.is::<Ended>() => None,
+                    Err(err) => return Err(err),
+                });
+            }
+            all
+        }
+        other => other?,
+    };
+    let made: Vec<Made> = todo.iter().zip(got).map(|(t, v)| (t.chunk.id, t.item.id, false, v)).collect();
+    e.ix.embedded(turn, &made)?;
+    Ok(made.len())
+}
+
+fn look(e: &Engine, m: &Meaning, turn: u64, todo: Vec<Todo>) -> anyhow::Result<usize> {
+    let c = e.ix.config();
+    let kept = e.ix.kept();
+    // pictures are opened side by side, while the model looks at them one by one
+    let made = std::thread::scope(|s| -> anyhow::Result<Vec<Made>> {
+        let open: Vec<_> = todo
+            .iter()
+            .map(|t| {
+                let (tools, kept) = (&e.tools, &kept);
+                s.spawn(move || {
+                    in_background();
+                    let media = t.chunk.media.as_ref()?;
+                    crowl_files::look(media, kept, if t.chunk.page { 1800 } else { 1100 }, tools).ok()
+                })
+            })
+            .collect();
+        let mut made = vec![];
+        for (t, p) in todo.iter().zip(open) {
+            let squares = if t.chunk.page { c.indexing.page_tokens } else { c.indexing.photo_tokens };
+            let v = match p.join().ok().flatten() {
+                // it is gone, or cannot be opened
+                None => None,
+                Some(p) => {
+                    let (before, after) = e.ix.around(t);
+                    match m.picture(&p, &before, &after, squares) {
+                        Ok(v) => Some(v),
+                        Err(err) if err.is::<Ended>() => m.picture(&p, &before, &after, squares).ok(),
+                        Err(err) => return Err(err),
+                    }
+                }
+            };
+            made.push((t.chunk.id, t.item.id, true, v));
+        }
+        Ok(made)
+    })?;
+    e.ix.embedded(turn, &made)?;
+    Ok(made.len())
+}
+
+/// Sorts items into categories and gives them keywords.
+pub fn labels(e: Arc<Engine>) {
+    in_background();
+    let mut seen = 0;
+    let mut by_meaning: Option<crate::labels::ByMeaning> = None;
+    while !e.ending.is() {
+        let c = e.ix.config();
+        if c.labels.with == "off" || e.hold().is_some() {
+            e.bell.wait(&mut seen, 5 * SECOND);
+            continue;
+        }
+        let t = Instant::now();
+        let n = if c.labels.with == "llm" && c.llm.on {
+            crate::labels::by_llm(&e, &c)
+        } else {
+            match &by_meaning {
+                Some(b) if b.fits(&e, &c) => {}
+                _ => by_meaning = crate::labels::ByMeaning::new(&e, &c),
+            }
+            by_meaning.as_ref().map_or(Ok(0), |b| b.some(&e, &c))
+        };
+        match n {
+            Ok(0) => e.bell.wait(&mut seen, 20 * SECOND),
+            Ok(_) => std::thread::sleep(e.breath(t.elapsed())),
+            Err(err) => {
+                e.tell("trouble", serde_json::json!(said(&err)));
+                std::thread::sleep(60 * SECOND);
+            }
+        }
+    }
+}
+
+/// What is done now and then.
+pub fn minutes(e: Arc<Engine>) {
+    let mut last_tidy = now();
+    let mut last_lifts = now();
+    let mut ticks = 0u64;
+    while !e.ending.is() {
+        std::thread::sleep(Duration::from_millis(330));
+        ticks += 1;
+        if e.status_to_tell()
+            && let Ok(s) = e.status()
+        {
+            e.tell("status", s);
+        }
+        if ticks.is_multiple_of(3) && e.index_to_tell() {
+            e.tell("index", serde_json::json!(e.ix.changes()));
+        }
+        if ticks.is_multiple_of(6) {
+            if e.ix.damaged() {
+                // the app starts it again, and then it is looked over
+                tracing::error!("The index is damaged.");
+                e.ending.now();
+                return;
+            }
+            if let Err(err) = e.ix.learn_soon() {
+                tracing::warn!("nothing was learned from the texts: {err:#}");
+            }
+            e.reread_settings();
+        }
+        if !ticks.is_multiple_of(60) {
+            continue;
+        }
+        if let Some(m) = e.meaning()
+            && !e.around.lock().open
+        {
+            m.rest(e.ix.config().meaning.rest_minutes);
+        }
+        if now() - last_lifts > 1_800_000 {
+            last_lifts = now();
+            e.ix.refresh_lifts();
+        }
+        let free = e.hold().is_none() && !e.board.reading() && e.away();
+        if now() - last_tidy > 6 * 3_600_000 && free || now() - last_tidy > 48 * 3_600_000 {
+            last_tidy = now();
+            // until somebody is back at the computer
+            if let Err(err) = tidy(&e, &|| !e.ending.is() && e.away()) {
+                tracing::warn!("tidying did not work: {err:#}");
+            }
+        }
+    }
+}
+
+/// Wins back room: what is left of sites and accounts that were taken out of the settings by hand (after a week, in
+/// case it was a slip), pictures nobody refers to any more, gaps in the files.
+pub fn tidy(e: &Engine, go_on: &(dyn Fn() -> bool + Sync)) -> anyhow::Result<()> {
+    let c = e.ix.config();
+    for (_, id, read_at, _) in e.ix.store.sources()? {
+        let Some((of, own)) = id.split_once(':') else { continue };
+        let wanted = if of == "web" { c.sites.iter().any(|s| s.id == own) } else { c.accounts.iter().any(|a| a.service == of && a.id == own) };
+        if !wanted && read_at.is_none_or(|t| now() - t > 7 * 86_400_000) && e.ix.remove_source(&id)? > 0 && of == "web" {
+            e.crawler()?.forget(own)?;
+        }
+    }
+    let used: std::collections::HashSet<String> = e.ix.store.kept_media()?.into_iter().collect();
+    for f in std::fs::read_dir(e.ix.kept()).into_iter().flatten().flatten() {
+        // new ones may belong to an item that is about to be kept
+        let old = f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > 3600 * SECOND);
+        if old && f.file_name().to_str().is_some_and(|n| !used.contains(n)) {
+            std::fs::remove_file(f.path())?;
+        }
+    }
+    e.thumbs.tidy()?;
+    e.ix.tidy(go_on)
+}
+
+/// Kinds that are labelled when the settings name none: those with something to say.
+pub fn labelled(kind: Kind, only: &[String]) -> bool {
+    if only.is_empty() { !matches!(kind, Kind::Message | Kind::App | Kind::Folder | Kind::Contact | Kind::Code) } else { only.iter().any(|k| k == kind.id()) }
+}
+
+/// What a category is, for the meaning model.
+pub fn category_text(c: &Category) -> String {
+    if c.about.is_empty() { c.name.clone() } else { format!("{}: {}", c.name, c.about) }
+}
+
+/// A picture of an item for a language model that can see.
+pub fn picture_of(e: &Engine, media: &Media, most: u32) -> Option<Vec<u8>> {
+    let p = crowl_files::look(media, &e.ix.kept(), most, &e.tools).ok()?;
+    crate::pictures::jpeg(&p, 82).ok()
+}

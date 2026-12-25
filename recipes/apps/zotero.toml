@@ -1,0 +1,74 @@
+id = "zotero"
+name = "Zotero"
+about = "Papers and books, with abstracts, notes and highlights"
+apps = ["Zotero.app"]
+
+[files]
+macos = ["~/Zotero/zotero.sqlite"]
+windows = ["~/Zotero/zotero.sqlite"]
+linux = ["~/Zotero/zotero.sqlite", "~/snap/zotero-snap/common/Zotero/zotero.sqlite"]
+
+[[read]]
+kind = "document"
+dates = "unix"
+needs = ["items", "itemData", "itemDataValues", "fields"]
+sql = """
+WITH facts AS (
+  SELECT d.itemID, f.fieldName AS name, v.value AS value
+    FROM itemData d JOIN fields f ON f.fieldID = d.fieldID JOIN itemDataValues v ON v.valueID = d.valueID
+)
+SELECT i.libraryID || '/' || i.key AS ext,
+       (SELECT value FROM facts WHERE itemID = i.itemID AND name IN ('title', 'caseName', 'subject', 'nameOfAct') LIMIT 1) AS title,
+       (SELECT value FROM facts WHERE itemID = i.itemID AND name = 'abstractNote') AS text,
+       (SELECT group_concat(c.collectionName, ', ') FROM collectionItems x JOIN collections c ON c.collectionID = x.collectionID WHERE x.itemID = i.itemID) AS place,
+       (SELECT trim(coalesce(c.firstName, '') || ' ' || c.lastName) FROM itemCreators x JOIN creators c ON c.creatorID = x.creatorID WHERE x.itemID = i.itemID ORDER BY x.orderIndex LIMIT 1) AS author,
+       (SELECT group_concat(name, char(10)) FROM (SELECT trim(coalesce(c.firstName, '') || ' ' || c.lastName) AS name FROM itemCreators x JOIN creators c ON c.creatorID = x.creatorID WHERE x.itemID = i.itemID ORDER BY x.orderIndex)) AS people,
+       CAST(strftime('%s', i.dateAdded) AS INTEGER) AS created,
+       CAST(strftime('%s', i.dateModified) AS INTEGER) AS modified,
+       CASE WHEN i.libraryID = 1 THEN 'zotero://select/library/items/' || i.key
+            ELSE 'zotero://select/groups/' || (SELECT groupID FROM groups WHERE groups.libraryID = i.libraryID) || '/items/' || i.key END AS open,
+       t.typeName AS extra_type,
+       (SELECT substr(value, 1, 4) FROM facts WHERE itemID = i.itemID AND name = 'date') AS extra_year,
+       (SELECT value FROM facts WHERE itemID = i.itemID AND name IN ('publicationTitle', 'publisher', 'proceedingsTitle') LIMIT 1) AS extra_published_in,
+       (SELECT value FROM facts WHERE itemID = i.itemID AND name = 'DOI') AS extra_doi
+  FROM items i
+  JOIN itemTypes t ON t.itemTypeID = i.itemTypeID
+ WHERE t.typeName NOT IN ('attachment', 'note', 'annotation')
+   AND i.itemID NOT IN (SELECT itemID FROM deletedItems)
+"""
+
+[[read]]
+kind = "note"
+dates = "unix"
+text_is = "html"
+needs = ["itemNotes"]
+sql = """
+SELECT 'note ' || i.libraryID || '/' || i.key AS ext,
+       n.title AS title,
+       n.note AS text,
+       (SELECT v.value FROM itemData d JOIN fields f ON f.fieldID = d.fieldID JOIN itemDataValues v ON v.valueID = d.valueID WHERE d.itemID = n.parentItemID AND f.fieldName = 'title') AS place,
+       CAST(strftime('%s', i.dateAdded) AS INTEGER) AS created,
+       CAST(strftime('%s', i.dateModified) AS INTEGER) AS modified,
+       CASE WHEN i.libraryID = 1 THEN 'zotero://select/library/items/' || i.key END AS open
+  FROM itemNotes n JOIN items i ON i.itemID = n.itemID
+ WHERE i.itemID NOT IN (SELECT itemID FROM deletedItems)
+"""
+
+# all that was marked in one PDF is one item
+[[read]]
+kind = "note"
+dates = "unix"
+needs = ["itemAnnotations"]
+sql = """
+SELECT 'marks ' || i.libraryID || '/' || i.key AS ext,
+       'Highlights in ' || coalesce((SELECT v.value FROM itemData d JOIN fields f ON f.fieldID = d.fieldID JOIN itemDataValues v ON v.valueID = d.valueID WHERE d.itemID = coalesce(p.parentItemID, p.itemID) AND f.fieldName = 'title'), 'a document') AS title,
+       trim(coalesce(a.text, '') || char(10) || coalesce(a.comment, ''), char(10)) AS text,
+       'page ' || nullif(a.pageLabel, '') AS at,
+       CAST(strftime('%s', i.dateAdded) AS INTEGER) AS created,
+       CASE WHEN i.libraryID = 1 THEN 'zotero://open-pdf/library/items/' || i.key END AS open
+  FROM itemAnnotations a
+  JOIN itemAttachments p ON p.itemID = a.parentItemID
+  JOIN items i ON i.itemID = p.itemID
+ WHERE i.itemID NOT IN (SELECT itemID FROM deletedItems) AND a.itemID NOT IN (SELECT itemID FROM deletedItems)
+ ORDER BY ext, a.sortIndex
+"""

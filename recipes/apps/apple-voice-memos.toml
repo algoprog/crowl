@@ -1,0 +1,25 @@
+id = "apple-voice-memos"
+name = "Voice Memos"
+about = "Recordings by title and date"
+
+[files]
+macos = [
+  "~/Library/Group Containers/group.com.apple.VoiceMemos.shared/Recordings/CloudRecordings.db",
+  "~/Library/Application Support/com.apple.voicememos/Recordings/CloudRecordings.db",
+]
+
+[[read]]
+kind = "audio"
+dates = "apple"
+needs = ["ZCLOUDRECORDING.ZPATH"]
+optional = ["r.ZCUSTOMLABELFORSORTING", "r.ZENCRYPTEDTITLE", "r.ZCUSTOMLABEL", "r.ZEVICTIONDATE", "r.ZTRASHEDDATE", "r.ZDURATION", "r.ZUNIQUEID"]
+# from macOS 14 on, ZCUSTOMLABEL can hold a date instead of the title
+sql = """
+SELECT coalesce(r.ZUNIQUEID, r.ZPATH) AS ext,
+       coalesce(nullif(r.ZENCRYPTEDTITLE, ''), nullif(r.ZCUSTOMLABELFORSORTING, ''), nullif(r.ZCUSTOMLABEL, ''), 'Recording') AS title,
+       r.ZDATE AS created,
+       r.ZPATH AS open,
+       r.ZDURATION AS extra_duration
+  FROM ZCLOUDRECORDING r
+ WHERE r.ZEVICTIONDATE IS NULL AND r.ZTRASHEDDATE IS NULL
+"""

@@ -1,0 +1,32 @@
+// Loaded before the app when a test works it. What would touch the person's computer (opening a file, the clipboard,
+// a window in front of theirs) is only written down.
+const { BlockList } = require('node:net')
+const { BrowserWindow, app, clipboard, dialog, nativeImage, shell } = require('electron')
+const note = (...a) => process.stdout.write(`noted ${JSON.stringify(a)}\n`)
+shell.openPath = async p => { note('open', p); return '' }
+shell.openExternal = async u => { note('address', u) }
+shell.showItemInFolder = p => note('folder', p)
+clipboard.writeText = t => note('copy', t)
+clipboard.write = async items => {
+  const png = await items[0].getType('image/png')
+  note('copy picture', Object.values(nativeImage.createFromBuffer(Buffer.from(await png.arrayBuffer())).getSize()).join(' x '))
+}
+// a box is answered with one of its buttons after the other, as named: CROWL_SAYS="Try again,Quit"
+const says = (process.env.CROWL_SAYS ?? '').split(',')
+dialog.showMessageBox = async o => { note('box', o.message, o.detail); return { response: o.buttons.indexOf(says.length > 1 ? says.shift() : says[0]) } }
+dialog.showOpenDialog = async () => ({ canceled: !process.env.CROWL_PICKS, filePaths: process.env.CROWL_PICKS ? [process.env.CROWL_PICKS] : [] })
+// tests reach no internet: under this one of its names, this computer passes for a public one
+const check = BlockList.prototype.check
+BlockList.prototype.check = function (at, kind) { return at !== '::ffff:7f00:1' && check.call(this, at, kind) }
+BrowserWindow.prototype.previewFile = p => note('look', p)
+const open = new WeakSet()
+BrowserWindow.prototype.show = function () { open.add(this); note('show', this.webContents.getURL().split('/').slice(3).join('/')) }
+BrowserWindow.prototype.hide = function () { open.delete(this) }
+BrowserWindow.prototype.isVisible = function () { return open.has(this) }
+for (const k of ['showInactive', 'focus']) BrowserWindow.prototype[k] = function () {}
+app.on('web-contents-created', (_e, w) => {
+  // a window that is never shown would stop working
+  w.setBackgroundThrottling(false)
+  w.focus = () => {}
+  w.startDrag = o => note('drag', o.file, o.icon.isEmpty() ? 'without a picture' : 'with a picture')
+})

@@ -1,0 +1,25 @@
+id = "omnifocus"
+name = "OmniFocus"
+about = "Tasks and projects, with their notes and dates"
+apps = ["OmniFocus.app"]
+
+[files]
+macos = ["~/Library/Group Containers/34YW5XSRB7.com.omnigroup.OmniFocus/com.omnigroup.OmniFocus*/com.omnigroup.OmniFocusModel/OmniFocusDatabase.db"]
+
+[[read]]
+kind = "task"
+dates = "apple"
+needs = ["Task.plainTextNote", "ProjectInfo"]
+optional = ["t.effectiveFlagged", "t.dateHidden"]
+open = "omnifocus:///task/{ext}"
+sql = """
+SELECT t.persistentIdentifier AS ext,
+       t.name AS title,
+       t.plainTextNote AS text,
+       (SELECT p.name FROM ProjectInfo i JOIN Task p ON p.persistentIdentifier = i.task WHERE i.pk = t.containingProjectInfo AND p.persistentIdentifier <> t.persistentIdentifier) AS place,
+       t.dateAdded AS created,
+       t.dateModified AS modified,
+       coalesce(t.effectiveFlagged, t.flagged) AS starred,
+       CASE WHEN t.dateCompleted IS NOT NULL THEN 'done' WHEN t.dateHidden IS NOT NULL THEN 'dropped' ELSE 'open' END AS extra_status
+  FROM Task t
+"""

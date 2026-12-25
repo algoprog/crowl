@@ -1,0 +1,50 @@
+id = "apple-books"
+name = "Books"
+about = "Your library, and what you highlighted and noted in it"
+
+[files]
+macos = ["~/Library/Containers/com.apple.iBooksX/Data/Documents/BKLibrary/BKLibrary*.sqlite"]
+
+[also.marks]
+macos = ["~/Library/Containers/com.apple.iBooksX/Data/Documents/AEAnnotation/AEAnnotation*.sqlite"]
+
+[[read]]
+kind = "document"
+dates = "apple"
+needs = ["ZBKLIBRARYASSET"]
+optional = ["b.ZBOOKDESCRIPTION", "b.ZGENRE", "b.ZISFINISHED"]
+open = "ibooks://assetid/{ext}"
+sql = """
+SELECT b.ZASSETID AS ext,
+       b.ZTITLE AS title,
+       b.ZBOOKDESCRIPTION AS html,
+       b.ZAUTHOR AS author,
+       b.ZGENRE AS place,
+       b.ZCREATIONDATE AS created,
+       b.ZLASTOPENDATE AS used,
+       CASE WHEN b.ZISFINISHED = 1 THEN 'finished' END AS extra_status
+  FROM ZBKLIBRARYASSET b
+ WHERE b.ZTITLE IS NOT NULL
+"""
+
+[[read]]
+kind = "note"
+dates = "apple"
+needs = ["ZBKLIBRARYASSET"]
+optional = ["a.ZFUTUREPROOFING5"]
+# one item for each book, a passage for each highlight
+sql = """
+SELECT 'marks ' || a.ZANNOTATIONASSETID AS ext,
+       'Highlights in ' || coalesce(b.ZTITLE, 'a book') AS title,
+       trim(coalesce(a.ZANNOTATIONSELECTEDTEXT, '') || char(10) || coalesce(a.ZANNOTATIONNOTE, ''), char(10)) AS text,
+       a.ZFUTUREPROOFING5 AS at,
+       b.ZAUTHOR AS author,
+       b.ZTITLE AS place,
+       a.ZANNOTATIONCREATIONDATE AS created,
+       'ibooks://assetid/' || a.ZANNOTATIONASSETID AS open
+  FROM marks.ZAEANNOTATION a
+  LEFT JOIN ZBKLIBRARYASSET b ON b.ZASSETID = a.ZANNOTATIONASSETID
+ WHERE coalesce(a.ZANNOTATIONDELETED, 0) = 0
+   AND (coalesce(a.ZANNOTATIONSELECTEDTEXT, '') <> '' OR coalesce(a.ZANNOTATIONNOTE, '') <> '')
+ ORDER BY ext, a.ZPLLOCATIONRANGESTART, a.Z_PK
+"""

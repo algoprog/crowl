@@ -1,0 +1,86 @@
+# On every pull request, on Linux; and by hand, on the systems you choose: the hints of the Rust compiler, and all tests
+# that need nothing of one's own. Not on each push to main: that is checked before it is pushed.
+name: Checks
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      systems:
+        description: On which systems
+        type: choice
+        options: [linux, windows, mac, all]
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}-${{ inputs.systems }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: 26
+  RUSTUP_TOOLCHAIN: 1.95.0
+
+jobs:
+  systems:
+    runs-on: ubuntu-latest
+    outputs:
+      these: ${{ steps.pick.outputs.these }}
+    steps:
+      - id: pick
+        env:
+          WANTED: ${{ inputs.systems || 'linux' }}
+        run: |
+          these=$(jq -c --arg wanted "$WANTED" 'map(select($wanted == "all" or .name == $wanted))' <<'END'
+          [{ "name": "linux", "runner": "ubuntu-24.04" }, { "name": "windows", "runner": "windows-2025" }, { "name": "mac", "runner": "macos-15" }]
+          END
+          )
+          echo "these=$these" | tee -a "$GITHUB_OUTPUT"
+
+  engine:
+    needs: systems
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.systems.outputs.these) }}
+    name: engine, ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup component add clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # reads the words in pictures on Linux; the other two have a reader of their own
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libclang-dev tesseract-ocr
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked --no-fail-fast
+      # the usual model and Obscura are still where Crowl downloads them from
+      - if: runner.os == 'Linux'
+        run: cargo test -p crowl-engine -p crowl-crawl --locked -- --ignored is_where
+
+  app:
+    needs: systems
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.systems.outputs.these) }}
+    name: app, ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run build

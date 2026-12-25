@@ -1,0 +1,37 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+authors = ["Chris Samarinas and the Crowl contributors"]
+
+[workspace.dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff"] }
+parking_lot = "0.12"
+rayon = "1"
+memmap2 = "0.9"
+tracing = "0.1"
+crowl-core = { path = "crates/crowl-core" }
+crowl-embed = { path = "crates/crowl-embed" }
+
+# hints of `cargo clippy` that would make the code longer, not clearer
+[workspace.lints.clippy]
+type_complexity = "allow"
+nonminimal_bool = "allow"
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true

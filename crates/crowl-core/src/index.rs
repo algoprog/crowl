@@ -1,0 +1,1461 @@
+//! The whole index: takes in what readers find, keeps words and vectors in step with it, and answers searches.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+use anyhow::Result;
+use jiff::Zoned;
+use parking_lot::RwLock;
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::chunk::{self, Sizes};
+use crate::config::{About, Config};
+use crate::lexical::{LexHit, Lexical, Lift, Meant};
+use crate::model::{Chunk, Found, Group, Item, Kind, Media, Millis, now};
+use crate::query::{self, Filter, HintKind, Known, QWord, Query};
+use crate::rank::{self, Lifts, Lookup, Why};
+use crate::store::{Brief, LOOKS, PINNED, Put, STARRED, Store, Todo, damaged};
+use crate::vectors::{Found as Near, New, Shape, Vectors};
+
+const PAGE: usize = 2048;
+
+/// What ordering needs to know of every item, in memory. Kept in pages, so that a search can hold on to how things
+/// stood when it began while items change.
+#[derive(Default)]
+struct Page {
+    briefs: Vec<Brief>,
+    lifts: Vec<f32>,
+}
+type Pages = Vec<Arc<Page>>;
+
+/// The items a search may find, with what each is lifted by.
+struct Allowed {
+    pages: Pages,
+    kinds: u32,
+    sources: Option<HashSet<u16>>,
+    after: Millis,
+    before: Millis,
+    pinned: bool,
+    looks: bool,
+    /// Those that fit what only the store can tell (people, places, categories).
+    only: Option<HashSet<u32>>,
+}
+
+impl Allowed {
+    fn brief(&self, item: u32) -> Option<(&Brief, f32)> {
+        let p = self.pages.get(item as usize / PAGE)?;
+        let b = p.briefs.get(item as usize % PAGE)?;
+        b.live().then(|| (b, p.lifts[item as usize % PAGE]))
+    }
+    fn passes(&self, item: u32, b: &Brief) -> bool {
+        self.kinds >> b.kind & 1 == 1
+            && (self.after == Millis::MIN || b.date() >= self.after)
+            && (self.before == Millis::MAX || b.date() < self.before)
+            && (!self.pinned || b.flags & (PINNED | STARRED) != 0)
+            && (!self.looks || b.flags & LOOKS != 0)
+            && self.sources.as_ref().is_none_or(|s| s.contains(&b.src))
+            && self.only.as_ref().is_none_or(|o| o.contains(&item))
+    }
+}
+
+impl Lift for Allowed {
+    fn lift(&self, item: u32) -> Option<f32> {
+        self.brief(item).filter(|(b, _)| self.passes(item, b)).map(|(_, l)| l.exp())
+    }
+}
+
+/// A file that says: something read from this index was damaged.
+const DAMAGED: &str = "damaged";
+
+pub struct Index {
+    dir: PathBuf,
+    anew: bool,
+    config: RwLock<Arc<Config>>,
+    pub store: Store,
+    words: Lexical,
+    vectors: RwLock<Option<Arc<Vectors>>>,
+    turn: AtomicU64,
+    pages: RwLock<Pages>,
+    lifts: RwLock<Lifts>,
+    /// Source numbers with their ids, and names for people.
+    sources: RwLock<Vec<(u16, String)>>,
+    names: RwLock<HashMap<String, String>>,
+    /// Sources that are switched off: what is kept of them is not found.
+    hidden: RwLock<HashSet<String>>,
+    /// Goes up with every change, so that others know when to look again.
+    changes: AtomicU64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Request {
+    pub text: String,
+    /// Set in the window (a tab, a source picked), beside what is typed.
+    pub filter: Filter,
+    pub limit: usize,
+    /// The last word may still be growing.
+    pub typing: bool,
+    /// Only among these items. Empty: all.
+    pub only: Vec<u32>,
+    /// A picture handed in to search with, by the name the engine gave it. Its vector is the question then, also
+    /// without a word.
+    pub picture: String,
+    /// The same as before, asked by a window because something new came in. Indexing does not wait for it.
+    pub again: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Answer {
+    pub results: Vec<Hit>,
+    /// How many of the good ones are in each tab, and from each source.
+    pub groups: Vec<(Group, usize)>,
+    pub sources: Vec<(String, usize)>,
+    pub understood: Understood,
+    /// Milliseconds for: words, meaning, ordering.
+    pub took: [f32; 3],
+    /// Items that could be found with these filters.
+    pub of: usize,
+}
+
+/// What was read out of the typed words, to be shown and taken back.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Understood {
+    pub filter: Filter,
+    pub remarks: Vec<Remark>,
+    /// Typed word and the word taken instead.
+    pub guessed: Vec<(String, String)>,
+    pub asks: bool,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct Remark {
+    pub said: String,
+    pub kind: &'static str,
+    pub from: Option<Millis>,
+    pub to: Option<Millis>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Hit {
+    pub item: Item,
+    pub group: Group,
+    pub source_name: String,
+    /// Pieces of the title and of the text; every second one is a match.
+    pub title: Vec<String>,
+    pub text: Vec<String>,
+    /// The passage shown.
+    pub chunk: u64,
+    pub ord: u32,
+    pub place: String,
+    pub passages: u32,
+    pub picture: bool,
+    pub date: Millis,
+    pub score: f32,
+    /// How well it fits the question by itself, before its place, use and age count.
+    #[serde(skip)]
+    pub fits: f32,
+    pub why: Vec<Why>,
+    /// The same thing found elsewhere too: item number and where.
+    pub also: Vec<(u32, String)>,
+}
+
+/// An item that may answer a question, and what of it to read, in its order.
+#[derive(Clone, Debug, Serialize)]
+pub struct Evidence {
+    pub hit: Hit,
+    pub passages: Vec<Chunk>,
+}
+
+/// What an item is, in words: goes into the word index and before every passage given to the meaning model.
+pub fn describe(item: &Item, source: &str, about: &About, tz: &jiff::tz::TimeZone) -> String {
+    let mut s = String::new();
+    let ending = item.open.rsplit_once('.').map(|x| x.1).filter(|e| item.kind.group() == Group::Files && (1..=5).contains(&e.len()) && e.chars().all(char::is_alphanumeric));
+    if about.kind {
+        s.push_str(item.kind.label());
+        if let Some(e) = ending {
+            s.push_str(&format!(" ({})", e.to_lowercase()));
+        }
+    }
+    let mut add = |on: bool, before: &str, what: &str| {
+        if on && !what.is_empty() {
+            if !s.is_empty() {
+                s.push(' ');
+            }
+            s.push_str(before);
+            s.push(' ');
+            s.push_str(what);
+        }
+    };
+    add(about.place, "in", &item.place);
+    add(about.source, "from", source);
+    add(about.people, "by", &item.author);
+    let others: Vec<&str> = item.people.iter().filter(|p| **p != item.author).map(String::as_str).take(8).collect();
+    add(about.people, "with", &others.join(", "));
+    if about.date {
+        let day = |m: Millis| jiff::Timestamp::from_millisecond(m).map(|t| t.to_zoned(tz.clone()).strftime("%-d %B %Y").to_string()).unwrap_or_default();
+        // the day it was made; the day it came here when that says more
+        let made = item.created.or(item.modified);
+        add(made.is_some(), "on", &made.map(day).unwrap_or_default());
+        add(made.is_none_or(|m| item.added - m > 40 * 86_400_000), "added", &day(item.added));
+    }
+    if about.category && !item.category.is_empty() {
+        s.push_str(". Category: ");
+        s.push_str(&item.category);
+    }
+    s
+}
+
+impl Index {
+    /// Opens the index in `dir`, making what is missing. One that is damaged is made anew: everything in it can be
+    /// read once more, but for what was pinned and how often things were opened.
+    pub fn open(dir: &Path, config: Config) -> Result<Index> {
+        let mark = dir.join(DAMAGED);
+        match Self::open_in(dir, config.clone()) {
+            // what was read from it the last time may have been damaged by chance, and the file be as it should
+            Ok(i) if !mark.exists() || i.store.sound() => {
+                _ = std::fs::remove_file(mark);
+                return Ok(i);
+            }
+            Err(e) if !damaged(&e) => return Err(e),
+            _ => {}
+        }
+        std::fs::remove_dir_all(dir)?;
+        Ok(Index { anew: true, ..Self::open_in(dir, config)? })
+    }
+
+    fn open_in(dir: &Path, config: Config) -> Result<Index> {
+        std::fs::create_dir_all(dir)?;
+        let store = Store::open(&dir.join("crowl.db"))?;
+        let (words, new) = Lexical::open(&dir.join("words"))?;
+        if new {
+            store.words_again()?;
+        }
+        let sources: Vec<(u16, String)> = store.sources()?.into_iter().map(|s| (s.0, s.1)).collect();
+        let i = Index {
+            dir: dir.to_path_buf(),
+            anew: false,
+            lifts: RwLock::new(Lifts::new(&config.ranking, &sources)),
+            config: RwLock::new(Arc::new(config)),
+            store,
+            words,
+            vectors: RwLock::new(None),
+            turn: AtomicU64::new(0),
+            pages: RwLock::new(vec![]),
+            sources: RwLock::new(sources),
+            names: RwLock::new(HashMap::new()),
+            hidden: RwLock::default(),
+            changes: AtomicU64::new(1),
+        };
+        i.load_briefs()?;
+        Ok(i)
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+    /// It was damaged when it was opened, and began anew.
+    pub fn anew(&self) -> bool {
+        self.anew
+    }
+    /// Whether something read from it was damaged. The next time it is opened, all of it is looked over.
+    pub fn damaged(&self) -> bool {
+        self.store.damaged() && std::fs::write(self.dir.join(DAMAGED), "").is_ok()
+    }
+    /// Where pictures that have no file of their own are kept.
+    pub fn kept(&self) -> PathBuf {
+        self.dir.join("kept")
+    }
+    pub fn config(&self) -> Arc<Config> {
+        self.config.read().clone()
+    }
+    pub fn changes(&self) -> u64 {
+        self.changes.load(Ordering::Relaxed)
+    }
+    fn changed(&self) {
+        self.changes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Takes in changed settings. What depends on them is worked out again; says what has to be made again.
+    pub fn set_config(&self, new: Config) -> Result<()> {
+        let old = std::mem::replace(&mut *self.config.write(), Arc::new(new.clone()));
+        if old.ranking != new.ranking {
+            self.refresh_lifts();
+        }
+        if old.labels != new.labels {
+            self.store.label_again()?;
+        }
+        if old.meaning.about != new.meaning.about {
+            self.store.words_again()?;
+            self.next_turn(|_| {});
+            self.store.embed_again()?;
+        }
+        self.changed();
+        Ok(())
+    }
+
+    // ---- sources
+
+    /// The number of a source, and its name for people.
+    pub fn source(&self, id: &str, name: &str) -> Result<u16> {
+        self.names.write().insert(id.into(), name.into());
+        if let Some(s) = self.sources.read().iter().find(|s| s.1 == id) {
+            return Ok(s.0);
+        }
+        let n = self.store.source(id)?;
+        self.sources.write().push((n, id.into()));
+        self.refresh_lifts();
+        Ok(n)
+    }
+    /// What a source is called, known before anything is read from it.
+    pub fn call(&self, id: &str, name: &str) {
+        self.names.write().insert(id.into(), name.into());
+    }
+    pub fn source_name(&self, id: &str) -> String {
+        self.names.read().get(id).cloned().unwrap_or_else(|| {
+            let mut c = id.rsplit(':').next().unwrap_or(id).chars();
+            c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())
+        })
+    }
+    /// Items of these sources are kept, but not found and not counted.
+    pub fn hide(&self, ids: HashSet<String>) {
+        if *self.hidden.read() != ids {
+            *self.hidden.write() = ids;
+            self.changed();
+        }
+    }
+    /// The numbers of the sources that are searched, of those asked for (none: all). None when that is every one.
+    fn searched(&self, asked: &[String]) -> Option<HashSet<u16>> {
+        let hidden = self.hidden.read();
+        let fits = |id: &str| asked.is_empty() || asked.iter().any(|s| query::is_of(id, s));
+        (!asked.is_empty() || !hidden.is_empty()).then(|| self.sources.read().iter().filter(|(_, id)| fits(id) && !hidden.contains(id)).map(|s| s.0).collect())
+    }
+    fn known(&self) -> Vec<Known> {
+        self.sources.read().iter().map(|(_, id)| (id.clone(), self.source_name(id))).collect()
+    }
+
+    // ---- what is known of all items
+
+    /// Reads again how often everything was used, after the store changed underneath (use was forgotten).
+    pub fn reload(&self) -> Result<()> {
+        self.load_briefs()?;
+        self.changed();
+        Ok(())
+    }
+    fn load_briefs(&self) -> Result<()> {
+        let all = self.store.briefs()?;
+        let (l, t) = (self.lifts.read(), now());
+        *self.pages.write() = all.par_chunks(PAGE).map(|b| Arc::new(Page { lifts: b.iter().map(|b| l.standing(b, t)).collect(), briefs: b.to_vec() })).collect();
+        Ok(())
+    }
+    /// Works out again what lifts each item: after a change of settings, and now and then because time passes.
+    pub fn refresh_lifts(&self) {
+        *self.lifts.write() = Lifts::new(&self.config().ranking, &self.sources.read());
+        let (l, t) = (self.lifts.read(), now());
+        let old = self.pages.read().clone();
+        let new: Pages = old.par_iter().map(|p| Arc::new(Page { briefs: p.briefs.clone(), lifts: p.briefs.iter().map(|b| l.standing(b, t)).collect() })).collect();
+        *self.pages.write() = new;
+    }
+    fn note(&self, id: u32, b: Brief) {
+        let lift = self.lifts.read().standing(&b, now());
+        let mut pages = self.pages.write();
+        while pages.len() <= id as usize / PAGE {
+            pages.push(Arc::new(Page::default()));
+        }
+        let old = &mut pages[id as usize / PAGE];
+        let p = match Arc::get_mut(old) {
+            Some(_) => Arc::get_mut(old),
+            None => {
+                *old = Arc::new(Page { briefs: old.briefs.clone(), lifts: old.lifts.clone() });
+                Arc::get_mut(old)
+            }
+        };
+        if let Some(p) = p {
+            let at = id as usize % PAGE;
+            if p.briefs.len() <= at {
+                p.briefs.resize(at + 1, Brief::default());
+                p.lifts.resize(at + 1, 0.0);
+            }
+            p.briefs[at] = b;
+            p.lifts[at] = lift;
+        }
+    }
+    pub fn items(&self) -> usize {
+        let of = self.searched(&[]);
+        self.pages.read().iter().map(|p| p.briefs.iter().filter(|b| b.live() && of.as_ref().is_none_or(|s| s.contains(&b.src))).count()).sum()
+    }
+
+    // ---- taking in
+
+    /// Keeps an item. Its words and vectors follow (`write_words`, `to_embed`).
+    pub fn put(&self, src: u16, scan: i64, found: Found) -> Result<Put> {
+        let c = self.config();
+        let sizes = Sizes { most: c.indexing.passage, overlap: c.indexing.overlap, built: c.indexing.passages != "length", ..Sizes::default() };
+        let kind = found.kind.unwrap_or(Kind::File);
+        let pieces = chunk::pieces(found.parts.clone(), kind, sizes);
+        let done = self.store.put(src, scan, &found, kind, &pieces)?;
+        if let Some(v) = &*self.vectors.read() {
+            v.remove(&done.gone);
+        }
+        self.note(done.id, self.store.brief(done.id)?);
+        if done.put != Put::Same {
+            self.changed();
+        }
+        Ok(done.put)
+    }
+
+    pub fn remove(&self, items: &[u32]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let gone = self.store.remove(items)?;
+        if let Some(v) = &*self.vectors.read() {
+            v.remove(&gone);
+        }
+        for i in items {
+            self.note(*i, Brief::default());
+        }
+        self.changed();
+        Ok(())
+    }
+    pub fn remove_source(&self, id: &str) -> Result<usize> {
+        let src = self.store.source(id)?;
+        let all = self.store.items_of(src)?;
+        for part in all.chunks(500) {
+            self.remove(part)?;
+        }
+        self.store.source_anew(src)?;
+        Ok(all.len())
+    }
+
+    pub fn opened(&self, id: u32, words: &str) -> Result<()> {
+        self.store.opened(id, &typed_key(words))?;
+        self.note(id, self.store.brief(id)?);
+        self.changed();
+        Ok(())
+    }
+    pub fn pin(&self, id: u32, on: bool) -> Result<()> {
+        self.store.pin(id, on)?;
+        self.note(id, self.store.brief(id)?);
+        self.changed();
+        Ok(())
+    }
+    pub fn set_uses(&self, src: u16, uses: &[(String, u32, Option<Millis>)]) -> Result<()> {
+        for id in self.store.set_uses(src, uses)? {
+            self.note(id, self.store.brief(id)?);
+        }
+        Ok(())
+    }
+
+    // ---- words
+
+    /// Puts waiting items into the word index. Returns how many; 0 when all are in.
+    pub fn write_words(&self, most: u32) -> Result<usize> {
+        let todo = self.store.to_words(most)?;
+        if todo.is_empty() {
+            return Ok(0);
+        }
+        let batch = self.store.whole(&todo.iter().map(|t| t.0).collect::<Vec<_>>())?;
+        let (all, tz) = (About::default(), jiff::tz::TimeZone::system());
+        self.words.write(&batch, |i| describe(i, &self.source_name(&i.source), &all, &tz))?;
+        self.store.words_done(&todo)?;
+        self.changed();
+        Ok(todo.len())
+    }
+    /// Lets go of memory and tidies the journal, when nothing more comes in for now.
+    pub fn rest(&self) -> Result<()> {
+        self.words.rest();
+        self.store.settle()
+    }
+
+    // ---- meaning
+
+    /// Opens the vectors of this model. When they are of another one, or do not match what is kept, the missing
+    /// ones are marked to be made.
+    pub fn set_model(&self, model: &str, dims: usize) -> Result<()> {
+        let c = self.config();
+        let keep = if c.meaning.dims == 0 { dims } else { c.meaning.dims.min(dims) };
+        let (v, _) = Vectors::open(&self.dir.join("vectors"), model, Shape::new(keep, c.meaning.bits))?;
+        let said: HashSet<u64> = self.store.with_vector()?.into_iter().collect();
+        let have: HashSet<u64> = v.chunks().into_iter().collect();
+        v.remove(&have.difference(&said).copied().collect::<Vec<_>>());
+        for part in said.difference(&have).copied().collect::<Vec<_>>().chunks(10_000) {
+            self.store.embedded(part, 0)?;
+        }
+        self.next_turn(|now| *now = Some(Arc::new(v)));
+        self.changed();
+        Ok(())
+    }
+    /// Another model is coming: what it makes of a question cannot be compared with the vectors of the one before.
+    pub fn no_model(&self) {
+        self.next_turn(|now| *now = None);
+    }
+    /// From here on vectors are made in another way. Waits for those that are just being put in.
+    fn next_turn(&self, f: impl FnOnce(&mut Option<Arc<Vectors>>)) {
+        let mut now = self.vectors.write();
+        self.turn.fetch_add(1, Ordering::Relaxed);
+        f(&mut now);
+    }
+    /// Changes when vectors are made in another way: by another model, or with other words about each item.
+    pub fn turn(&self) -> u64 {
+        self.turn.load(Ordering::Relaxed)
+    }
+    pub fn vectors(&self) -> Option<Arc<Vectors>> {
+        self.vectors.read().clone()
+    }
+    pub fn to_embed(&self, most: u32, pictures: Option<bool>) -> Result<Vec<Todo>> {
+        self.store.to_embed(most, pictures)
+    }
+    /// What the meaning model is given for a passage: what it is part of, then its text.
+    pub fn passage(&self, t: &Todo) -> String {
+        let c = self.config();
+        let head = describe(&t.item, &self.source_name(&t.item.source), &c.meaning.about, &jiff::tz::TimeZone::system());
+        let place = if t.chunk.place.is_empty() { String::new() } else { format!("{}\n", t.chunk.place) };
+        format!("{}{}\n{head}\n{place}{}", c.meaning.passage_prefix, t.item.title, t.chunk.text)
+    }
+    /// The words before and after a picture given to the meaning model. The words before say that it is something
+    /// to be found; without them a picture lands far from its descriptions.
+    pub fn around(&self, t: &Todo) -> (String, String) {
+        let c = self.config();
+        let head = describe(&t.item, &self.source_name(&t.item.source), &c.meaning.about, &jiff::tz::TimeZone::system());
+        let words: String = t.chunk.text.chars().take(600).collect();
+        let after = [&t.item.title, &head, &t.chunk.place, &words].into_iter().filter(|w| !w.is_empty()).map(|w| format!("\n{w}")).collect();
+        (c.meaning.passage_prefix.clone(), after)
+    }
+    /// Keeps vectors made for passages; those without one (it could not be made) are not asked for again. They count
+    /// only in the `turn` they were begun in.
+    pub fn embedded(&self, turn: u64, made: &[(u64, u32, bool, Option<Vec<f32>>)]) -> Result<()> {
+        let now = self.vectors.read();
+        let Some(v) = now.as_ref().filter(|_| self.turn() == turn) else { return Ok(()) };
+        let new: Vec<New> = made.iter().filter_map(|(c, i, p, x)| x.as_ref().map(|x| New { chunk: *c, item: *i, picture: *p, vector: x })).collect();
+        v.put(&new)?;
+        // passages that changed while the model looked at them
+        v.remove(&self.store.embedded(&new.iter().map(|n| n.chunk).collect::<Vec<_>>(), 1)?);
+        self.store.embedded(&made.iter().filter(|m| m.3.is_none()).map(|m| m.0).collect::<Vec<_>>(), 2)?;
+        self.changed();
+        Ok(())
+    }
+
+    /// Now and then: time passed, room can be won back, a better dictionary learned. What takes long stops when
+    /// `go_on` says no, and is taken up again the next time.
+    pub fn tidy(&self, go_on: &(dyn Fn() -> bool + Sync)) -> Result<()> {
+        self.refresh_lifts();
+        if let Some(v) = self.vectors() {
+            v.tidy()?;
+            v.flush()?;
+        }
+        if go_on() {
+            self.words.tidy()?;
+        }
+        self.store.learn(400, 2)?;
+        self.store.repack(go_on)?;
+        self.store.compact()
+    }
+    /// Learns from the first texts while the many are still coming in, so that those are packed small at once.
+    pub fn learn_soon(&self) -> Result<()> {
+        self.store.learn(3000, 10).map(drop)
+    }
+
+    /// Bytes on the disk: store, words, vectors, kept pictures.
+    pub fn size(&self) -> [u64; 4] {
+        /// What it really takes: files may be laid out larger than they are filled.
+        fn one(m: std::fs::Metadata) -> u64 {
+            #[cfg(unix)]
+            return m.len().min(std::os::unix::fs::MetadataExt::blocks(&m) * 512);
+            #[cfg(not(unix))]
+            m.len()
+        }
+        fn of(p: &Path) -> u64 {
+            std::fs::read_dir(p).map_or(0, |d| d.flatten().map(|e| e.metadata().map_or(0, |m| if m.is_dir() { of(&e.path()) } else { one(m) })).sum())
+        }
+        let store = ["crowl.db", "crowl.db-wal"].iter().map(|f| std::fs::metadata(self.dir.join(f)).map_or(0, one)).sum();
+        [store, of(&self.dir.join("words")), of(&self.dir.join("vectors")), of(&self.kept())]
+    }
+
+    // ---- searching
+
+    fn allowed(&self, f: &Filter) -> Result<Allowed> {
+        let mut kinds = 0u32;
+        for k in f.kinds.iter().copied().chain(f.groups.iter().flat_map(|g| Kind::ALL.iter().copied().filter(move |k| k.group() == *g))) {
+            kinds |= 1 << k as u8;
+        }
+        // "pdf" with "documents": both must hold, so an ending alone lets all kinds through
+        let sources = self.searched(&f.sources);
+        let (mut sql, mut args): (Vec<String>, Vec<String>) = (vec![], vec![]);
+        let mut any = |list: &[String], test: &dyn Fn(usize) -> String, arg: &dyn Fn(&str) -> String| {
+            if !list.is_empty() {
+                let mut ways = vec![];
+                for x in list {
+                    args.push(arg(x));
+                    ways.push(test(args.len()));
+                }
+                sql.push(format!("({})", ways.join(" OR ")));
+            }
+        };
+        let like = |s: &str| format!("%{}%", s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+        any(&f.exts, &|n| format!("(CASE i.open WHEN '' THEN i.ext ELSE i.open END LIKE ?{n} ESCAPE '\\' OR i.title LIKE ?{n} ESCAPE '\\')"), &|s| format!("%.{}", s.replace('%', "")));
+        any(&f.people, &|n| format!("(i.author LIKE ?{n} ESCAPE '\\' OR i.people LIKE ?{n} ESCAPE '\\')"), &like);
+        any(&f.places, &|n| format!("(i.place LIKE ?{n} ESCAPE '\\' OR i.ext LIKE ?{n} ESCAPE '\\')"), &like);
+        any(&f.categories, &|n| format!("i.category LIKE ?{n} ESCAPE '\\'"), &like);
+        let only = if sql.is_empty() { None } else { Some(self.store.matching(&sql.join(" AND "), &args)?.into_iter().collect()) };
+        Ok(Allowed { pages: self.pages.read().clone(), kinds: if kinds == 0 { u32::MAX } else { kinds }, sources, after: f.after.unwrap_or(Millis::MIN), before: f.before.unwrap_or(Millis::MAX), pinned: f.pinned, looks: f.looks, only })
+    }
+
+    /// What the meaning model should be given for this search; none when there is nothing to compare.
+    pub fn question(&self, r: &Request) -> Option<String> {
+        let q = query::read(&r.text, &self.known(), r.typing, &Zoned::now());
+        let c = self.config();
+        (q.plain.trim().chars().count() > 2 && c.ranking.meaning > 0.0).then(|| format!("{}{}", c.meaning.query_prefix, q.plain))
+    }
+
+    pub fn search(&self, r: &Request, question: Option<&[f32]>) -> Result<Answer> {
+        let t = Instant::now();
+        let q = query::read(&r.text, &self.known(), r.typing, &Zoned::now());
+        let filter = q.filter.clone().and(&r.filter);
+        let mut allowed = self.allowed(&filter)?;
+        if !r.only.is_empty() {
+            let these: HashSet<u32> = r.only.iter().copied().collect();
+            allowed.only = Some(allowed.only.map_or(these.clone(), |o| o.intersection(&these).copied().collect()));
+        }
+        let allowed = Arc::new(allowed);
+        let limit = if r.limit == 0 { 40 } else { r.limit.min(2000) };
+        let blank = q.words.is_empty() && q.phrases.is_empty();
+        if blank && (r.picture.is_empty() || question.is_none()) {
+            return self.browse(&q, filter, &allowed, limit);
+        }
+        let c = self.config();
+        let most = (limit * 4).max(300);
+
+        let meant = self.words.meant(&q);
+        let by_words = if c.ranking.words > 0.0 && !blank { self.words.find(&q, &meant, most, allowed.clone())? } else { vec![] };
+        let words_took = t.elapsed();
+
+        let mut near = match (question, self.vectors()) {
+            (Some(v), Some(vs)) => {
+                let quick = match c.meaning.search.as_str() {
+                    "exact" => false,
+                    "quick" => true,
+                    _ => vs.len() >= c.meaning.quick_from,
+                };
+                vs.search(v, most, quick, &|i| allowed.brief(i).is_some_and(|(b, _)| allowed.passes(i, b)))
+            }
+            _ => Near::default(),
+        };
+        if allowed.looks {
+            near.texts.clear();
+        }
+        let near_took = t.elapsed();
+
+        let mut a = self.order(&q, &meant, by_words, near, &allowed, limit, &c)?;
+        a.understood = understood(&q, &meant, filter);
+        a.took = [words_took.as_secs_f32() * 1e3, (near_took - words_took).as_secs_f32() * 1e3, (t.elapsed() - near_took).as_secs_f32() * 1e3];
+        Ok(a)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn order(&self, q: &Query, meant: &[Meant], by_words: Vec<LexHit>, near: Near, allowed: &Arc<Allowed>, limit: usize, c: &Config) -> Result<Answer> {
+        /// Why an item is considered.
+        #[derive(Default, Clone, Copy)]
+        struct Cand {
+            words: Option<LexHit>,
+            /// Passage and how sure its likeness is.
+            text: Option<(u64, f32)>,
+            picture: Option<(u64, f32)>,
+        }
+        let mut cands: HashMap<u32, Cand> = HashMap::new();
+        for h in &by_words {
+            cands.entry(h.item).or_default().words = Some(*h);
+        }
+        for (list, spread, picture) in [(&near.texts, &near.text_spread, false), (&near.pictures, &near.picture_spread, true)] {
+            for h in list {
+                let s = rank::sure(h.score, spread);
+                if s < 0.02 {
+                    break;
+                }
+                let e = cands.entry(h.item).or_default();
+                let e = if picture { &mut e.picture } else { &mut e.text };
+                if e.is_none_or(|x| x.1 < s) {
+                    *e = Some((h.chunk, s));
+                }
+            }
+        }
+        // a first rough order, so that only the likely ones are read from the store
+        let top = by_words.first().map_or(1.0, |h| h.score.max(1e-3));
+        let mut rough: Vec<(u32, f32)> = cands
+            .iter()
+            .filter_map(|(i, x)| {
+                let lift = allowed.brief(*i)?.1;
+                let sure = x.text.map_or(0.0, |t| t.1).max(x.picture.map_or(0.0, |t| t.1));
+                Some((*i, x.words.map_or(0.0, |h| h.score / top).max(sure) + 0.3 * sure * lift.exp()))
+            })
+            .collect();
+        rough.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        rough.truncate((limit * 2).max(160));
+
+        let ids: Vec<u32> = rough.iter().map(|r| r.0).collect();
+        let items: Vec<Item> = self.store.items(&ids)?;
+        let want: Vec<u64> = ids.iter().flat_map(|i| { let x = &cands[i]; [x.words.map(|w| w.chunk), x.text.map(|t| t.0), x.picture.map(|t| t.0)] }).flatten().filter(|c| *c > 0).collect::<HashSet<_>>().into_iter().collect();
+        let chunks: HashMap<u64, Chunk> = self.store.chunks(&want)?.into_iter().map(|c| (c.id, c)).collect();
+        let look = Lookup::new(q, meant);
+        let typed = typed_key(&q.plain);
+        let picked = rank::picked(&typed, &self.store.picks(&typed)?, now());
+        let (all, tz, t) = (About::default(), jiff::tz::TimeZone::system(), now());
+
+        let mut hits: Vec<Hit> = items
+            .into_par_iter()
+            .with_min_len(8)
+            .filter_map(|item| {
+                let x = cands[&item.id];
+                let (_, lift) = allowed.brief(item.id)?;
+                let fits = rank::fits(q, &item);
+                let about = describe(&item, "", &all, &tz) + " " + &self.source_name(&item.source);
+                // the passage found by its words, and the one found by its meaning: the better one is shown
+                let mut best: Option<(f32, rank::Fit, Option<&Chunk>, f32)> = None;
+                let mut seen = vec![];
+                for id in [x.text.map(|t| t.0), x.words.map(|w| w.chunk), x.picture.map(|p| p.0)].into_iter().flatten() {
+                    if seen.contains(&id) {
+                        continue;
+                    }
+                    seen.push(id);
+                    let piece = chunks.get(&id);
+                    // one passage or picture can be found in several ways, and each counts
+                    let sure = [x.text, x.picture].into_iter().flatten().filter(|t| t.0 == id).map(|t| t.1).fold(0.0, f32::max);
+                    let fit = look.fit(&item, &about, piece.map_or("", |p| &p.text), &fits);
+                    let s = rank::together(&c.ranking, q, fit.score, sure);
+                    if best.as_ref().is_none_or(|b| s > b.0) {
+                        best = Some((s, fit, piece, sure));
+                    }
+                }
+                let (mut score, mut fit, mut piece, sure) = best?;
+                if fit.lacks_phrase {
+                    // it may stand in another passage
+                    let other = self.store.chunks_of(item.id, 0, 400).ok()?.into_iter().find(|c| !look.fit(&item, &about, &c.text, &fits).lacks_phrase)?;
+                    fit = look.fit(&item, &about, &other.text, &fits);
+                    score = rank::together(&c.ranking, q, fit.score, sure);
+                    let shown = look.show(&other.text, 220);
+                    return Some(self.hit(item, Some(&other), shown, score, lift, fit, sure, &x.words, &picked, &fits, q, &c.ranking, t));
+                }
+                // a picture has little text of its own to show: its words will do
+                if piece.is_some_and(|p| p.text.is_empty()) && let Some(w) = x.words.and_then(|w| chunks.get(&w.chunk)).filter(|w| !w.text.is_empty()) {
+                    piece = Some(w);
+                }
+                Some(self.hit(item, piece, vec![], score, lift, fit, sure, &x.words, &picked, &fits, q, &c.ranking, t))
+            })
+            .collect();
+        hits.sort_by(|a, b| b.score.total_cmp(&a.score).then(b.date.cmp(&a.date)).then(a.item.id.cmp(&b.item.id)));
+        // what is far behind the best says nothing; what the user puts last is still there
+        let floor = |best: f32| (best * 0.2).max(0.06);
+        let (score, fits) = (floor(hits.first().map_or(0.0, |h| h.score)), floor(hits.iter().map(|h| h.fits).fold(0.0, f32::max)));
+        hits.retain(|h| h.score >= score || h.fits >= fits);
+
+        let mut hits = once(hits);
+        varied(&mut hits, c.ranking.variety);
+        let mut a = Answer { of: allowed.pages.iter().map(|p| p.briefs.len()).sum(), ..Default::default() };
+        for h in &hits {
+            match a.groups.iter_mut().find(|g| g.0 == h.group) {
+                Some(g) => g.1 += 1,
+                None => a.groups.push((h.group, 1)),
+            }
+            match a.sources.iter_mut().find(|g| g.0 == h.item.source) {
+                Some(g) => g.1 += 1,
+                None => a.sources.push((h.item.source.clone(), 1)),
+            }
+        }
+        hits.truncate(limit);
+        // what is shown is only made for those that are
+        hits.par_iter_mut().with_min_len(8).for_each(|h| {
+            if h.text.is_empty() {
+                let own = chunks.get(&h.chunk).map_or("", |p| &p.text);
+                let asked_for = h.why.iter().any(|w| matches!(w, Why::Text { .. }));
+                h.text = look.show(&shown(&h.item, own, asked_for), 220);
+            }
+            h.title = if meant.is_empty() { vec![h.item.title.clone()] } else { look.show(&h.item.title, 400) };
+        });
+        a.results = hits;
+        Ok(a)
+    }
+
+    /// A result, still without its title.
+    #[allow(clippy::too_many_arguments)]
+    fn hit(&self, item: Item, piece: Option<&Chunk>, text: Vec<String>, relevance: f32, lift: f32, fit: rank::Fit, sure: f32, words: &Option<LexHit>, picked: &HashMap<u32, (f32, u32)>, fits: &[bool], q: &Query, r: &crate::config::Ranking, t: Millis) -> Hit {
+        let mut up = lift;
+        let mut why = vec![];
+        if fit.in_title {
+            why.push(Why::Title);
+        }
+        if !fit.in_text.is_empty() {
+            why.push(Why::Text { words: fit.in_text.clone() });
+        } else if !fit.in_told.is_empty() {
+            why.push(Why::Told { words: fit.in_told.clone() });
+        }
+        let picture = piece.is_some_and(|p| p.media.is_some());
+        if sure > 0.35 {
+            why.push(if picture { Why::Looks { how: sure } } else { Why::Meaning { how: sure } });
+        }
+        if let Some((s, n)) = picked.get(&item.id) {
+            up += r.picked * 0.7 * s;
+            why.push(Why::Picked { times: *n });
+        }
+        for (h, _) in q.hints.iter().zip(fits).filter(|(_, f)| **f) {
+            up += 0.25;
+            if !matches!(h.what, HintKind::Kinds(..)) {
+                why.push(Why::Fits { what: h.said.clone() });
+            }
+        }
+        let times = item.uses + item.opens;
+        if times > 1 && r.used > 0.0 {
+            why.push(Why::Used { times, last: item.used.max(item.opened).filter(|u| *u > 0) });
+        }
+        let date = item.date();
+        if (t - date).abs() < 3 * 86_400_000 && r.fresh > 0.0 {
+            why.push(Why::New { at: date });
+        }
+        if item.pinned {
+            why.push(Why::Pinned);
+        } else if item.starred {
+            why.push(Why::Starred);
+        }
+        Hit {
+            group: item.kind.group(),
+            source_name: self.source_name(&item.source),
+            title: vec![],
+            text,
+            chunk: piece.map_or(0, |p| p.id),
+            ord: piece.map_or(0, |p| p.ord),
+            place: piece.map_or(String::new(), |p| p.place.clone()),
+            passages: words.map_or(1, |w| w.passages),
+            picture,
+            date,
+            score: relevance * up.clamp(-4.0, 1.3).exp(),
+            fits: relevance,
+            why,
+            also: vec![],
+            item,
+        }
+    }
+
+    /// Nothing to look for, only filters (or nothing at all): the newest, or the most used.
+    fn browse(&self, q: &Query, filter: Filter, allowed: &Arc<Allowed>, limit: usize) -> Result<Answer> {
+        let c = self.config();
+        let newest = !filter.is_empty() || c.look.start_with == "recent";
+        let bare = filter.is_empty();
+        if filter.is_empty() && c.look.start_with == "nothing" {
+            return Ok(Answer::default());
+        }
+        let t = now();
+        let mut all: Vec<(f32, u32)> = allowed
+            .pages
+            .par_iter()
+            .enumerate()
+            .flat_map_iter(|(p, page)| page.briefs.iter().enumerate().map(move |(i, b)| ((p * PAGE + i) as u32, b)))
+            .filter(|(i, b)| b.live() && allowed.passes(*i, b))
+            .filter_map(|(i, b)| {
+                let last = b.used().max(b.opened());
+                // a folder is new each time something in it changes: it says nothing unless it was opened
+                if bare && last == 0 && Kind::ALL.get(b.kind as usize) == Some(&Kind::Folder) {
+                    return None;
+                }
+                let s = if newest { b.date().min(t + 86_400_000) as f32 / 60_000.0 + if b.flags & PINNED != 0 { 1e6 } else { 0.0 } } else { allowed.brief(i)?.1 + if last > 0 { 2.0 * 0.5f32.powf((t - last).max(0) as f32 / 86_400_000.0 / 7.0) } else { 0.0 } };
+                Some((s, i))
+            })
+            .collect();
+        let of = all.len();
+        if all.len() > limit * 3 {
+            all.select_nth_unstable_by(limit * 3, |a, b| b.0.total_cmp(&a.0));
+            all.truncate(limit * 3);
+        }
+        all.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
+        let mut items: HashMap<u32, Item> = self.store.items(&all.iter().map(|x| x.1).collect::<Vec<_>>())?.into_iter().map(|i| (i.id, i)).collect();
+        let hits: Vec<Hit> = all
+            .into_iter()
+            .filter_map(|(s, id)| {
+                let item = items.remove(&id)?;
+                let times = item.uses + item.opens;
+                Some(Hit { group: item.kind.group(), source_name: self.source_name(&item.source), title: vec![item.title.clone()], text: vec![], chunk: 0, ord: 0, place: String::new(), passages: 0, picture: item.kind == Kind::Image, date: item.date(), score: s, fits: s, why: if times > 1 { vec![Why::Used { times, last: item.used.max(item.opened) }] } else { vec![] }, also: vec![], item })
+            })
+            .collect();
+        let mut hits = once(hits);
+        if !newest {
+            varied(&mut hits, c.ranking.variety);
+        }
+        hits.truncate(limit);
+        let texts: HashMap<u32, Chunk> = hits.iter().filter_map(|h| self.store.chunks_of(h.item.id, 0, 1).ok()?.pop()).map(|c| (c.item, c)).collect();
+        for h in &mut hits {
+            if let Some(c) = texts.get(&h.item.id) {
+                (h.chunk, h.place) = (c.id, c.place.clone());
+                h.text = vec![rank::in_one_line(&shown(&h.item, &c.text, false).chars().take(240).collect::<String>())];
+            }
+        }
+        Ok(Answer { results: hits, of, understood: understood(q, &[], filter), ..Default::default() })
+    }
+
+    /// Items most like this one: by meaning, or by the words they share while its meaning is not known.
+    pub fn similar(&self, item: u32, limit: usize) -> Result<Vec<Hit>> {
+        let chunks = self.store.chunks_of(item, 0, 12)?;
+        let allowed = Arc::new(self.allowed(&Filter::default())?);
+        let c = Config { ranking: crate::config::Ranking { used: 0.0, fresh: 0.0, ..Default::default() }, ..(*self.config()).clone() };
+        let most = limit * 6 + 20;
+        if let Some(v) = self.vectors() {
+            let mut sum: Vec<f32> = vec![];
+            for x in chunks.iter().filter_map(|c| v.vector(c.id)) {
+                sum.resize(x.len(), 0.0);
+                sum.iter_mut().zip(x).for_each(|(a, b)| *a += b);
+            }
+            if !sum.is_empty() {
+                let near = v.search(&sum, most, v.len() >= c.meaning.quick_from, &|i| i != item && allowed.brief(i).is_some_and(|(b, _)| allowed.passes(i, b)));
+                return Ok(self.order(&Query::default(), &[], vec![], near, &allowed, limit, &c)?.results);
+            }
+        }
+        let Some(i) = self.store.item(item)? else { return Ok(vec![]) };
+        // "txt" and "pdf" say nothing of what a file is about
+        let name = i.title.rsplit_once('.').filter(|(a, e)| !a.is_empty() && e.len() <= 5 && !e.contains(' ')).map_or(i.title.as_str(), |t| t.0);
+        let (mut times, mut own): (HashMap<String, u32>, HashMap<String, u32>) = Default::default();
+        for t in std::iter::once(name).chain(chunks.iter().map(|c| c.text.as_str())) {
+            let mut here = HashSet::new();
+            for w in crate::words::Words::of(t).iter() {
+                *times.entry(w.text.to_string()).or_default() += 1;
+                if here.insert(w.text.to_string()) {
+                    *own.entry(w.text.to_string()).or_default() += 1;
+                }
+            }
+        }
+        let words = self.words.telling(&times, Some(&own), 8);
+        let q = Query { plain: words.join(" "), words: words.into_iter().map(|w| QWord { raw: w.clone(), stem: w, parts: vec![], open: false, common: false, hint: None }).collect(), ..Default::default() };
+        let meant = self.words.meant(&q);
+        let mut by_words = self.words.find(&q, &meant, most, allowed.clone())?;
+        by_words.retain(|h| h.item != item);
+        Ok(self.order(&q, &meant, by_words, Near::default(), &allowed, limit, &c)?.results)
+    }
+
+    /// What answers a question best: the passages, with what stands around them, item by item. For a language
+    /// model to answer from.
+    pub fn evidence(&self, r: &Request, question: Option<&[f32]>, most: usize) -> Result<Vec<Evidence>> {
+        let hits: Vec<Hit> = self.search(&Request { limit: (most * 2).max(20), typing: false, ..r.clone() }, question)?.results.into_iter().take(most).collect();
+        // of each item the passage shown, then the others in these items that come nearest
+        let mut ords: HashMap<u32, Vec<u32>> = hits.iter().map(|h| (h.item.id, vec![h.ord])).collect();
+        if let (Some(q), Some(v)) = (question, self.vectors()) {
+            let near = v.search(q, most * 3, false, &|i| ords.contains_key(&i));
+            let chunks: HashMap<u64, u32> = self.store.chunks(&near.texts.iter().map(|h| h.chunk).collect::<Vec<_>>())?.into_iter().map(|c| (c.id, c.ord)).collect();
+            let mut room = most;
+            for h in &near.texts {
+                let (Some(o), Some(all)) = (chunks.get(&h.chunk), ords.get_mut(&h.item)) else { continue };
+                if room > 0 && all.len() < 5 && !all.contains(o) {
+                    all.push(*o);
+                    room -= 1;
+                }
+            }
+        }
+        hits.into_iter()
+            .map(|h| {
+                // each with its neighbours: what it means is often said just before or after
+                let mut want: Vec<u32> = ords.remove(&h.item.id).unwrap_or_default().into_iter().flat_map(|o| o.saturating_sub(1)..=o + 1).collect();
+                want.sort_unstable();
+                want.dedup();
+                let mut passages: Vec<Chunk> = vec![];
+                for run in want.chunk_by(|a, b| a + 1 == *b) {
+                    passages.extend(self.store.chunks_of(h.item.id, run[0], run.len() as u32)?.into_iter().filter(|c| !c.text.is_empty()));
+                }
+                Ok(Evidence { hit: h, passages })
+            })
+            .collect()
+    }
+
+    /// Words to complete what is typed: earlier searches first, then words of titles and names.
+    pub fn complete(&self, typed: &str, most: usize) -> Result<Vec<String>> {
+        let key = typed_key(typed);
+        let mut out = self.store.asked(&key, most as u32)?;
+        if let Some(last) = key.rsplit(' ').next().filter(|l| l.len() > 1 && !typed.ends_with(' ')) {
+            let before = &key[..key.len() - last.len()];
+            for w in self.words.complete(last, most) {
+                let s = format!("{before}{w}");
+                if !out.contains(&s) && w != last {
+                    out.push(s);
+                }
+            }
+        }
+        out.truncate(most);
+        Ok(out)
+    }
+
+    /// Words that tell an item apart, from its own text: keywords without a language model. Written as they are
+    /// in the text, not as the word index keeps them.
+    pub fn telling(&self, texts: &[String], most: usize) -> Vec<String> {
+        let mut n: HashMap<String, u32> = HashMap::new();
+        let mut written: HashMap<String, HashMap<String, u32>> = HashMap::new();
+        for t in texts {
+            for w in crate::words::Words::of(t).iter() {
+                *n.entry(w.text.to_string()).or_default() += 1;
+                *written.entry(w.text.to_string()).or_default().entry(t[w.from..w.to].to_string()).or_default() += 1;
+            }
+        }
+        let usual = |w: &String| {
+            let ways = written.get(w)?;
+            // a word that only begins a sentence with a capital is written small
+            let small = ways.keys().find(|x| x.chars().next().is_some_and(char::is_lowercase));
+            let most = ways.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))?.0;
+            Some(small.filter(|s| s.to_lowercase() == most.to_lowercase()).unwrap_or(most).clone())
+        };
+        self.words.telling(&n, None, most).iter().filter_map(usual).collect()
+    }
+
+    pub fn media(&self, chunk: u64) -> Result<Option<Media>> {
+        Ok(self.store.chunks(&[chunk])?.pop().and_then(|c| c.media))
+    }
+}
+
+/// The text to show of an item. A photo has none, or what stands on a sign in it: what was said of it tells more.
+fn shown<'a>(item: &'a Item, own: &'a str, asked_for: bool) -> std::borrow::Cow<'a, str> {
+    match item.kind {
+        Kind::Image if !asked_for && !item.summary.is_empty() => item.summary.as_str().into(),
+        Kind::Code => own.into(),
+        // the names of the columns stand in each row again
+        Kind::Sheet if !asked_for => own.split_once('\n').filter(|(head, _)| head.contains(" | ")).map_or(own, |(_, rows)| rows).into(),
+        _ => {
+            let text = rank::plain(own);
+            // many a text begins with its own title, which stands above it already
+            let name = item.title.rsplit_once('.').map_or(item.title.as_str(), |t| t.0);
+            let after = [&item.title, name].iter().find_map(|t| text.strip_prefix(*t).filter(|r| r.starts_with('\n') && !r.trim().is_empty())).map(|r| r.trim_start().to_string());
+            after.map_or(text, Into::into)
+        }
+    }
+}
+
+/// How a search is remembered: its words, folded.
+fn typed_key(s: &str) -> String {
+    crate::words::fold(s.trim()).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn understood(q: &Query, meant: &[Meant], filter: Filter) -> Understood {
+    Understood {
+        filter,
+        remarks: q
+            .hints
+            .iter()
+            .map(|h| {
+                let (kind, from, to) = match &h.what {
+                    HintKind::Time(a, b) => ("time", Some(*a), Some(*b)),
+                    HintKind::Kinds(..) => ("kind", None, None),
+                    HintKind::Source(_) => ("source", None, None),
+                };
+                Remark { said: h.said.clone(), kind, from, to }
+            })
+            .collect(),
+        guessed: q.words.iter().zip(meant).filter(|(_, m)| m.guessed).filter_map(|(w, m)| Some((w.raw.clone(), m.words.get(1)?.0.clone()))).collect(),
+        asks: q.asks,
+    }
+}
+
+/// The same thing found in several places becomes one result that names the others.
+fn once(hits: Vec<Hit>) -> Vec<Hit> {
+    let mut out: Vec<Hit> = Vec::with_capacity(hits.len());
+    let mut seen: HashMap<(i64, Group), usize> = HashMap::new();
+    let mut opens: HashMap<String, usize> = HashMap::new();
+    for h in hits {
+        let same = if h.item.hash != 0 { seen.get(&(h.item.hash, h.group)).copied() } else { None };
+        // a page in the history and its bookmark are one page
+        let page = h.group == Group::Web && !h.item.open.is_empty();
+        let same = same.or_else(|| page.then(|| opens.get(h.item.open.trim_end_matches('/')).copied()).flatten());
+        match same {
+            Some(i) => {
+                let place = if h.item.place.is_empty() { h.source_name.clone() } else { h.item.place.clone() };
+                out[i].also.push((h.item.id, place));
+            }
+            None => {
+                if h.item.hash != 0 {
+                    seen.insert((h.item.hash, h.group), out.len());
+                }
+                if page {
+                    opens.insert(h.item.open.trim_end_matches('/').to_string(), out.len());
+                }
+                out.push(h);
+            }
+        }
+    }
+    out
+}
+
+/// Lowers what comes from the same place as better results, a little more each time, so that one chat or folder
+/// does not fill the first screen.
+fn varied(hits: &mut [Hit], how: f32) {
+    if how <= 0.0 {
+        return;
+    }
+    let mut n: HashMap<(String, String), i32> = HashMap::new();
+    for h in hits.iter_mut() {
+        let k = n.entry((h.item.source.clone(), h.item.place.clone())).or_default();
+        // files of one folder belong together more often than windows of one chat
+        let step = if matches!(h.group, Group::Messages | Group::Mail | Group::Web | Group::Sessions) { 0.07 } else { 0.02 };
+        h.score *= (1.0 - step * how).max(0.5).powi((*k).min(12));
+        *k += 1;
+    }
+    hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::model::Part;
+
+    /// Stands in for the model: texts that share subjects point the same way.
+    fn meaning(text: &str) -> Vec<f32> {
+        const SUBJECTS: [&[&str]; 5] = [&["lease", "rent", "apartment", "flat", "landlord"], &["ferry", "boat", "island", "sea"], &["cat", "kitten", "pet"], &["invoice", "receipt", "bill", "paid"], &["pasta", "recipe", "cook", "dinner"]];
+        let words = crate::words::Words::of(text);
+        let mut v = vec![0f32; 64];
+        for (s, list) in SUBJECTS.iter().enumerate() {
+            v[s] = words.iter().filter(|w| list.contains(&w.text)).count() as f32;
+        }
+        // a little of its own for each text
+        let h = crate::model::hash64(&[text]);
+        for (i, x) in v.iter_mut().enumerate() {
+            *x += (((h >> (i % 60)) & 7) as f32 - 3.5) * 0.03;
+        }
+        let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        v.iter().map(|x| x / n).collect()
+    }
+    fn settle(ix: &Index) {
+        while ix.write_words(100).unwrap() > 0 {}
+        loop {
+            let todo = ix.to_embed(100, None).unwrap();
+            if todo.is_empty() {
+                break;
+            }
+            ix.embedded(ix.turn(), &made(&todo)).unwrap();
+        }
+    }
+    fn made(todo: &[Todo]) -> Vec<(u64, u32, bool, Option<Vec<f32>>)> {
+        todo.iter().map(|t| (t.chunk.id, t.item.id, t.chunk.media.is_some(), Some(meaning(&t.chunk.text)))).collect()
+    }
+    fn item(kind: Kind, ext: &str, title: &str, text: &str) -> Found {
+        Found { open: ext.into(), parts: vec![Part::text(text)], ..Found::new(kind, ext, title) }
+    }
+    fn titles(ix: &Index, text: &str) -> Vec<String> {
+        let r = Request { text: text.into(), typing: true, ..Default::default() };
+        let q = ix.question(&r).map(|q| meaning(&q));
+        ix.search(&r, q.as_deref()).unwrap().results.into_iter().map(|h| h.item.title).collect()
+    }
+    #[test]
+    fn a_damaged_index_is_made_anew() {
+        let d = tempfile::tempdir().unwrap();
+        let (dir, file) = (d.path().join("index"), d.path().join("index/crowl.db"));
+        let open = || Index::open(&dir, Config::default()).unwrap();
+        let read = |ix: &Index| (1..=200).all(|id| ix.store.item(id).is_ok() && ix.store.chunks_of(id, 0, 9).is_ok());
+        let ix = open();
+        let src = ix.source("files", "Files").unwrap();
+        for i in 0..200u64 {
+            // words that nothing makes much smaller
+            let odd: String = (0..60).map(|k| format!("{:x} ", crate::model::hash64(&[&(i * 100 + k).to_string()]))).collect();
+            ix.put(src, 1, item(Kind::Document, &format!("/n/{i}"), &format!("Note {i}.md"), &format!("Ferry {i} leaves at nine. {odd}"))).unwrap();
+        }
+        while ix.write_words(100).unwrap() > 0 {}
+        ix.rest().unwrap();
+        assert!(!ix.anew() && read(&ix) && !ix.damaged() && titles(&ix, "note 77")[0] == "Note 77.md");
+        drop(ix);
+        let whole = std::fs::read(&file).unwrap();
+
+        // said to be damaged, but it is not: nothing is lost
+        std::fs::write(dir.join(DAMAGED), "").unwrap();
+        let ix = open();
+        assert!(!ix.anew() && ix.items() == 200 && !dir.join(DAMAGED).exists());
+        drop(ix);
+
+        // each part of the file once: noticed at once, or when it is read, and then the next time
+        let (mut at_once, mut later) = (0, 0);
+        for n in 0..whole.len() / 8192 {
+            let mut bad = whole.clone();
+            bad[n * 8192..][..8192].fill(0xa5);
+            // the journal beside it would still have the good ones
+            for f in ["crowl.db-wal", "crowl.db-shm"] {
+                _ = std::fs::remove_file(dir.join(f));
+            }
+            std::fs::write(&file, bad).unwrap();
+            let mut ix = open();
+            if ix.anew() {
+                at_once += 1;
+            } else if !read(&ix) {
+                assert!(ix.damaged());
+                drop(ix);
+                ix = open();
+                assert!(ix.anew());
+                later += 1;
+            } else {
+                continue;
+            }
+            assert!(ix.items() == 0 && titles(&ix, "ferry").is_empty() && !dir.join(DAMAGED).exists() && !ix.damaged());
+        }
+        assert!(at_once > 5 && later > 5, "{at_once} at once, {later} later");
+        // and it can be filled again
+        let ix = open();
+        let src = ix.source("files", "Files").unwrap();
+        ix.put(src, 1, item(Kind::Document, "/n/1", "Note 1.md", "Ferry 1 leaves at nine.")).unwrap();
+        while ix.write_words(100).unwrap() > 0 {}
+        assert_eq!(titles(&ix, "ferry"), ["Note 1.md"]);
+    }
+    fn filled() -> (tempfile::TempDir, Index) {
+        let d = tempfile::tempdir().unwrap();
+        let ix = Index::open(d.path(), Config::default()).unwrap();
+        ix.set_model("test", 64).unwrap();
+        let (files, chats) = (ix.source("files", "Files").unwrap(), ix.source("slack:acme", "Slack").unwrap());
+        let put = |src, f| ix.put(src, 1, f).unwrap();
+        put(files, Found { place: "~/Documents/Home".into(), ..item(Kind::Document, "/d/lease.pdf", "Lease 2024.pdf", "The tenant pays the landlord a monthly sum for the apartment. Notice is three months.") });
+        put(files, Found { place: "~/Documents".into(), ..item(Kind::Document, "/d/ferry.md", "Ferry times.md", "The boat to the island leaves at nine from the old harbour.") });
+        put(files, Found { place: "~/Documents".into(), ..item(Kind::Document, "/d/pasta.txt", "Pasta.txt", "Cook the pasta in salted water, then finish it in the sauce. Dinner for four.") });
+        put(chats, Found { author: "Anna Rossi".into(), people: vec!["Anna Rossi".into(), "Ben".into()], place: "#general".into(), ..item(Kind::Message, "c1/1", "Anna Rossi in #general", "Did somebody pay the invoice for the new chairs? The receipt is missing.") });
+        for i in 0..30 {
+            put(files, Found { place: "~/Downloads".into(), ..item(Kind::Document, &format!("/x/{i}"), &format!("Report {i}.txt"), &format!("Numbers and tables of department {i}, with nothing of interest in them.")) });
+        }
+        settle(&ix);
+        (d, ix)
+    }
+
+    #[test]
+    fn finds_by_words_by_the_start_of_a_word_and_by_meaning() {
+        let (_d, ix) = filled();
+        assert_eq!(titles(&ix, "harbour")[0], "Ferry times.md");
+        assert_eq!(titles(&ix, "ferr")[0], "Ferry times.md");
+        // no word in common
+        assert_eq!(titles(&ix, "rent for my flat")[0], "Lease 2024.pdf");
+        let a = ix.search(&Request { text: "old harbour".into(), ..Default::default() }, None).unwrap();
+        let h = &a.results[0];
+        assert!(h.text.iter().skip(1).step_by(2).any(|t| t == "harbour"), "{:?}", h.text);
+        assert!(h.why.iter().any(|w| matches!(w, Why::Text { .. })) && a.groups == [(Group::Files, 1)]);
+    }
+
+    #[test]
+    fn filters_typed_and_set() {
+        let (_d, ix) = filled();
+        assert_eq!(titles(&ix, "in:slack invoice"), ["Anna Rossi in #general"]);
+        assert_eq!(titles(&ix, "from:anna"), ["Anna Rossi in #general"]);
+        assert!(titles(&ix, "in:files invoice").iter().all(|t| !t.contains("Anna")));
+        let only = |f: Filter| ix.search(&Request { filter: f, limit: 100, ..Default::default() }, None).unwrap().results;
+        assert_eq!(only(Filter { groups: vec![Group::Messages], ..Default::default() }).len(), 1);
+        assert_eq!(only(Filter { exts: vec!["pdf".into()], ..Default::default() }).len(), 1);
+        assert_eq!(only(Filter { places: vec!["documents".into()], ..Default::default() }).len(), 3);
+    }
+
+    #[test]
+    fn pictures_alone_and_a_picture_as_the_question() {
+        let (_d, ix) = filled();
+        let src = ix.source("files", "Files").unwrap();
+        let photo = |name: &str, words: &str| Found { parts: vec![Part::Picture { media: Media::File(format!("/p/{name}")), place: String::new(), words: words.into(), page: false }], ..item(Kind::Image, &format!("/p/{name}"), name, "") };
+        ix.put(src, 1, photo("a.jpg", "a ferry on the sea by an island")).unwrap();
+        ix.put(src, 1, photo("b.jpg", "a cat, a kitten, a pet")).unwrap();
+        settle(&ix);
+        let names = |r: &Request, v: Option<&[f32]>| ix.search(r, v).unwrap().results.into_iter().map(|h| h.item.title).collect::<Vec<_>>();
+        let looks = Filter { looks: true, ..Default::default() };
+        // nothing asked: all there is a picture of, and nothing else
+        let mut all = names(&Request { filter: looks.clone(), ..Default::default() }, None);
+        all.sort();
+        assert_eq!(all, ["a.jpg", "b.jpg"]);
+        // by words, only those
+        assert_eq!(names(&Request { text: "island".into(), filter: looks.clone(), ..Default::default() }, None), ["a.jpg"]);
+        // a picture without a word: its vector is the question, and texts that mean the same come too
+        let v = meaning("a boat on the sea");
+        let found = names(&Request { picture: "x".into(), ..Default::default() }, Some(&v));
+        assert!(found[..2].contains(&"a.jpg".to_string()) && found[..2].contains(&"Ferry times.md".to_string()), "{found:?}");
+        assert_eq!(names(&Request { picture: "x".into(), filter: looks, ..Default::default() }, Some(&v))[0], "a.jpg");
+        // after a new start the mark is still there
+        ix.reload().unwrap();
+        assert_eq!(names(&Request { filter: Filter { looks: true, ..Default::default() }, ..Default::default() }, None).len(), 2);
+    }
+
+    #[test]
+    fn a_photo_found_by_its_look_and_by_its_description_counts_both() {
+        let (_d, ix) = filled();
+        let src = ix.source("files", "Files").unwrap();
+        for name in ["IMG_1.jpg", "IMG_2.jpg", "IMG_3.jpg"] {
+            let part = Part::Picture { media: Media::File(format!("/p/{name}")), place: String::new(), words: String::new(), page: false };
+            ix.put(src, 1, Found { parts: vec![part], ..item(Kind::Image, &format!("/p/{name}"), name, "") }).unwrap();
+        }
+        let id = |name: &str| ix.store.by_ext(src, &[format!("/p/{name}")]).unwrap()[0];
+        let one = ix.store.items(&[id("IMG_1.jpg")]).unwrap().remove(0);
+        ix.store.label(one.id, one.hash, 2, "Travel", &[], "A small boat by an island in the evening").unwrap();
+        while ix.write_words(100).unwrap() > 0 {}
+        let shows = |i: u32| meaning(if i == id("IMG_3.jpg") { "a cat, a kitten" } else { "a boat, an island" });
+        let made: Vec<_> = ix.to_embed(100, None).unwrap().iter().map(|t| (t.chunk.id, t.item.id, true, Some(shows(t.item.id)))).collect();
+        ix.embedded(ix.turn(), &made).unwrap();
+
+        let r = Request { text: "boat island".into(), filter: Filter { looks: true, ..Default::default() }, ..Default::default() };
+        let found = ix.search(&r, Some(&meaning("boat island"))).unwrap().results;
+        assert_eq!(found.iter().map(|h| h.item.title.as_str()).collect::<Vec<_>>(), ["IMG_1.jpg", "IMG_2.jpg"]);
+        let looks = |h: &Hit| h.why.iter().find_map(|w| if let Why::Looks { how } = w { Some(*how) } else { None });
+        assert!(looks(&found[0]).is_some() && looks(&found[0]) == looks(&found[1]), "{:?} {:?}", found[0].why, found[1].why);
+        assert!(found[0].fits > found[1].fits + 0.02, "{} {}", found[0].fits, found[1].fits);
+        // it has no text of its own: its description says why it is here
+        assert_eq!(found[0].text, ["A small ", "boat", " by an ", "island", " in the evening"]);
+        assert!(found[0].why.contains(&Why::Told { words: vec!["boat".into(), "island".into()] }), "{:?}", found[0].why);
+    }
+
+    #[test]
+    fn what_a_result_shows_of_its_text() {
+        let (_d, ix) = filled();
+        let one = ix.store.items(&[1]).unwrap().remove(0);
+        let of = |kind, title: &str, summary: &str| Item { kind, title: title.into(), summary: summary.into(), ..one.clone() };
+        assert_eq!(shown(&of(Kind::Note, "Kitchen plan.md", ""), "# Kitchen plan\n- Order tiles", true), "Order tiles");
+        assert_eq!(shown(&of(Kind::Note, "Tiles", ""), "Tiles", false), "Tiles");
+        assert_eq!(shown(&of(Kind::Sheet, "Budget.xlsx", ""), "What | Euros\nWhat: Tiles; Euros: 312", false), "What: Tiles; Euros: 312");
+        // what stands on a sign in a photo is shown when it was asked for
+        let photo = of(Kind::Image, "IMG_1.jpg", "A tram in a street");
+        assert_eq!((shown(&photo, "3'900", false), shown(&photo, "Rua da Prata", true)), ("A tram in a street".into(), "Rua da Prata".into()));
+    }
+
+    #[test]
+    fn a_source_switched_off_is_kept_but_not_found() {
+        let (_d, ix) = filled();
+        let all = ix.items();
+        assert!(titles(&ix, "invoice chairs").contains(&"Anna Rossi in #general".to_string()));
+        ix.hide(["slack:acme".to_string()].into());
+        assert!(!titles(&ix, "invoice chairs").contains(&"Anna Rossi in #general".to_string()));
+        assert_eq!(ix.items(), all - 1);
+        // asked for by name it stays away too, and so does what is only like it
+        let r = Request { filter: Filter { sources: vec!["slack".into()], ..Default::default() }, ..Default::default() };
+        assert!(ix.search(&r, None).unwrap().results.is_empty());
+        ix.hide(HashSet::new());
+        assert_eq!((ix.items(), ix.search(&r, None).unwrap().results.len()), (all, 1));
+    }
+
+    #[test]
+    fn follows_changes_and_removals() {
+        let (_d, ix) = filled();
+        let src = ix.source("files", "Files").unwrap();
+        let before = ix.changes();
+        assert_eq!(ix.put(src, 2, item(Kind::Document, "/d/ferry.md", "Ferry times.md", "The boat now leaves at ten from the new terminal.")).unwrap(), Put::Changed);
+        settle(&ix);
+        assert!(ix.changes() > before);
+        assert_eq!(ix.telling(&["Rabies booster for Miso. The rabies booster is due in March.".into()], 2), ["booster", "rabies"]);
+        assert_eq!(titles(&ix, "terminal")[0], "Ferry times.md");
+        assert!(!titles(&ix, "harbour").contains(&"Ferry times.md".to_string()));
+        let id = ix.store.by_ext(src, &["/d/ferry.md".into()]).unwrap();
+        ix.remove(&id).unwrap();
+        settle(&ix);
+        assert!(!titles(&ix, "ferry boat island").contains(&"Ferry times.md".to_string()));
+        assert_eq!(ix.items(), 33);
+        assert_eq!(ix.remove_source("slack:acme").unwrap(), 1);
+        assert_eq!(ix.items(), 32);
+    }
+
+    #[test]
+    fn the_same_thing_twice_is_one_result() {
+        let (_d, ix) = filled();
+        let src = ix.source("files", "Files").unwrap();
+        ix.put(src, 1, Found { place: "~/Desktop".into(), ..item(Kind::Document, "/desk/lease copy.pdf", "Lease 2024 copy.pdf", "The tenant pays the landlord a monthly sum for the apartment. Notice is three months.") }).unwrap();
+        settle(&ix);
+        let a = ix.search(&Request { text: "lease".into(), ..Default::default() }, None).unwrap();
+        assert_eq!(a.results.len(), 1);
+        assert_eq!(a.results[0].also.len(), 1);
+    }
+
+    #[test]
+    fn what_was_picked_and_used_comes_first() {
+        let (_d, ix) = filled();
+        let nine = |ix: &Index| titles(ix, "report").iter().position(|t| t == "Report 9.txt").unwrap();
+        let id = ix.store.by_ext(ix.source("files", "Files").unwrap(), &["/x/9".into()]).unwrap()[0];
+        for _ in 0..3 {
+            ix.opened(id, "report").unwrap();
+        }
+        assert_eq!(nine(&ix), 0);
+        let start = ix.search(&Request::default(), None).unwrap().results;
+        assert_eq!(start[0].item.title, "Report 9.txt");
+        ix.store.note_asked("report 9").unwrap();
+        assert_eq!(ix.complete("rep", 3).unwrap()[..2], ["report", "report 9"]);
+    }
+
+    #[test]
+    fn what_changes_while_it_is_taken_in_is_not_lost() {
+        let (_d, ix) = filled();
+        let files = ix.source("files", "Files").unwrap();
+        let write = |text: &str| ix.put(files, 1, item(Kind::Note, "/d/note", "Note", text)).unwrap();
+        // changed between the reading of its text and the end of the writing
+        write("The key is under the green pot.");
+        let words = ix.store.to_words(9).unwrap();
+        let (todo, turn) = (ix.to_embed(9, None).unwrap(), ix.turn());
+        write("The key is with the neighbour.");
+        ix.store.words_done(&words).unwrap();
+        ix.embedded(turn, &made(&todo)).unwrap();
+        assert_eq!((ix.store.to_words(9).unwrap().len(), ix.to_embed(9, None).unwrap().len()), (1, 1));
+        assert!(!ix.vectors().unwrap().has(todo[0].chunk.id));
+        settle(&ix);
+        assert_eq!(titles(&ix, "neighbour")[0], "Note");
+        // taken out and put back at once
+        let id = ix.store.version(files, "/d/note").unwrap().unwrap().0;
+        ix.remove(&[id]).unwrap();
+        let words = ix.store.to_words(9).unwrap();
+        write("The key is with the neighbour.");
+        ix.store.words_done(&words).unwrap();
+        settle(&ix);
+        assert_eq!(titles(&ix, "neighbour")[0], "Note");
+        // made by the model of before, or with what was told of each item before
+        write("The key is lost.");
+        let todo = ix.to_embed(9, None).unwrap();
+        ix.set_model("another", 64).unwrap();
+        ix.embedded(turn, &made(&todo)).unwrap();
+        assert!(ix.vectors().unwrap().is_empty());
+        let turn = ix.turn();
+        ix.set_config(Config::default().patched(&json!({"meaning": {"about": {"date": false}}})).unwrap()).unwrap();
+        ix.embedded(turn, &made(&todo)).unwrap();
+        assert!(ix.vectors().unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_the_user_puts_last_is_still_found() {
+        let (_d, ix) = filled();
+        ix.put(ix.source("files", "Files").unwrap(), 1, item(Kind::Note, "/d/harbour", "Harbour", "The old harbour, from the hill.")).unwrap();
+        settle(&ix);
+        assert_eq!(titles(&ix, "harbour"), ["Harbour", "Ferry times.md"]);
+        ix.set_config(Config::default().patched(&json!({"ranking": {"kinds": {"note": 0}}})).unwrap()).unwrap();
+        let now = titles(&ix, "harbour");
+        assert_eq!((now[0].as_str(), now.last().unwrap().as_str()), ("Ferry times.md", "Harbour"));
+    }
+
+    #[test]
+    fn like_this_one_and_evidence() {
+        let (_d, ix) = filled();
+        let src = ix.source("files", "Files").unwrap();
+        ix.put(src, 1, item(Kind::Document, "/d/flat.txt", "Viewing.txt", "The flat has two rooms, the landlord asks for a high rent.")).unwrap();
+        settle(&ix);
+        let lease = ix.store.by_ext(src, &["/d/lease.pdf".into()]).unwrap()[0];
+        assert_eq!(ix.similar(lease, 5).unwrap()[0].item.title, "Viewing.txt");
+        // one that was not compared by meaning yet: by the words it shares, not by the ending of its name
+        ix.put(src, 1, item(Kind::Note, "/d/island.txt", "A day out.txt", "We take the boat from the harbour, and walk around the island until the evening.")).unwrap();
+        while ix.write_words(100).unwrap() > 0 {}
+        let day = ix.store.by_ext(src, &["/d/island.txt".into()]).unwrap()[0];
+        let like: Vec<String> = ix.similar(day, 5).unwrap().into_iter().map(|h| h.item.title).collect();
+        assert_eq!(like, ["Ferry times.md"]);
+        let e = ix.evidence(&Request { text: "how long is the notice of the lease?".into(), ..Default::default() }, None, 3).unwrap();
+        assert!(e[0].hit.item.title == "Lease 2024.pdf" && e[0].passages[0].text.contains("three months"));
+        let only = ix.search(&Request { text: "report".into(), only: vec![e[0].hit.item.id], ..Default::default() }, None).unwrap();
+        assert!(only.results.is_empty());
+    }
+
+    #[test]
+    fn another_model_makes_all_vectors_again_and_nothing_is_lost_between_starts() {
+        let (d, ix) = filled();
+        let n = ix.vectors().unwrap().len();
+        assert_eq!(n, 34);
+        ix.vectors().unwrap().flush().unwrap();
+        drop(ix);
+        let ix = Index::open(d.path(), Config::default()).unwrap();
+        ix.set_model("test", 64).unwrap();
+        assert!(ix.to_embed(10, None).unwrap().is_empty() && ix.vectors().unwrap().len() == n);
+        assert_eq!(titles(&ix, "rent for my flat")[0], "Lease 2024.pdf");
+        ix.set_model("another", 64).unwrap();
+        assert_eq!(ix.to_embed(100, None).unwrap().len(), n);
+        // what is said about items is part of their vectors
+        settle(&ix);
+        ix.set_config(Config::default().patched(&json!({"meaning": {"about": {"date": false}}})).unwrap()).unwrap();
+        assert_eq!(ix.to_embed(100, None).unwrap().len(), n);
+    }
+
+    #[test]
+    fn an_item_in_words() {
+        let tz = jiff::tz::TimeZone::UTC;
+        let day = 86_400_000;
+        let i = Item { place: "~/Documents/Home".into(), open: "/d/Lease.PDF".into(), people: vec!["Anna".into()], created: Some(20_000 * day), added: 20_100 * day, category: "Home".into(), ..crate::lexical::tests::item(1, Kind::Document, "Lease.PDF") };
+        assert_eq!(describe(&i, "Files", &About::default(), &tz), "document (pdf) in ~/Documents/Home from Files with Anna on 4 October 2024 added 12 January 2025. Category: Home");
+        let none: About = serde_json::from_value(json!({"kind": false, "source": false, "place": false, "people": false, "date": false, "category": false})).unwrap();
+        assert_eq!(describe(&i, "Files", &none, &tz), "");
+    }
+}

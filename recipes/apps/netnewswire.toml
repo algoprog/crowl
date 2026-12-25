@@ -1,0 +1,26 @@
+id = "netnewswire"
+name = "NetNewsWire"
+about = "Articles you read or starred"
+apps = ["NetNewsWire.app"]
+
+[files]
+macos = ["~/Library/Containers/com.ranchero.NetNewsWire-Evergreen/Data/Library/Application Support/NetNewsWire/Accounts/*/DB.sqlite3"]
+use = "all"
+
+[[read]]
+kind = "page"
+dates = "unix"
+needs = ["articles", "statuses"]
+optional = ["a.markdown", "a.authors"]
+sql = """
+SELECT a.articleID AS ext,
+       a.title AS title,
+       coalesce(a.contentText, a.markdown) AS text,
+       CASE WHEN coalesce(a.contentText, a.markdown) IS NULL THEN coalesce(a.contentHTML, a.summary) END AS html,
+       coalesce(a.url, a.externalURL) AS open,
+       coalesce(a.datePublished, s.dateArrived) AS created,
+       a.dateModified AS modified,
+       s.starred AS starred
+  FROM articles a JOIN statuses s ON s.articleID = a.articleID
+ WHERE s.read = 1 OR s.starred = 1
+"""

@@ -1,0 +1,20 @@
+id = "obsidian"
+name = "Obsidian"
+about = "The notes of all your vaults, with their pictures"
+apps = ["Obsidian.app"]
+
+# Obsidian keeps a list of the vaults that were opened
+[files]
+macos = ["~/Library/Application Support/obsidian/obsidian.json"]
+windows = ["%APPDATA%/obsidian/obsidian.json"]
+linux = ["~/.config/obsidian/obsidian.json", "~/.var/app/md.obsidian.Obsidian/config/obsidian/obsidian.json", "~/snap/obsidian/current/.config/obsidian/obsidian.json"]
+listed = "vaults.*.path"
+use = "all"
+
+[[read]]
+from = "files"
+kind = "note"
+match = ["*.md"]
+skip = [".*"]
+text_is = "markdown"
+open = "obsidian://open?path={path}"

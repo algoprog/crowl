@@ -1,0 +1,38 @@
+id = "joplin"
+name = "Joplin"
+about = "Notes and to-dos, with their pictures"
+apps = ["Joplin.app"]
+
+[files]
+macos = ["~/.config/joplin-desktop/database.sqlite"]
+windows = ["~/.config/joplin-desktop/database.sqlite"]
+linux = ["~/.config/joplin-desktop/database.sqlite"]
+
+[[read]]
+kind = "note"
+dates = "unix-ms"
+needs = ["notes.body", "folders"]
+optional = ["n.deleted_time", "n.is_conflict", "n.encryption_applied", "n.markup_language"]
+open = "joplin://x-callback-url/openNote?id={ext}"
+# markup_language 2 is HTML
+sql = """
+WITH mine AS (
+  SELECT n.* , f.title AS folder FROM notes n LEFT JOIN folders f ON f.id = n.parent_id
+   WHERE coalesce(n.deleted_time, 0) = 0 AND coalesce(n.is_conflict, 0) = 0 AND coalesce(n.encryption_applied, 0) = 0
+)
+SELECT ext, title, text, html, place, author, created, modified, kind, picture, caption, extra_status, extra_link FROM (
+  SELECT m.id AS ext, m.title AS title,
+         CASE WHEN coalesce(m.markup_language, 1) = 2 THEN NULL ELSE m.body END AS text,
+         CASE WHEN m.markup_language = 2 THEN m.body END AS html,
+         m.folder AS place, m.author AS author, m.user_created_time AS created, m.user_updated_time AS modified,
+         CASE WHEN m.is_todo = 1 THEN 'task' ELSE 'note' END AS kind,
+         NULL AS picture, NULL AS caption,
+         CASE WHEN m.is_todo = 1 THEN CASE WHEN m.todo_completed > 0 THEN 'done' ELSE 'open' END END AS extra_status,
+         m.source_url AS extra_link, 0 AS nth
+    FROM mine m
+  UNION ALL
+  SELECT m.id, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'resources/' || r.id || '.' || r.file_extension, r.title, NULL, NULL, 1
+    FROM mine m JOIN note_resources x ON x.note_id = m.id AND x.is_associated = 1 JOIN resources r ON r.id = x.resource_id
+   WHERE r.mime LIKE 'image/%'
+) ORDER BY ext, nth
+"""

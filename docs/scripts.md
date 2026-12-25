@@ -1,0 +1,91 @@
+# Crowl in your own scripts
+
+While Crowl runs, other programs on your computer can search it, ask it, and hand it things to find. Nothing outside your computer can reach it.
+
+## The command line
+
+The engine inside the app is also a command. Give it a short name once:
+
+```sh
+# macOS
+alias crowl="/Applications/Crowl.app/Contents/Resources/engine/crowl-engine"
+# Linux, installed from the .deb
+alias crowl="/opt/Crowl/resources/engine/crowl-engine"
+```
+
+On Windows it is `resources\engine\crowl-engine.exe` in the folder Crowl is installed in.
+
+```sh
+crowl search kitchen tiles
+crowl search invoice --kind mail,document --limit 5
+crowl search 'in:slack from:anna after:monday "push messages"'
+crowl ask "when do my tiles arrive?"
+crowl show 12                      # the text of result number 12
+crowl status
+crowl set look.theme dark          # any setting, by its name in settings.json
+crowl pause 60                     # no reading for an hour
+```
+
+`--json` prints everything Crowl knows about each result, for other programs. `crowl help` lists the rest.
+
+## Over HTTP
+
+Crowl listens on your computer only, at a port that changes with each start. The port and the secret word every request needs are in `engine.json`, next to `settings.json`. Only you can read that file.
+
+| System | Folder |
+|---|---|
+| macOS | `~/Library/Application Support/Crowl` |
+| Windows | `%APPDATA%\Crowl` |
+| Linux | `~/.config/Crowl` |
+
+```python
+import json, pathlib, urllib.request
+
+at = json.loads((pathlib.Path.home() / "Library/Application Support/Crowl/engine.json").read_text())
+
+def ask(path, body):
+    r = urllib.request.Request(f"http://127.0.0.1:{at['port']}{path}", json.dumps(body).encode(),
+        {"Authorization": f"Bearer {at['token']}", "Content-Type": "application/json"})
+    return json.load(urllib.request.urlopen(r))
+
+for hit in ask("/v1/search", {"text": "kitchen tiles", "limit": 5, "filter": {"kinds": ["mail"]}})["results"]:
+    print(hit["item"]["title"], hit["item"]["open"])
+```
+
+| Request | What it does |
+|---|---|
+| `POST /v1/search` | `text`, `limit`, and a `filter` with any of `sources`, `kinds`, `groups`, `exts`, `people`, `places`, `categories`, `after`, `before` (milliseconds), `pinned`, `looks` |
+| `POST /v1/ask` | `question`. The answer comes in pieces, each a line that begins with `data:` |
+| `GET /v1/item/12` | One item with its text |
+| `GET /v1/sources` | What is read, and how far it is |
+| `GET`, `PATCH /v1/settings` | The settings. Send only what should change; `null` puts a setting back |
+
+## Hand Crowl things to find
+
+`POST /v1/ingest/NAME` puts things into the index under a name of your own, such as `plants`:
+
+```python
+ask("/v1/ingest/plants", {
+    "items": [{
+        "id": "7",                          # yours; the same id again replaces it
+        "kind": "note",
+        "title": "Fern in the hall",
+        "text": "Water it twice a week, more in summer.",
+        "url": "https://plants.example/7",  # opened when it is picked
+        "place": "Hall",
+        "author": "Ana",
+        "modified": 1798000000000,          # milliseconds
+        "version": "3",
+    }],
+    "done": "whole",
+})
+```
+
+- **`kind`** is one of `note`, `task`, `event`, `contact`, `message`, `mail`, `post`, `page`, `bookmark`, `document`, `sheet`, `slides`, `code`, `image`, `video`, `audio`, `session`, `file`.
+- **`done`**: `"whole"` says these are all there are, and takes out what you handed in before and did not name now. `"part"` leaves the others as they are.
+- **Long things** go in `parts` instead of `text`: a list of `{"text", "place"}`, where the place is a page or a heading.
+- **Pictures and documents** go in `keep`: `[{"name": "fern.jpg", "data": "…"}]`, in Base64. A part names its picture with `"picture": "fern.jpg"`, an item its document with `"file": "care.pdf"`. Crowl reads the document as it reads files.
+- **Only what changed**: `POST /v1/known` with `{"source": "plants", "ids": ["7"]}` gives back the `version` kept of each. List the ids that did not change under `same`.
+- **To take things out**, name them under `gone`, or take out all of it in Settings, under What is searched.
+
+If an app keeps its data in a file or a database on your computer, a [recipe](recipes.md) needs no script at all.

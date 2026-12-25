@@ -1,0 +1,14 @@
+<!doctype html><html lang="en"><head><title>Pipes - Waterworks 2.1 documentation</title><meta property="og:site_name" content="Waterworks 2.1 documentation"></head><body>
+<div class="navbar"><a href="/">Waterworks</a><form role="search"><input type="text"></form></div>
+<div class="container"><div class="sphinxsidebar"><div class="sidebar"><ul><li><a href="install.html">Install</a></li><li><a href="pipes.html">Pipes</a></li><li><a href="valves.html">Valves</a></li><li><a href="api.html">API</a></li></ul></div></div>
+<main role="main"><h1>Pipes<a class="headerlink" href="#pipes">¶</a></h1><p>A pipe joins two tanks. It is made with <code>pipe()</code> and closed by itself when both tanks are gone.</p>
+<h2>Making one<a class="headerlink" href="#making">¶</a></h2><h3>In Python<a class="headerlink" href="#py">¶</a></h3>
+<div class="highlight"><button class="copy">Copy</button><table><tr><td class="linenos"><pre>1
+2
+3</pre></td><td class="code"><pre><span class="k">def</span> flow(tank):
+    <span class="k">for</span> drop <span class="k">in</span> tank:
+        <span class="k">yield</span> drop * 2</pre></td></tr></table></div>
+<p>The indentation above matters, as always in Python, and the code runs as it stands here.</p>
+<h2>Options</h2><table><caption>What can be set</caption><thead><tr><th>Name</th><th>Default</th><th>Meaning</th></tr></thead><tbody><tr><td><code>width</code></td><td>12</td><td>In millimetres</td></tr><tr><td><code>slope</code></td><td>0.5</td><td>Downhill, in per cent</td></tr></tbody></table>
+<ol><li>Measure twice.</li><li>Cut once.<ul><li>With a saw.</li></ul></li></ol>
+<dl><dt>leak</dt><dd>Water where none should be.</dd></dl></main></div><div class="footer">Made with a generator of documentation, last updated on 12 May 2024.</div></body></html>

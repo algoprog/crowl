@@ -1,0 +1,68 @@
+/* Crowl: what all windows share. Colours come in a dark and a light set; the accent is the user's. */
+:root {
+  --amber: #f5b83d; --accfg: #221803; --scale: 1;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  color-scheme: dark;
+  --glass: rgba(19, 26, 28, .72); --solid: #182124; --raise: rgba(255, 255, 255, .065); --raise2: rgba(255, 255, 255, .11); --raise3: rgba(255, 255, 255, .17);
+  --fg: #eef2ef; --mut: rgba(232, 240, 236, .68); --faint: rgba(232, 240, 236, .5); --line: rgba(255, 255, 255, .095);
+  --sel: color-mix(in srgb, var(--amber) 15%, transparent); --selline: color-mix(in srgb, var(--amber) 42%, transparent); --mark: color-mix(in srgb, var(--amber) 32%, transparent); --acc: color-mix(in srgb, var(--amber) 88%, white);
+  --shadow: 0 18px 50px rgba(0, 0, 0, .5), 0 2px 10px rgba(0, 0, 0, .3); --edge: rgba(255, 255, 255, .17); --veil: rgba(8, 14, 16, .55);
+  --bubble: rgba(255, 255, 255, .1); --ok: #7fd1a8; --bad: #ff9d8a;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --glass: rgba(250, 250, 246, .80); --solid: #fbfbf8; --raise: rgba(24, 34, 32, .045); --raise2: rgba(24, 34, 32, .08); --raise3: rgba(24, 34, 32, .14);
+    --fg: #16201e; --mut: rgba(22, 32, 30, .72); --faint: rgba(22, 32, 30, .6); --line: rgba(22, 32, 30, .115);
+    --sel: color-mix(in srgb, var(--amber) 25%, transparent); --selline: color-mix(in srgb, color-mix(in srgb, var(--amber) 70%, black) 50%, transparent); --mark: color-mix(in srgb, var(--amber) 50%, transparent); --acc: color-mix(in srgb, var(--amber) 55%, black);
+    --shadow: 0 18px 50px rgba(20, 30, 40, .28), 0 2px 10px rgba(20, 30, 40, .14); --edge: rgba(255, 255, 255, .8); --veil: rgba(240, 242, 238, .66);
+    --bubble: rgba(24, 34, 32, .075); --ok: #1d7a4f; --bad: #b3341c;
+  }
+}
+* { box-sizing: border-box; margin: 0; }
+html, body, #root { height: 100%; }
+body { font: 14px/1.42 var(--font); color: var(--fg); background: transparent; -webkit-font-smoothing: antialiased; overflow: hidden; cursor: default; user-select: none; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; text-align: inherit; }
+button:not(:disabled) { cursor: default; }
+input, textarea, select { font: inherit; color: inherit; }
+img { display: block; }
+h3, h4, h5 { font-weight: 600; }
+ul { list-style: none; padding: 0; }
+:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0 1px; margin: 0 -1px; }
+kbd { font: 500 11.5px/1 var(--font); color: var(--mut); background: var(--raise2); border-radius: 5px; padding: 4px 6px; min-width: 20px; display: inline-block; text-align: center; white-space: nowrap; }
+code, pre { font-family: var(--mono); font-size: .9em; }
+.glyph { flex: none; display: block; }
+.eyes { flex: none; display: block; }
+.eyes .pupils { transition: transform .25s cubic-bezier(.3, 1.4, .6, 1); }
+.btn { display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; border-radius: 8px; background: var(--raise2); font-weight: 550; font-size: 13px; line-height: 1.4; white-space: nowrap; }
+.btn:hover:not(:disabled) { background: var(--raise3); }
+.btn:active:not(:disabled) { transform: translateY(.5px); }
+.btn:disabled { opacity: .5; }
+.btn.p { background: var(--amber); color: var(--accfg); }
+.btn.p:hover:not(:disabled) { background: color-mix(in srgb, var(--amber) 88%, white); }
+.btn.p kbd { background: rgba(34, 24, 3, .14); color: inherit; }
+.btn.quiet { background: none; box-shadow: inset 0 0 0 1px var(--line); color: var(--mut); }
+/* it keeps its size wherever it stands */
+.face { flex: none !important; object-fit: contain; }
+.face.shot { object-fit: cover; border-radius: 8px; background: var(--raise); }
+/* an icon that is still coming: a drawn one stands in, but not when it comes at once */
+.face.hold { position: relative; display: inline-block; }
+.face.hold > * { position: absolute; inset: 0; object-fit: contain; }
+.face.hold.svc > img { border-radius: 22%; }
+@media (prefers-color-scheme: dark) { .face.hold.dim > img { background: #eceae4; padding: 12%; } }
+.face.late { animation: late .01s .2s both; }
+@keyframes late { from { visibility: hidden; } }
+.face.drawn { display: inline-grid; place-items: center; border-radius: 22%; background: var(--raise2); color: var(--mut); }
+.face.letter { color: #fff; font-weight: 650; line-height: 1; }
+.over { position: absolute; z-index: 20; }
+.over, .acts-menu .in { background: var(--solid); border-radius: 12px; box-shadow: var(--shadow), inset 0 0 0 1px var(--line); }
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-thumb { background: var(--raise3); border-radius: 9px; border: 2px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-corner, ::-webkit-scrollbar-track { background: transparent; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
+@media (prefers-contrast: more) { :root { --mut: var(--fg); --faint: var(--fg); --glass: var(--solid); --line: color-mix(in srgb, var(--fg) 40%, transparent); } }
+.blank { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 8px; padding: 30px 60px; }
+.blank h3 { font-size: 17px; margin-top: 12px; overflow-wrap: anywhere; }
+.blank p { color: var(--mut); max-width: 460px; margin-bottom: 10px; }

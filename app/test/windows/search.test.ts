@@ -1,0 +1,199 @@
+import assert from 'node:assert/strict'
+import { rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { after, before, test } from 'node:test'
+import { model } from './model'
+import { Crowl, picture, press, until, wait } from './kit'
+
+const files = {
+  'Harbour/crane plan.md': '# The new crane\n\nThe crane stands on the west pier. Its base needs forty bolts, and Marta orders them in March.\n',
+  'Harbour/tide table.txt': 'High water at noon, low water at six. The west pier floods in spring.\n',
+  'Kitchen/miso soup.txt': 'Warm the stock, but do not let it boil. Stir in the miso at the end.\n',
+  'Kitchen/bread.txt': 'Four hundred grams of flour, a spoon of salt. Let it rest for a night.\n',
+  'Pictures/red door.png': picture(320, 200, [180, 40, 30]),
+  'Pictures/blue tiles.png': picture(200, 300, [30, 60, 170]),
+  'Pictures/green field.png': picture(400, 160, [40, 140, 60]),
+}
+let c: Crowl, llm: Awaited<ReturnType<typeof model>>
+
+before(async () => {
+  llm = await model(last => (last.startsWith('Which short questions') ? 'Who orders the bolts?\nWhen does the pier flood?' : last.includes('Last question:') ? 'When are the bolts for the crane ordered?' : 'The base needs **forty bolts** [1].'))
+  c = await Crowl.start({ files, settings: { llm: llm.settings } })
+  await until('the files', async () => { const s = await c.api<{ kinds: { image?: number }; reading: boolean; waiting: { words: number } }>('/v1/status'); return s.kinds.image === 3 && !s.reading && s.waiting.words === 0 }, 60_000)
+})
+after(async () => { await c?.end(); llm?.end() })
+
+test('finds while one types, also by the beginning of a word', async () => {
+  await c.type('cra', 'document.querySelector(".left .row b")?.innerText === "crane plan.md"')
+  // the words that were found are marked, in the row and beside it
+  assert.ok(await c.search.run('document.querySelectorAll(".left .row mark").length > 0'))
+  await c.search.until('/forty bolts/.test(document.querySelector(".prev")?.innerText)')
+  await c.type('west pier', 'document.querySelectorAll(".left .row").length === 2')
+  assert.deepEqual((await c.rows()).sort(), ['crane plan.md', 'tide table.txt'])
+})
+
+test('the keys move, open, and what was opened comes first next time', async () => {
+  await c.type('west pier', 'document.querySelectorAll(".left .row").length === 2')
+  const [first, second] = await c.rows()
+  await c.search.key('ArrowDown')
+  assert.equal(await c.search.run('document.querySelector(".row.on b").textContent'), second)
+  await c.search.key('Enter')
+  const opened = await until('the file to be opened', async () => c.noted.find(n => n[0] === 'open'))
+  assert.ok(opened[1]!.endsWith(second!))
+  await until('it to come first', async () => { await c.type('west pier', 'document.querySelectorAll(".left .row").length === 2'); return (await c.rows())[0] === second })
+  assert.notEqual(first, second)
+  await c.search.key('Enter', [process.platform === 'darwin' ? 'Meta' : 'Control'])
+  await until('its folder to be shown', async () => c.noted.some(n => n[0] === 'folder' && n[1]!.endsWith(second!)))
+})
+
+test('put away it rests, and shown again it has what came in meanwhile', async () => {
+  const s = c.search
+  await s.run('window.crowl.ask("search")')
+  await c.type('gooseberry', '/Nothing found/.test(document.body.innerText)')
+  // what moves as long as there is something to learn
+  await s.run(`(() => { const b = document.createElement('div'); b.className = 'busy probe'; b.innerHTML = '<i></i>'; document.body.append(b) })()`)
+  const moving = () => s.run<boolean>('document.querySelector(".probe i").getAnimations().some(a => a.playState === "running")')
+  assert.ok(await moving())
+  await s.run('window.crowl.ask("hide")')
+  await until('it to rest', async () => !(await moving()))
+  writeFileSync(join(c.at, 'files/jam.txt'), 'A pound of gooseberries to a pound of sugar.')
+  await until('the engine to have it', async () => (await c.find('gooseberry')).length === 1)
+  await wait(3500)
+  assert.deepEqual(await c.rows(), [])
+  await s.run('window.crowl.ask("search")')
+  await until('the new file', async () => (await c.rows())[0] === 'jam.txt')
+  assert.ok(await moving())
+  await s.run('document.querySelector(".probe").remove()')
+  rmSync(join(c.at, 'files/jam.txt'))
+})
+
+test('tabs and times narrow, and say so when nothing is left', async () => {
+  await c.type('t', 'document.querySelectorAll(".tabs [role=tab]").length > 2')
+  const tabs = await c.search.run<string[]>('[...document.querySelectorAll(".tabs [role=tab]")].map(t => t.innerText.replace(/\\s*\\d+$/, ""))')
+  assert.deepEqual(tabs.slice(0, 3), ['All', 'Files', 'Pictures'])
+  await press(c.search, 'Pictures', '.tabs')
+  await c.search.until('[...document.querySelectorAll(".left .row b")].every(b => /\\.png$/.test(b.innerText)) && document.querySelectorAll(".left .row").length > 1')
+  await press(c.search, 'Any time', '.narrow')
+  await press(c.search, 'Yesterday', '.narrow')
+  await c.search.until('/only looking in a part/.test(document.querySelector(".blank")?.innerText)')
+  await press(c.search, 'Look everywhere')
+  await c.search.until('document.querySelectorAll(".left .row").length > 3')
+})
+
+test('answers a question from the files, and names them', async () => {
+  await c.type('how many bolts does the crane need?')
+  await c.search.key('Tab')
+  await c.search.until('document.querySelector(".ans .next button")')
+  assert.match(await c.search.run('document.querySelector(".ans section.now").innerText'), /forty bolts/)
+  assert.match(await c.search.run('document.querySelector(".srcs").innerText'), /crane plan\.md/)
+  // the model was handed the passage, and told what may be used
+  assert.ok(llm.asked.some(m => JSON.stringify(m).includes('forty bolts, and Marta orders them')))
+  // a follow-up is understood from the talk so far
+  await c.search.run('document.querySelector(".q input").focus()')
+  await c.search.type('and when are they ordered?')
+  await c.search.key('Enter')
+  await c.search.until('document.querySelectorAll(".ans section").length === 2 && document.querySelector(".ans .next button")')
+  await c.search.key('Escape')
+  await c.search.until('!document.querySelector(".ans")')
+})
+
+test('pins a result, and leaves out a file that is not wanted', async () => {
+  const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
+  await c.type('salt', 'document.querySelector(".left .row b")?.innerText === "bread.txt"')
+  await c.search.key('k', [mod])
+  await c.search.until('document.querySelector(".acts-menu input")')
+  await c.search.type('pin')
+  await c.search.key('Enter')
+  await until('the pin', async () => (await c.find('salt'))[0]?.item && (await c.api<{ results: { item: { pinned: boolean } }[] }>('/v1/search', 'POST', { text: 'salt' })).results[0]!.item.pinned)
+  await c.type('miso', 'document.querySelector(".left .row b")?.innerText === "miso soup.txt"')
+  await c.search.key('k', [mod])
+  await c.search.until('document.querySelector(".acts-menu input")')
+  await c.search.type('leave out')
+  await c.search.key('Enter')
+  await until('it to be left out', async () => !(await c.find('miso')).length)
+})
+
+test('a result can be looked at, copied, dragged and compared', async () => {
+  const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
+  const act = async (name: string) => {
+    await c.search.run('document.querySelector(".q input").focus()')
+    await c.search.key('k', [mod])
+    await c.search.until('document.querySelector(".acts-menu input")')
+    await c.search.type(name)
+    await c.search.key('Enter')
+  }
+  const noted = (what: string, end: string, more?: string) => until(`"${what}" of ${end}`, async () => c.noted.some(n => n[0] === what && n[1]!.endsWith(end) && (!more || n[2] === more)))
+  const drag = (what: string) => c.search.run(`document.querySelector(${JSON.stringify(what)}).dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true }))`)
+
+  await c.type('crane', 'document.querySelector(".left .row b")?.innerText === "crane plan.md"')
+  await act('copy path')
+  await noted('copy', 'crane plan.md')
+  if (process.platform === 'darwin') { await act('quick look'); await noted('look', 'crane plan.md') }
+  await drag('.left .row')
+  await noted('drag', 'crane plan.md', 'with a picture')
+  // without the meaning model: by the words they share
+  await act('find similar')
+  await c.search.until('/^Like crane plan\\.md/.test(document.querySelector(".field .chip")?.innerText)')
+  await c.search.until('document.querySelectorAll(".left .row").length > 0')
+  assert.deepEqual(await c.rows(), ['tide table.txt'])
+  await c.search.key('Escape')
+  await c.search.until('!document.querySelector(".field .chip")')
+
+  await c.type('red door', 'document.querySelector(".left .row b")?.innerText === "red door.png"')
+  await act('copy picture')
+  await noted('copy picture', '320 x 200')
+  await c.search.until('document.querySelector(".prev .view img")?.naturalWidth > 0')
+  await drag('.prev .view img')
+  await noted('drag', 'red door.png', 'with a picture')
+  // and when nothing is like it, that is said
+  await act('find similar')
+  await c.search.until('/Nothing is like “red door\\.png”/.test(document.querySelector(".blank")?.innerText)')
+  await press(c.search, 'Back to the search')
+  await c.search.until('!document.querySelector(".field .chip") && document.querySelectorAll(".left .row").length > 0')
+})
+
+test('what cannot be shown takes nothing else away', async () => {
+  // a file no window has shown yet
+  const odd = join(c.at, 'files/Kitchen/pancakes.txt')
+  writeFileSync(odd, 'Milk, eggs and flour, and some patience with the first one.\n')
+  await until('the file', async () => (await c.find('patience')).length === 1)
+  await c.search.run(`(() => {
+    const real = window.fetch
+    window.fetch = async (u, o) => {
+      const r = await real(u, o)
+      if (!String(u).startsWith('/v1/item/')) return r
+      const v = await r.clone().json()
+      return v.item?.title === 'pancakes.txt' ? Response.json({ ...v, chunks: null }) : r
+    }
+    window.whole = () => { window.fetch = real }
+  })()`)
+  await c.type('patience', 'document.querySelector(".prev .view.empty")?.innerText === "This cannot be shown here."')
+  assert.deepEqual([await c.rows(), await c.search.run('document.querySelectorAll(".prev .acts button").length')], [['pancakes.txt'], 3])
+  // the next one is shown as ever
+  await c.type('crane', '/forty bolts/.test(document.querySelector(".prev .view")?.innerText)')
+  await c.search.run('window.whole()')
+  rmSync(odd)
+  await until('the file to be gone', async () => !(await c.find('patience')).length)
+})
+
+test('the wall shows pictures by their shape, and narrows them', async () => {
+  await c.type('')
+  await press(c.search, 'Picture wall')
+  await c.search.until('document.querySelectorAll(".wall .tile .fig img").length === 3')
+  await c.search.until('[...document.querySelectorAll(".wall .tile .fig img")].every(i => i.complete && i.naturalWidth > 0)')
+  const shapes = await c.search.run<Record<string, number>>('Object.fromEntries([...document.querySelectorAll(".wall .tile")].map(t => { const f = t.querySelector(".fig").getBoundingClientRect(); return [t.querySelector("b").innerText, f.width / f.height] }))')
+  assert.ok(Math.abs(shapes['red door.png']! - 1.6) < 0.1 && Math.abs(shapes['blue tiles.png']! - 0.667) < 0.1, JSON.stringify(shapes))
+  await c.type('tiles', 'document.querySelectorAll(".wall .tile").length === 1')
+  await c.search.run(`document.querySelector('.wall .tile img').dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true }))`)
+  await until('it to be dragged', async () => c.noted.some(n => n[0] === 'drag' && n[1]!.endsWith('blue tiles.png')))
+  await c.search.key('Escape')
+  await c.search.until('!document.querySelector(".wall")')
+})
+
+test('a pasted picture is a question, when pictures can be compared', async () => {
+  // without the meaning model this is said, and nothing breaks
+  await c.search.run(`(() => { const d = new DataTransfer(); d.items.add(new File([Uint8Array.from(atob('${picture(64, 64, [200, 30, 30]).toString('base64')}'), x => x.charCodeAt(0))], 'red.png', { type: 'image/png' })); dispatchEvent(new ClipboardEvent('paste', { clipboardData: d })) })()`)
+  await c.search.until('/meaning model/.test(document.querySelector(".foot").innerText)')
+  await wait(100)
+  await c.search.run('document.querySelector(".foot .bad").click()')
+})

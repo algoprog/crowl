@@ -1,0 +1,462 @@
+//! What the window, the command line and other programs on this computer ask Crowl, over HTTP on this computer
+//! only. Every request needs the token from `engine.json`, which only the user can read.
+
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use axum::Router;
+use axum::extract::{DefaultBodyLimit, Json, Path, Query, Request as Asked, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware::{Next, from_fn_with_state};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, patch, post, put};
+use crowl_core::config::{Config, EXPLAINED, Llm as LlmSettings};
+use crowl_core::index::Request;
+use crowl_core::query::Filter;
+use crowl_core::source::Done;
+use crowl_core::{Group, Kind, Media, Millis, now, said};
+use futures_util::{Stream, StreamExt};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio_stream::wrappers::{BroadcastStream, UnboundedReceiverStream};
+
+use crate::answer::{self, Ask};
+use crate::batch::Batch;
+use crate::engine::Engine;
+use crate::host::{Around, Listening};
+use crate::intake::Intake;
+use crate::llm::Message;
+
+type E = State<Arc<Engine>>;
+
+/// What went wrong, said to the one who asked.
+struct Wrong(StatusCode, String);
+impl IntoResponse for Wrong {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"error": self.1}))).into_response()
+    }
+}
+impl<T: Into<anyhow::Error>> From<T> for Wrong {
+    fn from(e: T) -> Self {
+        Wrong(StatusCode::INTERNAL_SERVER_ERROR, said(&e.into()))
+    }
+}
+fn none(what: &str) -> Wrong {
+    Wrong(StatusCode::NOT_FOUND, format!("There is no such {what}."))
+}
+fn bad(what: impl Into<String>) -> Wrong {
+    Wrong(StatusCode::BAD_REQUEST, what.into())
+}
+type Got = Result<Json<Value>, Wrong>;
+
+/// Runs what takes a moment away from the threads that answer.
+async fn apart<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> Result<T, Wrong> {
+    Ok(tokio::task::spawn_blocking(f).await??)
+}
+
+#[derive(Clone)]
+struct Door {
+    token: Arc<str>,
+    port: u16,
+}
+
+/// Lets in only who has the token and came to this computer by its own name (a website that points its name here
+/// is turned away).
+async fn guard(State(d): State<Door>, h: HeaderMap, r: Asked, next: Next) -> Response {
+    let said = |n: header::HeaderName| h.get(n).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    let host = said(header::HOST);
+    if host != format!("127.0.0.1:{}", d.port) && host != format!("localhost:{}", d.port) {
+        return Wrong(StatusCode::FORBIDDEN, "Not here.".into()).into_response();
+    }
+    let given = said(header::AUTHORIZATION);
+    let given = given.strip_prefix("Bearer ").unwrap_or_default();
+    // compared whole, so that the time taken says nothing
+    let same = given.len() == d.token.len() && given.bytes().zip(d.token.bytes()).fold(0, |a, (x, y)| a | (x ^ y)) == 0;
+    if !same {
+        return Wrong(StatusCode::UNAUTHORIZED, "The token is missing or wrong. It is in engine.json, in Crowl's folder.".into()).into_response();
+    }
+    next.run(r).await
+}
+
+pub fn router(e: Arc<Engine>, token: &str, port: u16) -> Router {
+    Router::new()
+        .route("/v1/status", get(async |State(e): E| -> Got { Ok(Json(apart(move || e.status()).await?)) }))
+        .route("/v1/events", get(events))
+        .route("/v1/search", get(search_by_address).post(search))
+        .route("/v1/complete", get(complete))
+        .route("/v1/ask", post(ask))
+        .route("/v1/item/{id}", get(item))
+        .route("/v1/item/{id}/similar", get(similar))
+        .route("/v1/item/{id}/opened", post(opened))
+        .route("/v1/item/{id}/pin", post(pin))
+        .route("/v1/item/{id}/label", post(label))
+        .route("/v1/item/{id}/picture", get(item_picture))
+        .route("/v1/item/{id}/page/{n}", get(page))
+        .route("/v1/item/{id}/page/{n}/marks", get(marks))
+        .route("/v1/look", post(async |State(e): E, b: axum::body::Bytes| -> Got { Ok(Json(json!({"picture": apart(move || e.look(&b)).await?}))) }))
+        .route("/v1/picture/{chunk}", get(picture))
+        .route("/v1/settings", get(async |State(e): E| -> Got { Ok(Json(json!(*e.ix.config()))) }).patch(set))
+        .route("/v1/settings/explained", get(async || Json(json!({"groups": EXPLAINED, "plain": Config::default()}))))
+        .route("/v1/key/{name}", get(has_key).put(set_key))
+        .route("/v1/sources", get(async |State(e): E| -> Got { Ok(Json(json!(apart(move || e.sources()).await?))) }))
+        .route("/v1/source/{id}", patch(source_do).delete(forget))
+        .route("/v1/site/{id}", get(async |State(e): E, Path(id): Path<String>| -> Got { Ok(Json(json!(apart(move || e.crawler()?.status(&id)).await?))) }))
+        .route("/v1/ingest/{source}", post(ingest))
+        .route("/v1/known", post(known))
+        .route("/v1/connect", post(connect))
+        .route("/v1/model", post(model))
+        .route("/v1/obscura", post(obscura))
+        .route("/v1/llm/models", post(llm_models))
+        .route("/v1/llm/try", post(llm_try))
+        .route("/v1/pause", post(pause))
+        .route("/v1/wake", post(async |State(e): E| -> Got {
+            if let Some(m) = e.meaning() {
+                std::thread::spawn(move || m.wake());
+            }
+            Ok(Json(json!({})))
+        }))
+        .route("/v1/around", put(async |State(e): E, Json(a): Json<Around>| -> Got {
+            *e.around.lock() = a;
+            Ok(Json(json!({})))
+        }))
+        .route("/v1/tidy", post(async |State(e): E| -> Got { apart(move || crate::background::tidy(&e, &|| !e.ending.is())).await.map(|()| Json(json!({}))) }))
+        .route("/v1/forget-use", post(async |State(e): E| -> Got { apart(move || { e.ix.store.forget_use()?; e.ix.reload() }).await.map(|()| Json(json!({}))) }))
+        .route("/v1/calls", get(calls))
+        .route("/v1/calls/{id}", post(async |State(e): E, Path(id): Path<u64>, Json(v): Json<Value>| -> Got {
+            let heard = apart(move || Ok(e.host.answer(id, v))).await?;
+            Ok(Json(json!({"heard": heard})))
+        }))
+        .route("/v1/stop", post(async |State(e): E| -> Got {
+            e.ending.now();
+            Ok(Json(json!({})))
+        }))
+        .layer(DefaultBodyLimit::max(200 << 20))
+        .layer(from_fn_with_state(Door { token: token.into(), port }, guard))
+        .with_state(e)
+}
+
+// ---- searching
+
+async fn search(State(e): E, Json(r): Json<Request>) -> Got {
+    Ok(Json(json!(apart(move || e.search(&r, Duration::from_millis(if r.typing { 250 } else { 4000 }))).await?)))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ByAddress {
+    q: String,
+    kind: String,
+    group: String,
+    source: String,
+    limit: usize,
+}
+async fn search_by_address(State(e): E, Query(a): Query<ByAddress>) -> Got {
+    let list = |s: &str| s.split(',').filter(|x| !x.is_empty()).map(String::from).collect::<Vec<_>>();
+    let filter = Filter { kinds: list(&a.kind).iter().filter_map(|k| Kind::from_id(k)).collect(), groups: list(&a.group).iter().filter_map(|g| Group::from_id(g)).collect(), sources: list(&a.source), ..Default::default() };
+    search(State(e), Json(Request { text: a.q, filter, limit: a.limit, ..Default::default() })).await
+}
+
+#[derive(Deserialize)]
+struct Typed {
+    text: String,
+    #[serde(default)]
+    most: usize,
+}
+async fn complete(State(e): E, Query(t): Query<Typed>) -> Got {
+    Ok(Json(json!(apart(move || e.ix.complete(&t.text, if t.most == 0 { 6 } else { t.most.min(50) })).await?)))
+}
+
+async fn ask(State(e): E, Json(a): Json<Ask>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let (to, from) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    tokio::spawn(async move {
+        let out = to.clone();
+        // the window went away: nobody reads on, and the model stops
+        if let Err(err) = answer::answer(e, a, move |v| out.send(v).is_ok()).await {
+            _ = to.send(json!({"error": said(&err)}));
+        }
+    });
+    Sse::new(UnboundedReceiverStream::new(from).map(|v| Ok(Event::default().data(v.to_string())))).keep_alive(KeepAlive::default())
+}
+
+// ---- items
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Which {
+    from: u32,
+    most: u32,
+}
+async fn item(State(e): E, Path(id): Path<u32>, Query(w): Query<Which>) -> Got {
+    apart(move || {
+        let Some(i) = e.ix.store.item(id)? else { return Ok(None) };
+        let chunks = e.ix.store.chunks_of(id, w.from, if w.most == 0 { 200 } else { w.most.min(5000) })?;
+        let chunks: Vec<Value> = chunks.iter().map(|c| json!({"id": c.id, "ord": c.ord, "place": c.place, "text": c.text, "picture": c.media.is_some(), "page": c.page})).collect();
+        Ok(Some(json!({"item": i, "group": i.kind.group(), "source_name": e.ix.source_name(&i.source), "chunks": chunks})))
+    })
+    .await?
+    .map(Json)
+    .ok_or_else(|| none("item"))
+}
+
+async fn similar(State(e): E, Path(id): Path<u32>) -> Got {
+    Ok(Json(json!(apart(move || e.ix.similar(id, 30)).await?)))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Words {
+    words: String,
+}
+async fn opened(State(e): E, Path(id): Path<u32>, Json(w): Json<Words>) -> Got {
+    apart(move || e.ix.opened(id, &w.words)).await?;
+    Ok(Json(json!({})))
+}
+#[derive(Deserialize)]
+struct Switch {
+    on: bool,
+}
+async fn pin(State(e): E, Path(id): Path<u32>, Json(s): Json<Switch>) -> Got {
+    apart(move || e.ix.pin(id, s.on)).await?;
+    Ok(Json(json!({})))
+}
+#[derive(Deserialize)]
+struct Label {
+    #[serde(default)]
+    category: String,
+    #[serde(default)]
+    keywords: Vec<String>,
+    #[serde(default)]
+    summary: String,
+}
+async fn label(State(e): E, Path(id): Path<u32>, Json(l): Json<Label>) -> Got {
+    // 3: by the user, and never written over
+    apart(move || e.ix.store.label(id, 0, 3, &l.category, &l.keywords, &l.summary)).await?;
+    Ok(Json(json!({})))
+}
+
+fn shown(b: Vec<u8>) -> Response {
+    let mime = if b.starts_with(b"RIFF") { "image/webp" } else { "image/jpeg" };
+    ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "private, max-age=86400")], b).into_response()
+}
+async fn picture(State(e): E, Path(chunk): Path<u64>, Query(w): Query<Which>) -> Result<Response, Wrong> {
+    let most = if w.most == 0 { 360 } else { w.most.clamp(32, 4096) };
+    let got = apart(move || {
+        let Some(c) = e.ix.store.chunks(&[chunk])?.pop() else { return Ok(None) };
+        let (Some(m), Some(i)) = (c.media, e.ix.store.item(c.item)?) else { return Ok(None) };
+        e.thumbs.get(&i, &m, &e.ix.kept(), most, &e.tools).map(Some)
+    })
+    .await?;
+    got.map(shown).ok_or_else(|| none("picture"))
+}
+async fn item_picture(State(e): E, Path(id): Path<u32>, Query(w): Query<Which>) -> Result<Response, Wrong> {
+    let most = if w.most == 0 { 360 } else { w.most.clamp(32, 4096) };
+    let got = apart(move || {
+        let (Some(i), Some(m)) = (e.ix.store.item(id)?, e.ix.store.media_of(id)?) else { return Ok(None) };
+        e.thumbs.get(&i, &m, &e.ix.kept(), most, &e.tools).map(Some)
+    })
+    .await?;
+    got.map(shown).ok_or_else(|| none("picture"))
+}
+
+/// One page of a PDF, as it looks.
+async fn page(State(e): E, Path((id, n)): Path<(u32, u32)>, Query(w): Query<Which>) -> Result<Response, Wrong> {
+    let most = if w.most == 0 { 1000 } else { w.most.clamp(32, 4096) };
+    let got = apart(move || {
+        let Some(i) = e.ix.store.item(id)?.filter(|i| i.open.to_lowercase().ends_with(".pdf") && n > 0) else { return Ok(None) };
+        e.thumbs.get(&i, &Media::PdfPage(i.open.clone(), n), &e.ix.kept(), most, &e.tools).map(Some)
+    })
+    .await?;
+    got.map(shown).ok_or_else(|| none("page"))
+}
+
+/// Where these words are on a page: left, top, width and height of each, from 0 to 1.
+async fn marks(State(e): E, Path((id, n)): Path<(u32, u32)>, Query(w): Query<Words>) -> Got {
+    let got = apart(move || {
+        let Some(i) = e.ix.store.item(id)? else { return Ok(vec![]) };
+        // a page of a PDF, or the picture that is all there is of it
+        let of = if i.open.to_lowercase().ends_with(".pdf") && n > 0 { Some(Media::PdfPage(i.open.clone(), n)) } else { e.ix.store.media_of(id)? };
+        let words: Vec<String> = w.words.split_whitespace().take(40).map(String::from).collect();
+        of.map_or(Ok(vec![]), |m| crowl_files::marks(&m, &e.ix.kept(), &words, &e.tools))
+    })
+    .await?;
+    Ok(Json(json!(got)))
+}
+
+// ---- settings and sources
+
+async fn set(State(e): E, Json(p): Json<Value>) -> Got {
+    e.ix.config().patched(&p).map_err(|e| bad(said(&e)))?;
+    Ok(Json(json!(*apart(move || e.change_settings(&p)).await?)))
+}
+
+async fn has_key(Path(name): Path<String>) -> Got {
+    Ok(Json(json!({"set": apart(move || crate::keys::get(&name)).await?.is_some()})))
+}
+#[derive(Deserialize)]
+struct Key {
+    key: String,
+}
+async fn set_key(State(e): E, Path(name): Path<String>, Json(k): Json<Key>) -> Got {
+    apart(move || {
+        crate::keys::set(&name, k.key.trim())?;
+        if e.ix.config().meaning.api.key == name {
+            e.set_meaning();
+        }
+        Ok(())
+    })
+    .await?;
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+struct Do {
+    #[serde(rename = "do")]
+    what: String,
+}
+async fn source_do(State(e): E, Path(id): Path<String>, Json(d): Json<Do>) -> Got {
+    match d.what.as_str() {
+        "read" => {
+            if !e.board.now(&id) {
+                return Err(bad("This source is switched off."));
+            }
+        }
+        "stop" => {
+            apart(move || Ok(e.board.stop(&id, Duration::from_secs(20)))).await?;
+        }
+        _ => return Err(bad("“read” or “stop”")),
+    }
+    Ok(Json(json!({})))
+}
+/// Takes everything of a source out of the index.
+async fn forget(State(e): E, Path(id): Path<String>) -> Got {
+    let n = apart(move || {
+        anyhow::ensure!(e.board.stop(&id, Duration::from_secs(60)), "This source is still being read. Try again in a moment.");
+        let n = e.ix.remove_source(&id)?;
+        if let Some(site) = id.strip_prefix("web:") {
+            e.crawler()?.forget(site)?;
+        }
+        e.bell.ring();
+        e.tell_status();
+        Ok(n)
+    })
+    .await?;
+    Ok(Json(json!({"removed": n})))
+}
+
+/// Other programs hand in items of their own.
+async fn ingest(State(e): E, Path(source): Path<String>, Json(b): Json<Batch>) -> Got {
+    if source.is_empty() || source.len() > 60 || !source.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)) {
+        return Err(bad("The name of a source has only letters, digits, and - _ ."));
+    }
+    let taken = apart(move || {
+        let stop = AtomicBool::new(false);
+        let mut out = Intake::new(&e, &source, &e.ix.source_name(&source), &stop)?;
+        let how = Ok(b.end().unwrap_or(Done::Part));
+        b.take(&e, &mut out)?;
+        Ok(out.finish(&how)?.2)
+    })
+    .await?;
+    Ok(Json(json!({"taken": taken})))
+}
+
+#[derive(Deserialize)]
+struct Known {
+    source: String,
+    ids: Vec<String>,
+}
+/// Which of these items are kept, with the version they were handed in with: what did not change need not be read.
+async fn known(State(e): E, Json(k): Json<Known>) -> Got {
+    let found = apart(move || {
+        let Some(src) = e.ix.store.source_of(&k.source)? else { return Ok(Default::default()) };
+        k.ids.into_iter().filter_map(|id| e.ix.store.version(src, &id).map(|v| v.map(|v| (id, v.1))).transpose()).collect::<anyhow::Result<std::collections::HashMap<_, _>>>()
+    })
+    .await?;
+    Ok(Json(json!(found)))
+}
+
+#[derive(Deserialize)]
+struct Connect {
+    with: serde_json::Map<String, Value>,
+    secret: String,
+}
+/// Tries a password or an address before the account is kept.
+async fn connect(State(e): E, Json(c): Json<Connect>) -> Got {
+    let name = apart(move || {
+        let own = crate::mail::own(&c.with).ok_or_else(|| anyhow::anyhow!("This is not read by the engine."))?;
+        crate::mail::check(&e, &own, &c.secret)
+    })
+    .await?;
+    Ok(Json(json!({"name": name})))
+}
+
+async fn model(State(e): E, Json(d): Json<Do>) -> Got {
+    match d.what.as_str() {
+        "fetch" => e.fetch_model(),
+        "stop" => e.model_files.stop(),
+        _ => return Err(bad("“fetch” or “stop”")),
+    }
+    Ok(Json(json!({})))
+}
+async fn obscura(State(e): E, Json(d): Json<Do>) -> Got {
+    match d.what.as_str() {
+        "fetch" => e.fetch_obscura(),
+        "stop" => e.obscura.stop(),
+        "remove" => apart(move || e.remove_obscura()).await?,
+        _ => return Err(bad("“fetch”, “stop” or “remove”")),
+    }
+    Ok(Json(json!({})))
+}
+
+/// The settings as they would be with these changes, to try them before they are kept.
+fn tried(e: &Engine, p: &Value) -> Result<LlmSettings, Wrong> {
+    e.ix.config().patched(&json!({"llm": p})).map(|c| c.llm).map_err(|e| bad(said(&e)))
+}
+async fn llm_models(State(e): E, Json(p): Json<Value>) -> Got {
+    let c = tried(&e, &p)?;
+    Ok(Json(json!(e.llm.models(&c).await.map_err(|e| bad(said(&e)))?)))
+}
+async fn llm_try(State(e): E, Json(p): Json<Value>) -> Got {
+    let c = tried(&e, &p)?;
+    let t = std::time::Instant::now();
+    let said = e.llm.chat(&c, &c.model, &[Message::user("Answer with one word: what colour is a clear sky?")], None, |_| true).await.map_err(|e| bad(said(&e)))?;
+    Ok(Json(json!({"said": said.chars().take(200).collect::<String>(), "ms": t.elapsed().as_millis() as u64})))
+}
+
+#[derive(Deserialize)]
+struct Pause {
+    /// 0 goes on, below zero waits until told to go on.
+    minutes: i64,
+}
+async fn pause(State(e): E, Json(p): Json<Pause>) -> Got {
+    e.pause(if p.minutes < 0 { Millis::MAX } else if p.minutes == 0 { 0 } else { now() + p.minutes * 60_000 });
+    if p.minutes != 0 {
+        e.board.stop_all();
+    }
+    Ok(Json(json!({})))
+}
+
+// ---- telling and calling
+
+async fn events(State(e): E) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    e.tell_status();
+    let hears = e.listen();
+    if let Some(t) = e.news.lock().take() {
+        e.tell("trouble", json!(t));
+    }
+    let s = BroadcastStream::new(hears).filter_map(|m| async { m.ok().map(|m| Ok(Event::default().data(m))) });
+    Sse::new(s).keep_alive(KeepAlive::default())
+}
+
+/// What the app is asked to do (see `host`), for as long as it listens.
+async fn calls(State(e): E) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let s = BroadcastStream::new(e.host.listen());
+    let here = Listening::new(e);
+    let s = s.filter_map(move |m| {
+        let _here = &here;
+        std::future::ready(m.ok().map(|m| Ok(Event::default().data(m))))
+    });
+    Sse::new(s).keep_alive(KeepAlive::default())
+}

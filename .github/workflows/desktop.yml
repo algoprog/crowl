@@ -1,0 +1,188 @@
+# The desktop apps, built on GitHub's own computers and published on the repository's Releases page when a version tag
+# (v1.2.3) is pushed:
+#   macOS    Apple chips and Intel: Crowl-<version>-mac-<arch>.dmg, and .zip
+#   Windows  x64: Crowl-<version>-win-x64.exe, an installer for one's own account
+#   Linux    x64 and ARM: Crowl-<version>-linux-<arch>.AppImage and .deb
+# Each release also has copies under names without the version, for links to the newest (releases/latest/download/…).
+# What is written about it is the first part of CHANGELOG.md.
+#
+# Run it by hand (Actions → Desktop apps → Run workflow) to build without publishing, for all systems or for some: the
+# apps are kept with the run for two days. Each app is opened on its own system before it is kept, and has to find words
+# in a text, a PDF and a picture: as it was packed, and also as it is installed (from the Windows installer, the AppImage
+# and the .deb).
+#
+# The Mac app is signed with a Developer ID and looked at by Apple (notarized) when the repository has these secrets, the
+# same ones as Hydor:
+#   MAC_CERTIFICATE              a Developer ID Application certificate with its key, as a .p12, base64-encoded
+#   MAC_CERTIFICATE_PASSWORD     the .p12's password
+#   APPLE_ID                     the Apple Account of the developer membership
+#   APPLE_APP_SPECIFIC_PASSWORD  an app-specific password for it (account.apple.com → Sign-In and Security)
+#   APPLE_TEAM_ID                the team's ID (developer.apple.com → Membership)
+# Without them it is made all the same, but another Mac opens it only once that is allowed in its settings. The Windows
+# installer is not signed: Windows asks people to confirm it the first time.
+name: Desktop apps
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      systems:
+        description: For which systems
+        type: choice
+        options: [all, linux, linux-x64, linux-arm64, windows, mac, mac-arm64, mac-x64]
+        default: all
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: 26
+  RUSTUP_TOOLCHAIN: 1.95.0
+
+jobs:
+  systems:
+    runs-on: ubuntu-latest
+    outputs:
+      these: ${{ steps.pick.outputs.these }}
+    steps:
+      # each app is built on a computer of its kind: the engine and the model's library are made for it
+      - id: pick
+        env:
+          WANTED: ${{ inputs.systems || 'all' }}
+        run: |
+          these=$(jq -c --arg wanted "$WANTED" 'map(select($wanted == "all" or (.name | startswith($wanted))))' <<'END'
+          [
+            { "name": "linux-x64", "runner": "ubuntu-22.04", "program": "linux-unpacked/crowl" },
+            { "name": "linux-arm64", "runner": "ubuntu-22.04-arm", "program": "linux-arm64-unpacked/crowl" },
+            { "name": "windows-x64", "runner": "windows-2025", "program": "win-unpacked/Crowl.exe" },
+            { "name": "mac-arm64", "runner": "macos-15", "program": "mac-arm64/Crowl.app/Contents/MacOS/Crowl" },
+            { "name": "mac-x64", "runner": "macos-15-intel", "program": "mac/Crowl.app/Contents/MacOS/Crowl" }
+          ]
+          END
+          )
+          echo "these=$these" | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    needs: systems
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.systems.outputs.these) }}
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag is the version of the app and of the engine
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+          grep -qx "version = \"${GITHUB_REF_NAME#v}\"" ../Cargo.toml
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Ubuntu 22.04: what is built there runs on every Linux that is newer
+      - name: What Linux needs to build it, a screen to open it on, and what reads the words in pictures
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang libclang-dev xvfb tesseract-ocr
+      - run: npm ci && npx install-electron
+      - name: Pack (the Mac app signed, and looked at by Apple, when the secrets are there)
+        env:
+          CSC_LINK: ${{ runner.os == 'macOS' && secrets.MAC_CERTIFICATE || '' }}
+          CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_CERTIFICATE_PASSWORD || '' }}
+          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+        run: |
+          [ -n "$CSC_LINK" ] || unset CSC_LINK CSC_KEY_PASSWORD
+          npm run dist
+      # macOS warns of an app for Apple chips that has code for Intel in it
+      - name: The Mac app holds code for its own processor only, and its signature holds
+        if: runner.os == 'macOS'
+        env:
+          SIGNED: ${{ secrets.MAC_CERTIFICATE != '' }}
+        run: |
+          app="$(echo release/mac*/Crowl.app)" want=arm64 bad=0
+          [ "${{ matrix.name }}" = mac-x64 ] && want=x86_64
+          while IFS= read -r -d '' f; do
+            case "$(file -b "$f")" in *Mach-O*) ;; *) continue ;; esac
+            has="$(lipo -archs "$f")"
+            [ "$has" = "$want" ] || { echo "$f: $has"; bad=1; }
+          done < <(find "$app" -type f -print0)
+          codesign --verify --deep --strict --verbose=2 "$app"
+          if [ "$SIGNED" = true ]; then
+            spctl --assess --type execute -vv "$app"
+            xcrun stapler validate "$app"
+          fi
+          exit $bad
+      - name: The app opens and finds things
+        env:
+          CROWL_APP: ${{ github.workspace }}/app/release/${{ matrix.program }}
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} npm run test:packed
+      - name: So does the AppImage, and what the .deb installs; then it is removed
+        if: runner.os == 'Linux'
+        run: |
+          CROWL_APP="$(echo "$PWD"/release/*.AppImage)" xvfb-run -a npm run test:packed
+          sudo apt-get install -y -qq ./release/*.deb
+          CROWL_APP="$(command -v crowl)" xvfb-run -a npm run test:packed
+          sudo apt-get remove -y -qq crowl
+          ! command -v crowl
+      - name: So does the app once installed with its installer; then it is removed
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem release/Crowl-*.exe | Select-Object -First 1
+          Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait
+          $installed = Join-Path $env:LOCALAPPDATA 'Programs\Crowl'
+          Get-ChildItem $installed | Select-Object -First 12 | Format-Table Name, Length
+          Get-Process Crowl -ErrorAction SilentlyContinue | Stop-Process -Force
+          $env:CROWL_APP = Join-Path $installed 'Crowl.exe'
+          npm run test:packed
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # the uninstaller hands over to a copy of itself: it is done when the app's file is gone
+          Start-Process -FilePath (Join-Path $installed 'Uninstall Crowl.exe') -ArgumentList '/S' -Wait
+          for ($i = 0; $i -lt 60 -and (Test-Path $env:CROWL_APP); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path $env:CROWL_APP) { Write-Error 'The uninstaller left the app'; exit 1 }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            app/release/*.dmg
+            app/release/*.zip
+            app/release/*.exe
+            app/release/*.AppImage
+            app/release/*.deb
+          if-no-files-found: error
+          retention-days: 2
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: made
+          merge-multiple: true
+      - name: The same under names without the version
+        run: |
+          cd made
+          for f in *.dmg *.exe *.AppImage *.deb; do cp "$f" "${f/-${GITHUB_REF_NAME#v}/}"; done
+          ls -l
+      - name: What changed, from CHANGELOG.md
+        run: awk '/^## /{n++} n==1 && !/^## /' CHANGELOG.md > notes.md && cat notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" made/* --title "Crowl ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag

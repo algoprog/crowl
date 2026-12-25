@@ -1,0 +1,39 @@
+[package]
+name = "crowl-crawl"
+description = "Reads websites: finds their pages, keeps the text and pictures that matter, and sees what changed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64 = "0.23"
+chardetng = "1"
+crowl-core.workspace = true
+ego-tree = "0.11"
+encoding_rs = "0.8"
+flate2 = "1"
+image.workspace = true
+jiff = "0.2"
+parking_lot.workspace = true
+quick-xml = "0.43"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "gzip", "brotli", "zstd", "http2"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+scraper = { version = "0.29", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+tar = "0.4"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "sync", "time", "io-util"] }
+url = "2"
+# only what turns pixels into WebP; `image` can write the lossless kind alone, which is several times larger
+webp = { version = "0.3", default-features = false }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[[example]]
+name = "crawl"

@@ -1,0 +1,28 @@
+# Needs Anki 2.1.50 or later: before that, decks were not in a table.
+id = "anki"
+name = "Anki"
+about = "Cards, by deck"
+apps = ["Anki.app"]
+
+[files]
+macos = ["~/Library/Application Support/Anki2/*/collection.anki2"]
+windows = ["%APPDATA%/Anki2/*/collection.anki2"]
+linux = ["~/.local/share/Anki2/*/collection.anki2", "~/.var/app/net.ankiweb.Anki/data/Anki2/*/collection.anki2"]
+use = "all"
+
+[[read]]
+kind = "note"
+dates = "unix"
+text_is = "html"
+needs = ["notes", "cards", "decks"]
+# the fields of a note are kept in one text with character 31 between them; a note's number is when it was made
+sql = """
+SELECT n.id AS ext,
+       CAST(n.sfld AS TEXT) AS title,
+       replace(n.flds, char(31), '<br>') AS text,
+       (SELECT replace(d.name, char(31), ' / ') FROM cards c JOIN decks d ON d.id = c.did WHERE c.nid = n.id LIMIT 1) AS place,
+       n.id / 1000 AS created,
+       n.mod AS modified,
+       nullif(trim(n.tags), '') AS extra_tags
+  FROM notes n
+"""

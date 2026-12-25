@@ -1,0 +1,37 @@
+id = "apple-contacts"
+name = "Contacts"
+about = "People, with their numbers, addresses and notes"
+
+[files]
+macos = [
+  "~/Library/Application Support/AddressBook/AddressBook-v22.abcddb",
+  "~/Library/Application Support/AddressBook/Sources/*/AddressBook-v22.abcddb",
+]
+use = "all"
+
+[[read]]
+kind = "contact"
+dates = "apple"
+needs = ["ZABCDRECORD.ZUNIQUEID"]
+optional = ["r.ZDEPARTMENT", "r.ZNICKNAME", "r.ZMAIDENNAME", "n.ZTEXT"]
+sql = """
+SELECT r.ZUNIQUEID AS ext,
+       coalesce(nullif(trim(coalesce(r.ZFIRSTNAME, '') || ' ' || coalesce(r.ZLASTNAME, '')), ''), r.ZORGANIZATION, r.ZNICKNAME) AS title,
+       trim(
+         coalesce(r.ZNICKNAME || char(10), '') || coalesce(r.ZMAIDENNAME || char(10), '') ||
+         coalesce(r.ZJOBTITLE || char(10), '') || coalesce(r.ZDEPARTMENT || char(10), '') || coalesce(r.ZORGANIZATION || char(10), '') ||
+         coalesce((SELECT group_concat(e.ZADDRESS, char(10)) FROM ZABCDEMAILADDRESS e WHERE e.ZOWNER = r.Z_PK) || char(10), '') ||
+         coalesce((SELECT group_concat(p.ZFULLNUMBER, char(10)) FROM ZABCDPHONENUMBER p WHERE p.ZOWNER = r.Z_PK) || char(10), '') ||
+         coalesce((SELECT group_concat(trim(coalesce(a.ZSTREET, '') || ', ' || coalesce(a.ZZIPCODE, '') || ' ' || coalesce(a.ZCITY, '') || ', ' || coalesce(a.ZCOUNTRYNAME, ''), ', '), char(10))
+                     FROM ZABCDPOSTALADDRESS a WHERE a.ZOWNER = r.Z_PK) || char(10), '') ||
+         coalesce((SELECT n.ZTEXT FROM ZABCDNOTE n WHERE n.ZCONTACT = r.Z_PK), ''), char(10)) AS text,
+       r.ZORGANIZATION AS place,
+       coalesce(nullif(trim(coalesce(r.ZFIRSTNAME, '') || ' ' || coalesce(r.ZLASTNAME, '')), ''), r.ZORGANIZATION) AS people,
+       r.ZCREATIONDATE AS created,
+       r.ZMODIFICATIONDATE AS modified,
+       'addressbook://' || r.ZUNIQUEID AS open,
+       (SELECT e.ZADDRESS FROM ZABCDEMAILADDRESS e WHERE e.ZOWNER = r.Z_PK LIMIT 1) AS extra_email,
+       (SELECT p.ZFULLNUMBER FROM ZABCDPHONENUMBER p WHERE p.ZOWNER = r.Z_PK LIMIT 1) AS extra_phone
+  FROM ZABCDRECORD r
+ WHERE r.ZUNIQUEID LIKE '%:ABPerson'
+"""

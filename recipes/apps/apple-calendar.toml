@@ -1,0 +1,36 @@
+id = "apple-calendar"
+name = "Calendar"
+about = "Events with their place, notes and guests"
+
+[files]
+macos = [
+  "~/Library/Group Containers/group.com.apple.calendar/Calendar.sqlitedb",
+  "~/Library/Calendars/Calendar.sqlitedb",
+]
+
+[[read]]
+kind = "event"
+dates = "apple"
+needs = ["CalendarItem", "Calendar"]
+optional = ["i.UUID", "i.conference_url", "i.hidden", "i.entity_type", "l.address", "i.creation_date"]
+# a repeating event is there once, at its first date
+sql = """
+SELECT i.ROWID AS ext,
+       i.summary AS title,
+       trim(coalesce(l.title, '') || char(10) || coalesce(l.address, '') || char(10) || coalesce(i.description, ''), char(10)) AS text,
+       c.title AS place,
+       (SELECT group_concat(coalesce(nullif(d.display_name, ''), p.email), char(10))
+          FROM Participant p LEFT JOIN Identity d ON d.ROWID = p.identity_id
+         WHERE p.owner_id = i.ROWID) AS people,
+       i.start_date AS created,
+       i.last_modified AS modified,
+       'ical://ekevent/' || i.UUID || '?method=show&options=more' AS open,
+       CAST((i.end_date + 978307200) * 1000 AS INTEGER) AS extra_end,
+       i.all_day AS extra_all_day,
+       l.title AS extra_where,
+       coalesce(i.url, i.conference_url) AS extra_link
+  FROM CalendarItem i
+  JOIN Calendar c ON c.ROWID = i.calendar_id
+  LEFT JOIN Location l ON l.ROWID = i.location_id
+ WHERE coalesce(i.entity_type, 2) = 2 AND coalesce(i.hidden, 0) = 0
+"""

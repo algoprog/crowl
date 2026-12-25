@@ -1,0 +1,22 @@
+A folder of text files, from the first look to the search: node tools/bench/folder.mts 35000 SCIFACT NFCORPUS, and by meaning
+too: MODELS=FOLDER node tools/bench/folder.mts 600 SCIFACT NFCORPUS
+Mac with an M2 Pro (10 cores), 25 December 2026. Other programs kept most of the cores and some of the graphics chip busy.
+The search times are those another program sees, over HTTP.
+
+35000 files, 71.0 MB
+all found by words after 23.6 s; at most 299.1 MB of memory
+kept, once tidied: 82092 passages; texts 39.0 MB, words 15.1 MB
+a search for one word: 4.0 ms (slowest twentieth 6.0)
+a search for the start of a word: 4.8 ms (slowest twentieth 7.5)
+a search for four words: 4.7 ms (slowest twentieth 6.2)
+started again: the first answer after 136 ms
+all files looked over for changes after 0.4 s; 106.1 MB of memory
+
+600 files, 1.2 MB
+all found by words after 0.8 s, by meaning after 51.8 s; at most 78.8 MB of memory, without the model
+kept, once tidied: 1352 passages; texts 0.9 MB, vectors 0.4 MB, words 0.5 MB
+a search for one word: 6.8 ms (slowest twentieth 11.9)
+a search for the start of a word: 7.9 ms (slowest twentieth 11.0)
+a search for four words: 8.4 ms (slowest twentieth 13.9)
+started again: the first answer after 587 ms
+all files looked over for changes after 0.6 s; 28.7 MB of memory

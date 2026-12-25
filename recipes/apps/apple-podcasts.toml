@@ -1,0 +1,48 @@
+id = "apple-podcasts"
+name = "Podcasts"
+about = "Shows you follow, and episodes you played or saved"
+
+[files]
+macos = ["~/Library/Group Containers/243LU875E5.groups.com.apple.podcasts/Documents/MTLibrary.sqlite"]
+
+[[read]]
+kind = "audio"
+dates = "apple"
+text_is = "html"
+needs = ["ZMTPODCAST.ZTITLE"]
+optional = ["p.ZITEMDESCRIPTION", "p.ZSTORECOLLECTIONID", "p.ZWEBPAGEURL", "p.ZCATEGORY", "p.ZLASTDATEPLAYED"]
+sql = """
+SELECT 'show ' || p.ZUUID AS ext,
+       p.ZTITLE AS title,
+       p.ZITEMDESCRIPTION AS text,
+       p.ZAUTHOR AS author,
+       p.ZCATEGORY AS place,
+       p.ZADDEDDATE AS created,
+       p.ZLASTDATEPLAYED AS used,
+       CASE WHEN p.ZSTORECOLLECTIONID > 0 THEN 'podcasts://podcasts.apple.com/podcast/id' || p.ZSTORECOLLECTIONID ELSE p.ZWEBPAGEURL END AS open
+  FROM ZMTPODCAST p
+ WHERE p.ZSUBSCRIBED = 1
+"""
+
+[[read]]
+kind = "audio"
+dates = "apple"
+text_is = "html"
+needs = ["ZMTEPISODE.ZTITLE", "ZMTPODCAST.ZTITLE"]
+optional = ["e.ZITEMDESCRIPTION", "e.ZITEMDESCRIPTIONWITHOUTHTML", "e.ZISBOOKMARKED", "e.ZSTORETRACKID", "e.ZWEBPAGEURL", "e.ZDURATION", "p.ZSTORECOLLECTIONID"]
+sql = """
+SELECT 'episode ' || e.ZUUID AS ext,
+       e.ZTITLE AS title,
+       coalesce(e.ZITEMDESCRIPTIONWITHOUTHTML, e.ZITEMDESCRIPTION) AS text,
+       p.ZAUTHOR AS author,
+       p.ZTITLE AS place,
+       e.ZPUBDATE AS created,
+       e.ZLASTDATEPLAYED AS used,
+       e.ZPLAYCOUNT AS uses,
+       e.ZISBOOKMARKED AS starred,
+       CASE WHEN p.ZSTORECOLLECTIONID > 0 AND e.ZSTORETRACKID > 0 THEN 'podcasts://podcasts.apple.com/podcast/id' || p.ZSTORECOLLECTIONID || '?i=' || e.ZSTORETRACKID ELSE e.ZWEBPAGEURL END AS open,
+       e.ZDURATION AS extra_duration
+  FROM ZMTEPISODE e
+  JOIN ZMTPODCAST p ON p.Z_PK = e.ZPODCAST
+ WHERE e.ZPLAYCOUNT > 0 OR e.ZLASTDATEPLAYED > 0 OR e.ZISBOOKMARKED = 1
+"""

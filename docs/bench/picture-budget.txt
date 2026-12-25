@@ -1,0 +1,18 @@
+q4-1024        text top-1 16/16  pictures top-1 12/12  | one query 3.7 ms · short texts in passes 2.5 ms each · picture 250 ms · 395-token passages 23.2/s
+q4-256         text top-1 16/16  pictures top-1 11/12  | one query 4.1 ms · short texts in passes 2.5 ms each · picture 109 ms · 395-token passages 24.2/s
+     miss: 'woman waiting for a tram, black and white' -> lisbon-1, wanted lisbon-2
+q4-384         text top-1 16/16  pictures top-1 12/12  | one query 3.7 ms · short texts in passes 2.7 ms each · picture 156 ms · 395-token passages 25.3/s
+q4-512         text top-1 16/16  pictures top-1 12/12  | one query 3.5 ms · short texts in passes 2.4 ms each · picture 225 ms · 395-token passages 25.7/s
+q4-640         text top-1 16/16  pictures top-1 12/12  | one query 3.5 ms · short texts in passes 2.4 ms each · picture 247 ms · 395-token passages 25.2/s
+cosine q4-1024 vs q4-256 queries   mean 1.0000  min 1.0000
+cosine q4-1024 vs q4-256 texts     mean 1.0000  min 1.0000
+cosine q4-1024 vs q4-256 pictures  mean 0.9598  min 0.8979
+cosine q4-1024 vs q4-384 queries   mean 1.0000  min 1.0000
+cosine q4-1024 vs q4-384 texts     mean 1.0000  min 1.0000
+cosine q4-1024 vs q4-384 pictures  mean 0.9741  min 0.9302
+cosine q4-1024 vs q4-512 queries   mean 1.0000  min 1.0000
+cosine q4-1024 vs q4-512 texts     mean 1.0000  min 1.0000
+cosine q4-1024 vs q4-512 pictures  mean 0.9841  min 0.9482
+cosine q4-1024 vs q4-640 queries   mean 1.0000  min 1.0000
+cosine q4-1024 vs q4-640 texts     mean 1.0000  min 1.0000
+cosine q4-1024 vs q4-640 pictures  mean 1.0000  min 1.0000

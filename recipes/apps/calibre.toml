@@ -1,0 +1,34 @@
+id = "calibre"
+name = "calibre"
+about = "Books with their descriptions and covers"
+apps = ["calibre.app"]
+
+# calibre writes down where its library is
+[files]
+macos = ["~/Library/Preferences/calibre/global.py.json"]
+windows = ["%APPDATA%/calibre/global.py.json"]
+linux = ["~/.config/calibre/global.py.json"]
+listed = "library_path"
+then = "metadata.db"
+
+[[read]]
+kind = "document"
+dates = "text"
+text_is = "html"
+needs = ["books", "comments"]
+sql = """
+SELECT b.id AS ext,
+       b.title AS title,
+       (SELECT c.text FROM comments c WHERE c.book = b.id) AS text,
+       (SELECT s.name || ' ' || CAST(b.series_index AS INTEGER) FROM books_series_link x JOIN series s ON s.id = x.series WHERE x.book = b.id) AS place,
+       (SELECT group_concat(a.name, char(10)) FROM books_authors_link x JOIN authors a ON a.id = x.author WHERE x.book = b.id) AS people,
+       (SELECT a.name FROM books_authors_link x JOIN authors a ON a.id = x.author WHERE x.book = b.id ORDER BY x.id LIMIT 1) AS author,
+       b.timestamp AS created,
+       b.last_modified AS modified,
+       (SELECT b.path || '/' || d.name || '.' || lower(d.format) FROM data d WHERE d.book = b.id ORDER BY d.format = 'EPUB' DESC LIMIT 1) AS open,
+       CASE WHEN b.has_cover THEN b.path || '/cover.jpg' END AS picture,
+       b.title AS caption,
+       (SELECT group_concat(t.name, ', ') FROM books_tags_link x JOIN tags t ON t.id = x.tag WHERE x.book = b.id) AS extra_tags,
+       substr(b.pubdate, 1, 4) AS extra_year
+  FROM books b
+"""

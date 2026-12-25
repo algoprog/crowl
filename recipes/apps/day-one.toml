@@ -1,0 +1,27 @@
+id = "day-one"
+name = "Day One"
+about = "Journal entries with their place and date"
+apps = ["Day One.app"]
+
+[files]
+macos = ["~/Library/Group Containers/5U8NS4GX82.dayoneapp2/Data/Documents/DayOne.sqlite"]
+
+[[read]]
+kind = "note"
+dates = "apple"
+text_is = "markdown"
+needs = ["ZENTRY.ZMARKDOWNTEXT", "ZJOURNAL"]
+optional = ["e.ZSTARRED", "e.ZMODIFIEDDATE", "l.ZPLACENAME", "l.ZLOCALITYNAME", "l.ZCOUNTRY"]
+open = "dayone://view?entryId={ext}"
+sql = """
+SELECT e.ZUUID AS ext,
+       e.ZMARKDOWNTEXT AS text,
+       j.ZNAME AS place,
+       e.ZCREATIONDATE AS created,
+       e.ZMODIFIEDDATE AS modified,
+       e.ZSTARRED AS starred,
+       nullif(concat_ws(', ', nullif(l.ZPLACENAME, ''), nullif(l.ZLOCALITYNAME, ''), nullif(l.ZCOUNTRY, '')), '') AS extra_where
+  FROM ZENTRY e
+  LEFT JOIN ZJOURNAL j ON j.Z_PK = e.ZJOURNAL
+  LEFT JOIN ZLOCATION l ON l.Z_PK = e.ZLOCATION
+"""

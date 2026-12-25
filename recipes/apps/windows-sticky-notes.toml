@@ -1,0 +1,23 @@
+id = "windows-sticky-notes"
+name = "Sticky Notes"
+about = "The notes on your desktop"
+
+[files]
+windows = ["%LOCALAPPDATA%/Packages/Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe/LocalState/plum.sqlite"]
+
+[[read]]
+kind = "note"
+dates = "ticks"
+needs = ["Note.Text"]
+optional = ["n.DeletedAt"]
+# each paragraph starts with "\id=" and a number of 36 characters, taken out one after the other
+sql = '''
+WITH RECURSIVE plain(id, text) AS (
+  SELECT n.Id, n.Text FROM Note n WHERE n.DeletedAt IS NULL
+  UNION ALL
+  SELECT id, substr(text, 1, instr(text, '\id=') - 1) || substr(text, instr(text, '\id=') + 41) FROM plain WHERE instr(text, '\id=') > 0
+)
+SELECT n.Id AS ext, p.text AS text, n.CreatedAt AS created, n.UpdatedAt AS modified
+  FROM plain p JOIN Note n ON n.Id = p.id
+ WHERE instr(p.text, '\id=') = 0
+'''

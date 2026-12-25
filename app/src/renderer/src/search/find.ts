@@ -1,0 +1,121 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { Answer, Cited, Filter, Group, Hit, Request, Told, Whole } from '@shared/types'
+import { away, config, get, post, useTold, wrong } from '../lib/app'
+import { total } from '../lib/say'
+
+export interface Time { id: string; name: string; after: number | null; before: number | null }
+const DAY = 86_400_000
+/** The times that can be picked. Counted from now, each time the list is opened. */
+export function times(now = new Date()): Time[] {
+  const today = new Date(now).setHours(0, 0, 0, 0), y = now.getFullYear()
+  return [
+    { id: '', name: 'Any time', after: null, before: null },
+    { id: 'today', name: 'Today', after: today, before: null },
+    { id: 'yesterday', name: 'Yesterday', after: today - DAY, before: today },
+    { id: 'week', name: 'Last 7 days', after: today - 6 * DAY, before: null },
+    { id: 'month', name: 'Last 30 days', after: today - 29 * DAY, before: null },
+    { id: 'year', name: String(y), after: new Date(y, 0, 1).getTime(), before: null },
+    { id: 'year1', name: String(y - 1), after: new Date(y - 1, 0, 1).getTime(), before: new Date(y, 0, 1).getTime() },
+  ]
+}
+
+export interface Look { text: string; tab: Group | null; time: Time | null; source: string | null; picture: string | null; only: number[]; looks: boolean; limit: number }
+
+export interface Found {
+  answer: Answer | null
+  /** Of all tabs, also while one is picked. */
+  groups: [Group, number][]
+  took: number
+  /** Only words were compared so far: the meaning model is still loading. */
+  half: boolean
+  error: string
+}
+
+/** Searches while the user types. What was found stays until there is something new. */
+export function useFind(l: Look, on: boolean): Found {
+  const [found, setFound] = useState<Found>({ answer: null, groups: [], took: 0, half: false, error: '' })
+  const [round, setRound] = useState(0)
+  const last = useRef(0), pause = useRef(0), before = useRef(''), due = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const key = JSON.stringify([l.text, l.tab, l.time?.id, l.source, l.picture, l.only, l.looks, l.limit])
+  useEffect(() => {
+    if (!on) return
+    const again = before.current === key
+    before.current = key
+    const stop = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    const rest: Filter = { ...(l.source ? { sources: [l.source] } : {}), ...(l.time?.id ? { after: l.time.after, before: l.time.before } : {}), ...(l.looks ? { looks: true } : {}) }
+    const r: Request = { text: l.text, typing: !/\s$/.test(l.text), limit: l.limit, only: l.only, filter: rest, ...(l.picture ? { picture: l.picture } : {}), ...(again ? { again } : {}) }
+    const go = async (tries: number) => {
+      const t = performance.now()
+      try {
+        const [answer, all] = await Promise.all([
+          post<Answer>('/v1/search', l.tab ? { ...r, filter: { ...rest, groups: [l.tab] } } : r, stop.signal),
+          // the other tabs keep their counts while one is picked
+          l.tab ? post<Answer>('/v1/search', { ...r, limit: 1 }, stop.signal) : null,
+        ])
+        const half = answer.took[1] < 0
+        setFound({ answer, groups: (all ?? answer).groups, took: answer.took.reduce((a, b) => a + Math.max(0, b), 0) || performance.now() - t, half, error: '' })
+        last.current = Date.now()
+        pause.current = answer.results.length < 5 ? 400 : 2500
+        if (half && tries < 60) timer = setTimeout(() => void go(tries + 1), 350)
+      } catch (e) {
+        if (!stop.signal.aborted) setFound(f => ({ ...f, error: wrong(e) }))
+      }
+    }
+    void go(0)
+    return () => { stop.abort(); clearTimeout(timer) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, on, round])
+  // what was just indexed joins: a short list soon, a long one now and then, so that it is not restless. While the
+  // window is put away it waits.
+  const stale = useRef(false)
+  useTold(useCallback((t: Told) => {
+    if (t.what !== 'index' && t.what !== 'shown') return
+    if (t.what === 'index') stale.current = true
+    clearTimeout(due.current)
+    due.current = setTimeout(() => {
+      if (!stale.current || away.now) return
+      stale.current = false
+      setRound(n => n + 1)
+    }, Math.max(0, last.current + pause.current - Date.now()))
+  }, []))
+  useEffect(() => () => clearTimeout(due.current), [])
+  return found
+}
+
+export const count = (f: Found, tab: Group | null) => (tab ? f.groups.find(g => g[0] === tab)?.[1] ?? 0 : total(f.groups))
+
+/** The tabs that have something, in the user's order or Crowl's. */
+export function tabsOf(f: Found): Group[] {
+  const own = (config.now?.look.tabs ?? []) as Group[]
+  const order: Group[] = own.length ? own : ['files', 'messages', 'mail', 'web', 'pictures', 'notes', 'sessions', 'people', 'apps']
+  const n = new Map(f.groups)
+  return order.filter(g => n.get(g))
+}
+
+const wholes = new Map<number, Promise<Whole>>()
+/** An item with its text, from the passage found on. Kept for a while, so that going up and down is instant. */
+export function whole(id: number, near: number): Promise<Whole> {
+  const key = id * 1000 + Math.floor(Math.max(0, near - 6) / 20)
+  let w = wholes.get(key)
+  if (!w) {
+    w = get<Whole>(`/v1/item/${id}?from=${Math.floor(Math.max(0, near - 6) / 20) * 20}&most=60`)
+    wholes.set(key, w)
+    w.catch(() => wholes.delete(key))
+    if (wholes.size > 60) wholes.delete(wholes.keys().next().value!)
+  }
+  return w
+}
+export const forgetWholes = () => wholes.clear()
+
+export function useWhole(h: Hit | Cited | null, ord: number): Whole | null {
+  const id = h?.item.id
+  const [w, setW] = useState<Whole | null>(null)
+  useEffect(() => {
+    if (id === undefined) { setW(null); return }
+    let on = true
+    whole(id, ord).then(x => { if (on) setW(x) }, () => { if (on) setW(null) })
+    return () => { on = false }
+  }, [id, ord])
+  return w && w.item.id === id ? w : null
+}

@@ -1,0 +1,437 @@
+//! The engine as a program: started on a made-up folder, asked over HTTP, with a stand-in for the language model.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+struct Running {
+    child: Child,
+    port: u64,
+    token: String,
+    web: reqwest::Client,
+    rt: tokio::runtime::Runtime,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        _ = self.child.kill();
+        _ = self.child.wait();
+    }
+}
+
+impl Running {
+    fn start(dir: &Path) -> Running {
+        // a home of its own, so that nothing of this computer's user is looked at
+        let home = dir.parent().unwrap().join("home");
+        let mut c = Command::new(env!("CARGO_BIN_EXE_crowl-engine"));
+        c.envs([("HOME", home.clone()), ("USERPROFILE", home.clone()), ("APPDATA", home.join("AppData/Roaming")), ("LOCALAPPDATA", home.join("AppData/Local")), ("XDG_CONFIG_HOME", home.join(".config")), ("XDG_DATA_HOME", home.join(".local/share"))]);
+        let mut child = c.args(["--data", dir.to_str().unwrap(), "serve", "--with-parent"]).env("CROWL_KEYS", "here").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap();
+        Running { child, port: v["port"].as_u64().unwrap(), token: v["token"].as_str().unwrap().into(), web: reqwest::Client::builder().no_proxy().build().unwrap(), rt: tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap() }
+    }
+    fn send(&self, how: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        let mut r = self.web.request(how.parse().unwrap(), format!("http://127.0.0.1:{}{path}", self.port)).bearer_auth(&self.token);
+        if let Some(b) = body {
+            r = r.json(&b);
+        }
+        self.rt.block_on(async {
+            let a = r.send().await.unwrap();
+            let s = a.status().as_u16();
+            let t = a.text().await.unwrap();
+            (s, serde_json::from_str(&t).unwrap_or(Value::String(t)))
+        })
+    }
+    fn get(&self, path: &str) -> Value {
+        let (s, v) = self.send("GET", path, None);
+        assert_eq!(s, 200, "{path}: {v}");
+        v
+    }
+    fn post(&self, path: &str, body: Value) -> Value {
+        let (s, v) = self.send("POST", path, Some(body));
+        assert_eq!(s, 200, "{path}: {v}");
+        v
+    }
+    fn titles(&self, text: &str) -> Vec<String> {
+        self.post("/v1/search", json!({"text": text}))["results"].as_array().unwrap().iter().map(|h| h["item"]["title"].as_str().unwrap().to_string()).collect()
+    }
+    fn until(&self, what: &str, f: impl Fn(&Running) -> bool) {
+        let t = Instant::now();
+        while !f(self) {
+            assert!(t.elapsed() < Duration::from_secs(40), "waited too long for {what}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+fn folder(settings: Value) -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    let f = d.path().join("files");
+    std::fs::create_dir_all(&f).unwrap();
+    std::fs::write(f.join("lease.md"), "# Lease\n\nThe rent is 940 euros, due on the first working day of the month.\n").unwrap();
+    std::fs::write(f.join("ferry.txt"), "The boat to the island leaves at nine from the old harbour.").unwrap();
+    std::fs::create_dir_all(d.path().join("data")).unwrap();
+    let mut all = json!({"files": {"folders": [f], "apps": false}, "meaning": {"with": "off"}, "labels": {"with": "off"}});
+    all.as_object_mut().unwrap().extend(settings.as_object().unwrap().clone());
+    std::fs::write(d.path().join("data/settings.json"), all.to_string()).unwrap();
+    d
+}
+
+#[test]
+fn finds_follows_and_forgets() {
+    let d = folder(json!({}));
+    let e = Running::start(&d.path().join("data"));
+    e.until("the first files", |e| e.titles("rent") == ["lease.md"]);
+    assert_eq!(e.titles("harbour"), ["ferry.txt"]);
+
+    // a changed file, a new one and one that is gone
+    std::fs::write(d.path().join("files/lease.md"), "# Lease\n\nThe monthly payment is 985 euros now.\n").unwrap();
+    std::fs::write(d.path().join("files/key.txt"), "The spare key is with the neighbour.").unwrap();
+    std::fs::remove_file(d.path().join("files/ferry.txt")).unwrap();
+    e.until("the change", |e| e.titles("985 euros") == ["lease.md"] && e.titles("spare key") == ["key.txt"] && e.titles("harbour").is_empty());
+
+    // opened and pinned
+    let id = e.post("/v1/search", json!({"text": "spare key"}))["results"][0]["item"]["id"].as_u64().unwrap();
+    e.post(&format!("/v1/item/{id}/opened"), json!({"words": "spare key"}));
+    e.post(&format!("/v1/item/{id}/pin"), json!({"on": true}));
+    let i = e.get(&format!("/v1/item/{id}"));
+    assert!(i["item"]["opens"] == 1 && i["item"]["pinned"] == true && i["chunks"][0]["text"].as_str().unwrap().contains("neighbour"));
+    assert_eq!(e.get("/v1/complete?text=spa"), json!(["spare key"]));
+
+    // other programs hand in items of their own
+    let batch = json!({"items": [{"id": "1", "kind": "note", "title": "Shopping", "text": "Buy saffron and a new kettle."}]});
+    assert_eq!(e.post("/v1/ingest/my-notes", batch.clone())["taken"], 1);
+    // it can be seen in the settings, and taken out there
+    assert!(e.get("/v1/sources").as_array().unwrap().iter().any(|s| s["id"] == "my-notes" && s["sort"] == "own" && s["items"] == 1));
+    e.until("the note", |e| e.titles("saffron") == ["Shopping"]);
+    assert_eq!(e.send("POST", "/v1/ingest/..%2Fx", Some(batch)).0, 400);
+    assert_eq!(e.send("DELETE", "/v1/source/my-notes", None).1["removed"], 1);
+    e.until("the note to go", |e| e.titles("saffron").is_empty());
+
+    // settings: kept in the file, only what differs, and used at once
+    let (s, v) = e.send("PATCH", "/v1/settings", Some(json!({"look": {"theme": "dark"}, "files": {"on": false}})));
+    assert!(s == 200 && v["look"]["theme"] == "dark");
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(d.path().join("data/settings.json")).unwrap()).unwrap();
+    assert_eq!(kept["look"], json!({"theme": "dark"}));
+    assert_eq!(e.send("PATCH", "/v1/settings", Some(json!({"look": {"scale": "big"}}))).0, 400);
+    assert_eq!(e.get("/v1/sources")[0]["on"], false);
+
+    // the file changed by hand
+    let mut by_hand = kept;
+    by_hand["look"]["theme"] = json!("light");
+    std::fs::write(d.path().join("data/settings.json"), by_hand.to_string()).unwrap();
+    e.until("the change by hand", |e| e.get("/v1/settings")["look"]["theme"] == "light");
+}
+
+#[test]
+fn goes_on_at_once_after_a_pause() {
+    let d = folder(json!({}));
+    let e = Running::start(&d.path().join("data"));
+    e.until("the first files", |e| e.titles("harbour") == ["ferry.txt"]);
+    e.post("/v1/pause", json!({"minutes": 60}));
+    std::fs::write(d.path().join("files/rope.txt"), "A new rope for the pilot boat.").unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(e.titles("rope").is_empty() && e.get("/v1/status")["hold"] == "paused");
+    let t = Instant::now();
+    e.post("/v1/pause", json!({"minutes": 0}));
+    e.until("the new file", |e| e.titles("rope") == ["rope.txt"]);
+    assert!(t.elapsed() < Duration::from_secs(2), "it took {:?}", t.elapsed());
+}
+
+#[test]
+fn no_change_of_settings_is_lost() {
+    let d = folder(json!({}));
+    let e = Running::start(&d.path().join("data"));
+    // many at the same moment
+    e.rt.block_on(async {
+        let mut all = tokio::task::JoinSet::new();
+        for i in 0..24 {
+            let r = e.web.patch(format!("http://127.0.0.1:{}/v1/settings", e.port)).bearer_auth(&e.token).json(&json!({"ranking": {"sources": {format!("place-{i}"): 0.5}}}));
+            all.spawn(async move { r.send().await.unwrap().status().as_u16() });
+        }
+        while let Some(s) = all.join_next().await {
+            assert_eq!(s.unwrap(), 200);
+        }
+    });
+    assert_eq!(e.get("/v1/settings")["ranking"]["sources"].as_object().unwrap().len(), 24);
+
+    // what was just written by hand stays, and what cannot be read is not written over
+    let file = d.path().join("data/settings.json");
+    let mut by_hand: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    by_hand["look"] = json!({"rows": "tight"});
+    std::fs::write(&file, by_hand.to_string()).unwrap();
+    let (s, v) = e.send("PATCH", "/v1/settings", Some(json!({"look": {"theme": "dark"}})));
+    assert!(s == 200 && v["look"]["rows"] == "tight" && v["look"]["theme"] == "dark", "{v}");
+    std::fs::write(&file, "{\"look\": ").unwrap();
+    let (s, v) = e.send("PATCH", "/v1/settings", Some(json!({"look": {"theme": "light"}})));
+    assert!(s != 200 && v["error"].as_str().unwrap().contains("settings.json"), "{v}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"look\": ");
+}
+
+#[test]
+fn lets_nobody_else_in() {
+    let d = folder(json!({}));
+    let e = Running::start(&d.path().join("data"));
+    let at = |host: Option<&str>, token: &str| {
+        let mut r = e.web.get(format!("http://127.0.0.1:{}/v1/status", e.port)).header("authorization", format!("Bearer {token}"));
+        if let Some(h) = host {
+            r = r.header("host", h);
+        }
+        e.rt.block_on(async { r.send().await.unwrap().status().as_u16() })
+    };
+    assert_eq!(at(None, &e.token), 200);
+    assert_eq!(at(None, ""), 401);
+    assert_eq!(at(None, &"0".repeat(64)), 401);
+    // a website that points its own name at this computer
+    assert_eq!(at(Some("evil.example:80"), &e.token), 403);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let m = std::fs::metadata(d.path().join("data/engine.json")).unwrap();
+        assert_eq!(m.permissions().mode() & 0o777, 0o600);
+    }
+    // a second one leaves the first alone
+    let second = Command::new(env!("CARGO_BIN_EXE_crowl-engine")).args(["--data", d.path().join("data").to_str().unwrap(), "serve"]).env("CROWL_KEYS", "here").output().unwrap();
+    assert!(!second.status.success() && String::from_utf8_lossy(&second.stderr).contains("already running"));
+}
+
+#[test]
+fn ends_with_the_program_that_started_it() {
+    let d = folder(json!({}));
+    let mut e = Running::start(&d.path().join("data"));
+    drop(e.child.stdin.take());
+    let t = Instant::now();
+    while e.child.try_wait().unwrap().is_none() {
+        assert!(t.elapsed() < Duration::from_secs(10), "it goes on by itself");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!d.path().join("data/engine.json").exists());
+}
+
+/// A vector that says which words a text has.
+fn of_words(text: &str) -> Vec<f32> {
+    let mut v = vec![0.01; 64];
+    for w in text.to_lowercase().split(|c: char| !c.is_alphabetic()).filter(|w| w.len() > 3) {
+        v[w.bytes().fold(7usize, |n, b| n * 31 % 65_521 + b as usize) % 64] += 1.0;
+    }
+    v
+}
+
+/// Speaks OpenAI's chat: answers with these pieces, and hands on what it was asked. Speaks its embeddings too.
+fn pretend(pieces: &'static [&'static str]) -> (u16, Receiver<Value>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (to, asked) = channel();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let mut s = s.unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let (mut first, mut long) = (String::new(), 0);
+            r.read_line(&mut first).unwrap();
+            loop {
+                let mut h = String::new();
+                r.read_line(&mut h).unwrap();
+                if let Some(n) = h.to_lowercase().strip_prefix("content-length:") {
+                    long = n.trim().parse().unwrap();
+                }
+                if h.trim().is_empty() {
+                    break;
+                }
+            }
+            let mut b = vec![0; long];
+            r.read_exact(&mut b).unwrap();
+            if first.contains("/models") {
+                let b = json!({"data": [{"id": "small-one", "max_model_len": 4096}, {"id": "text-embed"}]}).to_string();
+                write!(s, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{b}", b.len()).unwrap();
+                continue;
+            }
+            let b: Value = serde_json::from_slice(&b).unwrap();
+            if first.contains("/embeddings") {
+                let all: Vec<Value> = b["input"].as_array().unwrap().iter().enumerate().map(|(i, x)| json!({"index": i, "embedding": of_words(x.as_str().or(x["text"].as_str()).unwrap())})).collect();
+                let b = json!({"data": all}).to_string();
+                std::thread::sleep(Duration::from_millis(100));
+                write!(s, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{b}", b.len()).unwrap();
+                continue;
+            }
+            to.send(b).unwrap();
+            write!(s, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n").unwrap();
+            for p in pieces {
+                write!(s, "data: {}\n\n", json!({"choices": [{"delta": {"content": p}}]})).unwrap();
+                s.flush().unwrap();
+            }
+            write!(s, "data: [DONE]\n\n").unwrap();
+        }
+    });
+    (port, asked)
+}
+
+#[test]
+fn answers_from_the_files_and_names_them() {
+    let (port, asked) = pretend(&["<think>the lease", " says</think>The rent is ", "940 euros [1]."]);
+    let llm = json!({"on": true, "service": "other", "base_url": format!("http://127.0.0.1:{port}/v1"), "model": "small-one"});
+    let d = folder(json!({"llm": llm}));
+    let e = Running::start(&d.path().join("data"));
+    e.until("the first files", |e| e.titles("rent") == ["lease.md"]);
+    let m = e.post("/v1/llm/models", json!({}));
+    assert_eq!(m.as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect::<Vec<_>>(), ["small-one"]);
+
+    let (s, v) = e.send("POST", "/v1/ask", Some(json!({"question": "How much is the rent?"})));
+    assert_eq!(s, 200);
+    let steps: Vec<Value> = v.as_str().unwrap().lines().filter_map(|l| serde_json::from_str(l.strip_prefix("data:")?.trim()).ok()).collect();
+    assert_eq!(steps[0]["sources"][0]["item"]["title"], "lease.md");
+    assert!(steps.iter().any(|s| s["thinking"] == true));
+    assert_eq!(steps.iter().filter_map(|s| s["text"].as_str()).collect::<String>(), "The rent is 940 euros [1].");
+    // the answer is done before questions that could follow are thought of
+    let (done, next) = (&steps[steps.len() - 2], steps.last().unwrap());
+    assert!(*done == json!({"done": true, "used": [1]}) && next["next"].is_array(), "{done} {next}");
+    let sent = asked.recv_timeout(Duration::from_secs(5)).unwrap();
+    let text = sent["messages"][1]["content"].as_str().unwrap();
+    assert!(text.contains("[1] lease.md") && text.contains("940 euros") && text.contains("\nQuestion: How much is the rent?\n"));
+
+    // no model chosen: said so, in the stream
+    e.send("PATCH", "/v1/settings", Some(json!({"llm": {"on": false}})));
+    let (_, v) = e.send("POST", "/v1/ask", Some(json!({"question": "How much is the rent?"})));
+    assert!(v.as_str().unwrap().contains("No language model is set up yet"));
+}
+
+/// A small website of these pages.
+#[cfg(unix)]
+fn website(pages: &'static [(&'static str, &'static str)]) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let mut s = s.unwrap();
+            let asked: Vec<String> = BufReader::new(s.try_clone().unwrap()).lines().map_while(|l| l.ok()).take_while(|l| !l.is_empty()).collect();
+            let path = asked.first().and_then(|l| l.split(' ').nth(1)).unwrap_or("/");
+            let body = pages.iter().find(|p| p.0 == path).map(|p| p.1);
+            let (code, body) = body.map_or(("404 Not Found", ""), |b| ("200 OK", b));
+            _ = write!(s, "HTTP/1.1 {code}\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    port
+}
+
+#[test]
+#[cfg(unix)] // Windows does not take the address used here
+fn reads_the_pages_of_bookmarks_as_soon_as_it_has_the_bookmarks() {
+    let port = website(&[
+        ("/tiles", "<!doctype html><title>Old tiles</title><main><h1>Old tiles</h1><p>The workshop behind the station mends broken azulejos, and shows on Fridays how the blue is mixed and burnt.</p></main>"),
+        ("/kiln", "<!doctype html><title>The kiln</title><main><h1>The kiln</h1><p>The kiln is lit once a month, when there are enough azulejos to fill it, and cools for two days afterwards.</p></main>"),
+        ("/hours", "<!doctype html><title>Opening hours</title><main><h1>Opening hours</h1><p>The workshop opens at nine. On Mondays, when the marble is cut, it stays closed for visitors.</p></main>"),
+        ("/news", "<!doctype html><title>News</title><main><h1>News</h1><p>New marble has come from the quarry in the south, enough for the stairs and for the two tables.</p></main>"),
+    ]);
+    let d = folder(json!({"browsers": {"on": ["chrome"], "read_pages": "bookmarks"}}));
+    let profile = d.path().join("home").join(if cfg!(target_os = "macos") { "Library/Application Support/Google/Chrome/Default" } else { ".config/google-chrome/Default" });
+    std::fs::create_dir_all(&profile).unwrap();
+    // bookmarks of servers on this computer are left out: this way of writing its address is not seen through
+    let one = |id: u32, name: &str, path: &str| json!({"type": "url", "id": id.to_string(), "guid": format!("0000000{id}-0000-4000-8000-000000000000"), "name": name, "url": format!("http://[::ffff:127.0.0.1]:{port}{path}"), "date_added": "13380000000000000"});
+    std::fs::write(profile.join("Bookmarks"), json!({"version": 1, "roots": {"bookmark_bar": {"type": "folder", "id": "1", "name": "Bar", "children": [one(5, "Repairs", "/tiles"), one(6, "Kiln", "/kiln"), one(7, "Gone", "/gone")]}}}).to_string()).unwrap();
+    {
+        let c = rusqlite::Connection::open(profile.join("History")).unwrap();
+        c.execute_batch("CREATE TABLE urls(id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INT, typed_count INT, last_visit_time INT, hidden INT); CREATE TABLE visits(id INTEGER PRIMARY KEY, url INT, visit_time INT);").unwrap();
+        // Chrome counts microseconds from the year 1601
+        let at = (std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() as i64 - 3600 + 11_644_473_600) * 1_000_000;
+        for (id, path, title, times) in [(1, "/hours", "Opening hours", 7), (2, "/news", "News", 1)] {
+            c.execute("INSERT INTO urls VALUES (?1, ?2, ?3, ?4, 0, ?5, 0)", rusqlite::params![id, format!("http://[::ffff:127.0.0.1]:{port}{path}"), title, times, at]).unwrap();
+            c.execute("INSERT INTO visits(url, visit_time) VALUES (?1, ?2)", [id, at]).unwrap();
+        }
+    }
+    let e = Running::start(&d.path().join("data"));
+    // a word that stands on the pages, not in the bookmarks
+    e.until("the pages", |e| e.titles("azulejos").len() == 2);
+    let of = |id: &str| e.get("/v1/sources").as_array().unwrap().iter().find(|s| s["id"] == id).cloned().unwrap();
+    e.until("the reading to end", |_| of("pages")["reading"] == false);
+    let pages = of("pages");
+    assert!(pages["items"] == 2 && pages["skipped"] == 1 && pages["warnings"][0].as_str().unwrap().ends_with("/gone: The page is not there (any more)."), "{pages}");
+    // the bookmark and its page are one result
+    assert_eq!(e.titles("kiln"), ["Kiln"]);
+    // and those one often goes to, when that is wanted
+    assert!(e.titles("quarry").is_empty() && e.titles("marble").is_empty() && e.titles("news") == ["News"]);
+    e.send("PATCH", "/v1/settings", Some(json!({"browsers": {"read_pages": "often"}})));
+    e.until("the page visited often", |e| e.titles("marble") == ["Opening hours"]);
+    e.until("the reading to end", |_| of("pages")["reading"] == false);
+    assert_eq!(of("pages")["items"], 3);
+
+    // without the browser they are gone too
+    e.send("PATCH", "/v1/settings", Some(json!({"browsers": {"on": []}})));
+    e.until("them to go", |e| e.titles("azulejos").is_empty());
+}
+
+#[test]
+fn learns_texts_and_pictures_without_pauses() {
+    let (port, _asked) = pretend(&[]);
+    let d = folder(json!({"meaning": {"with": "api", "api": {"base_url": format!("http://127.0.0.1:{port}/v1"), "model": "words", "pictures": true}}}));
+    let files = d.path().join("files");
+    for i in 0..800 {
+        std::fs::write(files.join(format!("{i}.txt")), format!("Note {i} says that shelf {} holds the jars.", i * 7)).unwrap();
+    }
+    for i in 0..6u8 {
+        image::RgbImage::from_fn(320, 240, |x, y| image::Rgb([x as u8, y as u8, i * 40])).save(files.join(format!("beach {i}.png"))).unwrap();
+    }
+    let t = Instant::now();
+    let e = Running::start(&d.path().join("data"));
+    e.until("all files", |e| {
+        let s = e.get("/v1/status");
+        s["items"] == 808 && s["reading"] == false && s["waiting"] == json!({"vectors": 0, "words": 0})
+    });
+    // some thirty rounds, most of them after the last file came in
+    assert!(t.elapsed() < Duration::from_secs(20), "it took {:?}", t.elapsed());
+    let r = e.post("/v1/search", json!({"text": "beach"}));
+    let first: Vec<&Value> = r["results"].as_array().unwrap().iter().take(6).collect();
+    assert!(first.iter().all(|x| x["item"]["kind"] == "image" && x["why"].as_array().unwrap().iter().any(|w| w["why"] == "looks")), "{first:?}");
+}
+
+#[test]
+fn reads_an_online_account_through_the_app() {
+    let d = folder(json!({"accounts": [{"id": "a1", "service": "pretend", "name": "Ana"}]}));
+    let e = Running::start(&d.path().join("data"));
+    // in the place of the app: hears what the engine wants of it
+    let (to, calls) = channel::<Value>();
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", e.port as u16)).unwrap();
+    write!(s, "GET /v1/calls HTTP/1.1\r\nhost: 127.0.0.1:{}\r\nauthorization: Bearer {}\r\n\r\n", e.port, e.token).unwrap();
+    std::thread::spawn(move || {
+        for l in BufReader::new(s).lines().map_while(Result::ok) {
+            if let Some(v) = l.strip_prefix("data:").and_then(|v| serde_json::from_str(v.trim()).ok()) {
+                _ = to.send(v);
+            }
+        }
+    });
+    let call = || calls.recv_timeout(Duration::from_secs(20)).unwrap();
+    let answer = |c: &Value, v: Value| e.post(&format!("/v1/calls/{}", c["call"]), v)["heard"].as_bool().unwrap();
+
+    // without the app the first try ended at once: it is told to try again
+    e.until("the first try", |e| e.get("/v1/sources").as_array().unwrap().iter().any(|s| s["id"] == "pretend:a1" && s["error"] != "") || calls.try_recv().map(|c| assert!(answer(&c, json!({"done": "part"})))).is_ok());
+    e.send("PATCH", "/v1/source/pretend:a1", Some(json!({"do": "read"})));
+    let c = call();
+    assert_eq!((c["do"].as_str(), c["account"]["name"].as_str(), c["cursor"].as_str()), (Some("account"), Some("Ana"), Some("")));
+    let plan = "IyBQbGFuCgpXZSBtZWV0IHVuZGVyIHRoZSBjbG9jayB0b3dlciBhdCBub29uLgo="; // a small Markdown file
+    let items = json!([
+        {"id": "m1", "kind": "message", "title": "general", "url": "/bin/ls", "place": "Acme", "version": "1", "parts": [{"text": "Bo: the kettle is broken again", "place": "2026-03-01"}]},
+        {"id": "f1", "title": "Plan for Sunday", "url": "https://x.example/f1", "file": "f1/plan.md", "version": "7"},
+    ]);
+    assert!(answer(&c, json!({"items": items, "keep": [{"name": "f1/plan.md", "data": plan}], "cursor": "so far", "progress": [2, 9]})));
+    // then the sign-in ends: what came before stays
+    assert!(answer(&c, json!({"error": "The sign-in has ended."})));
+    e.until("both items", |e| e.titles("kettle") == ["general"] && e.titles("clock tower") == ["Plan for Sunday"]);
+    let open = |words: &str| e.post("/v1/search", json!({"text": words}))["results"][0]["item"]["open"].clone();
+    assert_eq!((open("kettle"), open("clock tower")), (json!(""), json!("https://x.example/f1")), "a service names no programs");
+    e.until("the reason", |e| e.get("/v1/sources").as_array().unwrap().iter().any(|s| s["id"] == "pretend:a1" && s["error"] == "The sign-in has ended." && s["items"] == 2));
+    assert!(!answer(&c, json!({})), "nobody waits for this any more");
+    let known = e.post("/v1/known", json!({"source": "pretend:a1", "ids": ["m1", "f1", "new"]}));
+    assert_eq!(known, json!({"m1": "1", "f1": "7"}));
+    assert_eq!(e.post("/v1/known", json!({"source": "nothing", "ids": ["m1"]})), json!({}));
+
+    // it goes on from where it was, and what is not named in a whole reading is gone
+    e.send("PATCH", "/v1/source/pretend:a1", Some(json!({"do": "read"})));
+    let c = call();
+    assert_eq!(c["cursor"], "so far");
+    assert!(answer(&c, json!({"same": ["f1"], "done": "whole"})));
+    e.until("the message to go", |e| e.titles("kettle").is_empty() && e.titles("clock tower") == ["Plan for Sunday"]);
+}

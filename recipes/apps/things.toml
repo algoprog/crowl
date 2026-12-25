@@ -1,0 +1,37 @@
+id = "things"
+name = "Things"
+about = "To-dos and projects, with their notes, checklists and tags"
+apps = ["Things3.app"]
+
+[files]
+macos = [
+  "~/Library/Group Containers/JLMPQHK86H.com.culturedcode.ThingsMac/ThingsData-*/Things Database.thingsdatabase/main.sqlite",
+  "~/Library/Group Containers/JLMPQHK86H.com.culturedcode.ThingsMac/Things Database.thingsdatabase/main.sqlite",
+]
+
+[[read]]
+kind = "task"
+dates = "unix"
+needs = ["TMTask", "TMArea"]
+optional = ["t.deadline", "t.rt1_recurrenceRule"]
+open = "things:///show?id={ext}"
+# type 0 is a to-do, 1 a project, 2 a heading; a rule for repeating is a pattern, not a to-do
+sql = """
+SELECT t.uuid AS ext,
+       t.title AS title,
+       trim(coalesce(t.notes, '') || char(10) ||
+            coalesce((SELECT group_concat(CASE WHEN k.status = 3 THEN '[x] ' ELSE '[ ] ' END || k.title, char(10) ORDER BY k."index")
+                        FROM TMChecklistItem k WHERE k.task = t.uuid), ''), char(10)) AS text,
+       CASE WHEN p.title IS NULL THEN coalesce(a.title, '')
+            ELSE coalesce((SELECT b.title || ' / ' FROM TMArea b WHERE b.uuid = p.area), '') || p.title END AS place,
+       t.creationDate AS created,
+       t.userModificationDate AS modified,
+       CASE t.status WHEN 3 THEN 'done' WHEN 2 THEN 'cancelled' ELSE 'open' END AS extra_status,
+       CASE t.type WHEN 1 THEN 'project' END AS extra_type,
+       CASE WHEN t.deadline > 0 THEN printf('%04d-%02d-%02d', t.deadline >> 16, (t.deadline >> 12) & 15, (t.deadline >> 7) & 31) END AS extra_due,
+       (SELECT group_concat(g.title, ', ') FROM TMTaskTag x JOIN TMTag g ON g.uuid = x.tags WHERE x.tasks = t.uuid) AS extra_tags
+  FROM TMTask t
+  LEFT JOIN TMTask p ON p.uuid = t.project
+  LEFT JOIN TMArea a ON a.uuid = t.area
+ WHERE t.trashed = 0 AND t.type IN (0, 1) AND t.rt1_recurrenceRule IS NULL
+"""
