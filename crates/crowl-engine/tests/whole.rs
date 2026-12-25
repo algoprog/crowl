@@ -316,7 +316,7 @@ fn gives_apps_vectors_and_learns_their_things() {
     e.until("the model", |_| ask("GET", "/v1/status", None).1["meaning"] == "ready");
     let v = ask("GET", "/v1/status", None).1;
     let space = v["vectors"]["model"].as_str().unwrap().to_string();
-    assert!(v["vectors"]["dimensions"] == 64 && space.starts_with("crowl-") && !space.contains("embed"), "{v}");
+    assert!(v["vectors"]["dimensions"] == 64 && v["vectors"]["local"] == true && space.starts_with("crowl-") && !space.contains("embed"), "{v}");
 
     // in OpenAI's form: one or several, for what is searched and for what is found
     let vector = |v: &Value| v["embedding"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect::<Vec<_>>();

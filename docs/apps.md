@@ -124,7 +124,7 @@ More to ask:
 | `POST /v1/item/12/opened` with `{"words": "qui"}` | The user picked it for these words. The next time it comes first |
 | `POST /v1/look` with the bytes of a picture | Gives back `{"picture": "…"}`. Put that in a search, and it finds what looks like it |
 | `POST /v1/wake` | Gets search by meaning ready. Send it when your search field is opened |
-| `GET /v1/status` | How many items there are, how many passages are still to be learned, and whether search by meaning is `ready`, comes `soon` or is `off` |
+| `GET /v1/status` | How many items there are, how many passages are still to be learned, whether search by meaning is `ready`, comes `soon` or is `off`, and whether texts [stay on this computer](#what-keeps-things-apart-and-what-does-not) for it |
 | `DELETE /v1/apps/YOUR-ID` | Leave. Crowl forgets you and all you handed in |
 
 ## Only the vectors
@@ -189,4 +189,5 @@ export class Crowl {
 - With its key an app gets at its own things and nothing else: not at the user's, not at the settings, not at other apps' things.
 - The keys keep honest apps apart. They are no wall against a harmful program that runs as the user. Such a program can read the user's files by itself, Crowl's folder among them.
 - What an app hands in is a copy on this computer, in Crowl's folder. It is deleted when the user shuts the app out, when the app leaves, and after 90 days without a visit.
+- Crowl learns the meaning of texts on this computer, unless the user has it use a server for that. Then your texts go to that server too. `GET /v1/status` tells you: `vectors.local` is `true` when nothing leaves the computer, `false` when it does.
 - The model behind search by meaning is for non-commercial use. This is so for your app's searches and vectors as well: see [Licence](../README.md#licence).

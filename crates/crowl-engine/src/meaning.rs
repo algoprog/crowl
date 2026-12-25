@@ -342,6 +342,12 @@ pub enum Meaning {
     Api(Api),
 }
 
+/// Whether a server runs on this computer.
+fn is_here(address: &str) -> bool {
+    let host = reqwest::Url::parse(address).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
+    host == "localhost" || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|a| a.is_loopback())
+}
+
 impl Meaning {
     /// As the settings say; none when it is off or its files are not here yet.
     pub fn new(c: &config::Meaning, models: &Path, on: tokio::runtime::Handle) -> Result<Option<Meaning>> {
@@ -375,6 +381,13 @@ impl Meaning {
         match self {
             Meaning::Local(l) => l.start.vision.is_some(),
             Meaning::Api(a) => a.pictures,
+        }
+    }
+    /// Whether what it is given stays on this computer.
+    pub fn stays_here(&self) -> bool {
+        match self {
+            Meaning::Local(_) => true,
+            Meaning::Api(a) => is_here(&a.base),
         }
     }
 
@@ -487,4 +500,17 @@ pub fn files(c: &config::Meaning, models: &Path) -> Option<(PathBuf, Option<Path
     let wanted = !c.vision.is_empty() || !c.vision_path.is_empty();
     let vision = at(&c.vision_path, &c.vision);
     (vision.is_some() || !wanted).then_some((model, vision))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn tells_a_server_here_from_one_elsewhere() {
+        for a in ["http://127.0.0.1:8000/v1", "http://localhost:11434/v1", "http://[::1]:8000/v1"] {
+            assert!(super::is_here(a), "{a}");
+        }
+        for a in ["https://api.example.com/v1", "http://192.168.1.4:8000/v1", "http://localhost.example.com/v1", "http://127.0.0.1.example.com/v1", "nonsense", ""] {
+            assert!(!super::is_here(a), "{a}");
+        }
+    }
 }

@@ -559,7 +559,7 @@ impl Engine {
             "passages": passages,
             "learning": if model.is_some() { vectors } else { 0 },
             "meaning": now,
-            "vectors": model.map(|(name, dims)| json!({"model": space(&name), "dimensions": dims})),
+            "vectors": model.map(|(name, dims)| json!({"model": space(&name), "dimensions": dims, "local": meaning.as_ref().is_some_and(|m| m.stays_here())})),
         }))
     }
     pub fn question_vector(&self, r: &Request, patience: Duration) -> Option<Arc<Vec<f32>>> {
