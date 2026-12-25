@@ -149,7 +149,8 @@ fn minds_robots_and_what_pages_ask() {
     // without the pause they would come a few milliseconds apart; on a busy computer one may arrive late, and the next
     // then soon after it
     let whole = *t.last().unwrap() - t[0];
-    assert!(whole >= Duration::from_millis(110) * (t.len() as u32 - 1) && t.windows(2).all(|w| w[1] - w[0] >= Duration::from_millis(50)), "the pause it asks for is kept: {whole:?}");
+    let short = t.windows(2).filter(|w| w[1] - w[0] < Duration::from_millis(50)).count();
+    assert!(whole >= Duration::from_millis(110) * (t.len() as u32 - 1) && short <= 1, "the pause it asks for is kept: {whole:?}, {short} short");
     let why: Vec<String> = b.c.status("t").unwrap().left_out.into_iter().map(|l| l.0).collect();
     assert!(why.iter().any(|w| w.contains("robots.txt")) && why.iter().any(|w| w.contains("not to be indexed")), "{why:?}");
     // a site of one's own

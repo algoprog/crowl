@@ -136,7 +136,7 @@ mod here {
             }
             let (Ok(b), Ok(m)) = (std::fs::read(e.path()), e.metadata()) else { continue };
             if let Some(p) = shortcut(&b) {
-                let last = m.modified().ok().and_then(|t| crate::walk::millis(t));
+                let last = m.modified().ok().and_then(crate::walk::millis);
                 out.insert(p.into(), Use { times: 1, last });
             }
         }

@@ -5,7 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use crowl_apps::Browser;
@@ -116,7 +116,9 @@ impl Place<'_> {
 pub struct Engine {
     pub dir: PathBuf,
     settings: PathBuf,
-    settings_at: Mutex<Option<SystemTime>>,
+    /// What the settings file held when it was last read or written here. Its time would not do: two changes soon after
+    /// one another can have the same.
+    settings_seen: Mutex<Option<Vec<u8>>>,
     pub ix: Index,
     pub tools: Arc<crowl_files::Tools>,
     pub thumbs: Thumbs,
@@ -176,7 +178,7 @@ impl Engine {
         let tools = Arc::new(crowl_files::Tools::find(&[&dir.join("tools"), &beside, &beside.join("tools")]));
         let e = Arc::new(Engine {
             dir: dir.to_path_buf(),
-            settings_at: Mutex::new(modified(&settings)),
+            settings_seen: Mutex::new(std::fs::read(&settings).ok()),
             settings,
             thumbs: Thumbs::new(dir.join("small pictures")),
             ix,
@@ -258,11 +260,11 @@ impl Engine {
     /// Changes some settings, keeps them, and works by them at once. One change waits for the other, so that none is
     /// lost, and what the user has just written into the file by hand counts too.
     pub fn change_settings(self: &Arc<Self>, patch: &Value) -> Result<Arc<Config>> {
-        let mut at = self.settings_at.lock();
-        let now = if modified(&self.settings) == *at { self.ix.config() } else { Arc::new(Config::load(&self.settings).context(BY_HAND)?) };
+        let mut seen = self.settings_seen.lock();
+        let now = if std::fs::read(&self.settings).ok() == *seen { self.ix.config() } else { Arc::new(Config::load(&self.settings).context(BY_HAND)?) };
         let new = now.patched(patch)?;
         new.save(&self.settings)?;
-        *at = modified(&self.settings);
+        *seen = std::fs::read(&self.settings).ok();
         self.apply(new)?;
         Ok(self.ix.config())
     }
@@ -281,12 +283,12 @@ impl Engine {
     }
     /// Takes in what the user changed in the file by hand. What is wrong in it is said, and the old settings stay.
     pub fn reread_settings(self: &Arc<Self>) {
-        let mut at = self.settings_at.lock();
-        let now = modified(&self.settings);
-        if now == *at {
+        let mut seen = self.settings_seen.lock();
+        let now = std::fs::read(&self.settings).ok();
+        if now == *seen {
             return;
         }
-        *at = now;
+        *seen = now;
         match Config::load(&self.settings).and_then(|c| self.apply(c)) {
             Ok(()) => self.tell("settings-error", Value::Null),
             Err(e) => self.tell("settings-error", json!(format!("{BY_HAND}: {}", said(&e)))),
@@ -709,9 +711,6 @@ fn space(name: &str) -> String {
 
 const SESSIONS: &[&str] = &["claude-code", "codex", "hydor", "cursor", "copilot-chat", "gemini-cli", "opencode", "zed", "continue", "lm-studio", "aider"];
 
-fn modified(p: &Path) -> Option<SystemTime> {
-    std::fs::metadata(p).and_then(|m| m.modified()).ok()
-}
 
 /// PDF and Office files met on websites.
 struct Documents {
