@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use crowl_core::source::{Done, Sink};
@@ -71,13 +71,23 @@ pub struct HandedPart {
     pub page: bool,
 }
 
+/// What was handed over makes no item: the mistake is its sender's.
+#[derive(Debug)]
+pub struct Unfit(String);
+impl std::fmt::Display for Unfit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Unfit {}
+
 impl Batch {
     /// Puts all of it into the index.
     pub fn take(self, e: &Engine, out: &mut dyn Sink) -> Result<()> {
         let documents: HashSet<String> = self.items.iter().map(|i| i.file.clone()).filter(|f| !f.is_empty()).collect();
         let (mut pictures, mut files) = (HashMap::new(), HashMap::new());
         for k in self.keep {
-            let bytes = STANDARD.decode(k.data).context("a picture or document that is not Base64")?;
+            let bytes = STANDARD.decode(k.data).map_err(|_| Unfit(format!("“{}” under `keep` is not Base64", k.name)))?;
             if documents.contains(&k.name) {
                 files.insert(k.name, bytes);
             } else {
@@ -131,11 +141,11 @@ impl Batch {
 impl Handed {
     fn found(self, pictures: &HashMap<String, Media>) -> Result<Found> {
         if self.id.is_empty() {
-            bail!("an item without an id");
+            bail!(Unfit("an item without an id".into()));
         }
         let kind = match self.kind.as_str() {
             "" => if self.file.is_empty() { Kind::Note } else { Kind::File },
-            k => Kind::from_id(k).with_context(|| format!("“{k}” is not a kind Crowl knows"))?,
+            k => Kind::from_id(k).ok_or_else(|| Unfit(format!("“{k}” is not a kind Crowl knows. It knows {}.", Kind::ALL.iter().map(|k| k.id()).collect::<Vec<_>>().join(", "))))?,
         };
         let mut parts: Vec<Part> = vec![];
         if !self.text.is_empty() {

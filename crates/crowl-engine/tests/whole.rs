@@ -243,6 +243,12 @@ fn each_app_has_an_index_of_its_own() {
     let v = ask(&e, "GET", "/v1/status", Value::Null).1;
     assert!(v["id"] == "plants" && v["items"] == 2 && v["meaning"] == "off" && v["vectors"].is_null(), "{v}");
 
+    // what makes no item is refused, and it is said why
+    for (batch, why) in [(json!({"items": [{"id": "ivy", "kind": "plant"}]}), "plant"), (json!({"items": [{"title": "Ivy"}]}), "id"), (json!({"keep": [{"name": "ivy.jpg", "data": "%"}]}), "ivy.jpg")] {
+        let (s, v) = ask(&e, "POST", "/v1/ingest/care", batch);
+        assert!(s == 400 && v["error"].as_str().unwrap().contains(why), "{s} {v}");
+    }
+
     // neither sees the other's things
     assert_eq!(e.titles("rent"), ["lease.md"]);
     assert!(e.titles("cactus").is_empty() && found(&search(&e, "lease")).is_empty() && found(&search(&e, "rent")) == ["fern"]);

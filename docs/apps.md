@@ -82,7 +82,7 @@ An item needs an `id`, and a `title` or a `text`. All the rest is up to you: `ki
 - **`done`**: `"whole"` says these are all there are in this collection, and takes out the others. `"part"` leaves the others.
 - **Only what changed**: `POST /v1/known` with `{"source": "entries", "ids": ["7", "8"]}` gives back the `version` of each that is there. Hand in the others, and name the unchanged ones under `same` if you say `"whole"`.
 
-The answer is `{"taken": 1, "warnings": []}`. From then on the item is found by its words. Its meaning is learned in the background, some twenty passages a second.
+The answer is `{"taken": 1, "warnings": []}`. From then on the item is found by its words. Its meaning is learned in the background, some twenty passages a second. An item that Crowl cannot take gets a `400`, and `error` says what is wrong with it.
 
 Send large collections in pieces of a few hundred items. `DELETE /v1/source/NAME` takes out a whole collection.
 

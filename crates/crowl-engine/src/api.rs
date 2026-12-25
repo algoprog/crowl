@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use tokio_stream::wrappers::{BroadcastStream, UnboundedReceiverStream};
 
 use crate::answer::{self, Ask};
-use crate::batch::Batch;
+use crate::batch::{Batch, Unfit};
 use crate::engine::{Engine, Place, Whose};
 use crate::guests::{Guests, Unknown};
 use crate::host::{Around, Listening};
@@ -47,7 +47,14 @@ impl IntoResponse for Wrong {
 impl<T: Into<anyhow::Error>> From<T> for Wrong {
     fn from(e: T) -> Self {
         let e = e.into();
-        Wrong(if e.is::<Unknown>() { StatusCode::UNAUTHORIZED } else { StatusCode::INTERNAL_SERVER_ERROR }, said(&e))
+        let status = if e.is::<Unknown>() {
+            StatusCode::UNAUTHORIZED
+        } else if e.is::<Unfit>() {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
+        Wrong(status, said(&e))
     }
 }
 fn none(what: &str) -> Wrong {
