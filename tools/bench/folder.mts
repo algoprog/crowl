@@ -36,7 +36,7 @@ for (let i = 0; i < N; i++) {
 console.log(`${N} files, ${mb(bytes)}`)
 writeFileSync(join(data, 'settings.json'), JSON.stringify({ files: { folders: [join(at, 'files')], apps: false }, labels: { with: 'off' }, ...(models ? {} : { meaning: { with: 'off' } }) }))
 
-interface Status { items: number; passages: number; reading: boolean; waiting: { words: number; vectors: number }; size: Record<string, number>; model: { state: string; error: string; missing: string[] } }
+interface Status { items: number; passages: number; reading: boolean; waiting: { words: number; vectors: number }; size: Record<string, number>; model: { state: string; error: string } }
 function mb(n: number) { return `${(n / 1e6).toFixed(1)} MB` }
 const sizes = (s: Status) => Object.entries(s.size).filter(x => x[1] > 0).map(([k, v]) => `${k} ${mb(v)}`).join(', ')
 async function start() {

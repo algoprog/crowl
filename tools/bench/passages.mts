@@ -37,7 +37,7 @@ if (!existsSync(join(data, 'settings.json'))) {
 }
 rmSync(join(data, 'engine.json'), { force: true })
 
-interface Status { items: number; passages: number; reading: boolean; waiting: { words: number; vectors: number }; size: Record<string, number>; model: { state: string; error: string; missing: string[] } }
+interface Status { items: number; passages: number; reading: boolean; waiting: { words: number; vectors: number }; size: Record<string, number>; model: { state: string; error: string } }
 const p = spawn(engine, ['--data', data, 'serve'], { stdio: 'ignore', env: { ...process.env, CROWL_KEYS: 'here' } })
 const ended = new Promise<unknown>(go => p.once('exit', go))
 for (const s of ['SIGINT', 'SIGTERM'] as const) process.once(s, () => { p.kill('SIGTERM'); clean(); process.exit(1) })

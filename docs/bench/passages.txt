@@ -1,0 +1,32 @@
+nDCG@10 is 1 when the right document comes first for every question, and 0 when it is never among the first ten.
+"learned" is the time the model took over all passages, "index" what texts, words and vectors take on the disk.
+
+Meetings (QMSum): 150 documents, 1156 questions
+ letters  passages  by words  by meaning  by both   learned     index
+     700     16799    0.7877      0.5520   0.7942     281 s    9.2 MB
+    1400      9505    0.8047      0.5319   0.8232     239 s    6.7 MB
+    2800      5461    0.8225      0.5101   0.8376     240 s    5.4 MB
+
+Books and films (NarrativeQA): 25 documents, 721 questions
+ letters  passages  by words  by meaning  by both   learned     index
+     700     17132    0.7590      0.8826   0.8988     292 s   10.9 MB
+    1400      9326    0.7732      0.8840   0.9001     246 s    8.2 MB
+    2800      4869    0.7828      0.8853   0.9013     250 s    6.6 MB
+
+The differences against 1400 letters, with the range that holds them 95 times in 100 (documents drawn again and again), and p
+corrected for the four comparisons (Holm):
+  by both
+    meetings   700  -0.0290  (-0.0449 to -0.0137)  p 0.0018
+    meetings  2800  +0.0144  (+0.0015 to +0.0276)  p 0.0937
+       books   700  -0.0013  (-0.0088 to +0.0062)  p 1.0000
+       books  2800  +0.0012  (-0.0125 to +0.0142)  p 1.0000
+  by words
+    meetings   700  -0.0169  (-0.0298 to -0.0049)  p 0.0308
+    meetings  2800  +0.0178  (+0.0047 to +0.0315)  p 0.0315
+       books   700  -0.0141  (-0.0280 to -0.0007)  p 0.1194
+       books  2800  +0.0096  (+0.0003 to +0.0196)  p 0.1194
+  by meaning
+    meetings   700  +0.0202  (+0.0049 to +0.0355)  p 0.0422
+    meetings  2800  -0.0217  (-0.0389 to -0.0047)  p 0.0423
+       books   700  -0.0014  (-0.0099 to +0.0073)  p 1.0000
+       books  2800  +0.0013  (-0.0134 to +0.0163)  p 1.0000

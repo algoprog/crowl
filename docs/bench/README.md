@@ -7,11 +7,18 @@ On a Mac with an M2 Pro (10 cores, 16 GB), 24 and 25 December 2026, while other 
 | `hybrid.txt` | How good and how quick searching is: by words, by meaning, and by both |
 | `bits-….txt` | What is lost when vectors are kept in fewer bits, or with fewer numbers |
 | `embedding.txt`, `picture-budget.txt` | The model in 4 bits beside the original, and how finely it looks at pictures |
+| `passages.txt` | How long the passages should be that long documents are cut into |
 | `speed.txt` | One comparison with very many vectors |
 | `folder.txt` | A folder of text files, from the first look to the search |
 | `idle.txt` | What Crowl uses while it waits |
 
-How long passages of a long document should be (`indexing.passage`) has not been measured yet.
+`hybrid.txt` is older than a change in how long questions are compared by words. Through the whole engine, that change took
+the nDCG@10 by words from 0.5311 to 0.8015 for meetings (QMSum) and from 0.6422 to 0.6509 for SciFact. For NFCorpus and
+2WikiMultihopQA it changed nothing.
+
+**The length of passages** (`indexing.passage`) stays at 1,400 letters. With 700, meetings were found less often. With 2,800,
+meetings were found a little more often, but that may be chance, and books just as often. Longer passages also give an answer
+twice as much to read. Both sets are long documents and were only asked for the right document, not for the right place in it.
 
 ## The test sets
 
@@ -22,6 +29,9 @@ How long passages of a long document should be (`indexing.passage`) has not been
   Two captions of each photo are the questions. The set has to be written the way BEIR does it: each photo is a line of
   `corpus.jsonl` with an `_id` and a `picture` (its path), each caption a line of `queries.jsonl` with an `_id` and a
   `text`, and `qrels/test.tsv` says which belong together.
+- **Meetings** (QMSum, 150 of its 197 documents) and **books and films** (NarrativeQA, 25 of its 355 documents) from
+  [LongEmbed](https://huggingface.co/datasets/dwzhu/LongEmbed) at `10039a580487dacecf79db69166e17ace3ede392`: its folders
+  `qmsum` and `narrativeqa`, each with `corpus.jsonl`, `queries.jsonl` and `qrels.jsonl`.
 
 ## Measuring again
 
@@ -31,5 +41,7 @@ cargo run --release -p crowl-core --example hybrid -- SET VECTORS
 cargo run --release -p crowl-core --example bits -- SET VECTORS
 cargo run --release -p crowl-core --example speed -- ROWS BITS
 cargo bench -p crowl-files --bench speed                    # reading files and pictures
-node tools/bench/folder.mts 35000 SCIFACT/corpus.jsonl NFCORPUS/corpus.jsonl   # after: cargo build --release -p crowl-engine
+# after: cargo build --release -p crowl-engine
+node tools/bench/folder.mts 35000 SCIFACT/corpus.jsonl NFCORPUS/corpus.jsonl
+DOCS=150 MODELS=FOLDER node tools/bench/passages.mts QMSUM 1400      # the folder with the three files of the model
 ```
