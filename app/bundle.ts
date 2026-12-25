@@ -10,6 +10,8 @@ import { dirname, join, relative } from 'node:path'
 const root = join(import.meta.dirname, '..'), to = join(import.meta.dirname, 'bundle')
 const here = /^host: (.*)$/m.exec(execFileSync('rustc', ['-vV'], { encoding: 'utf8' }))![1]!
 const target = process.argv[2] ?? here
+/** Windows has one of its own. Git's may come first there, and takes the "D:" of a path for another computer. */
+const tar = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar'
 
 /** Built by github.com/bblanchon/pdfium-binaries, without what would run scripts in a PDF. */
 const PDFIUM = 'chromium/8230'
@@ -82,7 +84,7 @@ async function pdfium(): Promise<string[]> {
   if (createHash('sha256').update(readFileSync(kept)).digest('hex') !== sum) { rmSync(kept); throw new Error('The PDF library is not the one that was expected.') }
   const at = mkdtempSync(join(tmpdir(), 'pdfium-'))
   try {
-    execFileSync('tar', ['-xzf', kept, '-C', at])
+    execFileSync(tar, ['-xzf', kept, '-C', at])
     cpSync(join(at, file), join(to, 'engine', file.split('/').at(-1)!))
     return readdirSync(join(at, 'licenses')).map(f => `${f}\n\n${readFileSync(join(at, 'licenses', f), 'utf8').replace(/\r/g, '').trim()}`)
   } finally { rmSync(at, { recursive: true }) }
