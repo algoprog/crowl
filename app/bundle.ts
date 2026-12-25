@@ -112,7 +112,7 @@ rmSync(to, { recursive: true, force: true })
 mkdirSync(join(to, 'engine'), { recursive: true })
 mkdirSync(join(to, 'licences'))
 // Microsoft's runtime goes into the engine: a new Windows comes without it
-const env = target.endsWith('-msvc') ? { ...process.env, RUSTFLAGS: `${process.env.RUSTFLAGS ?? ''} -C target-feature=+crt-static`.trim(), LLAMA_STATIC_CRT: '1' } : process.env
+const env = target.endsWith('-msvc') ? { ...process.env, RUSTFLAGS: `${process.env.RUSTFLAGS ?? ''} -C target-feature=+crt-static`.trim(), LLAMA_STATIC_CRT: '1', CMAKE_MSVC_RUNTIME_LIBRARY: 'MultiThreaded' } : process.env
 execFileSync('cargo', ['build', '--release', '--locked', '-p', 'crowl-engine', ...(target === here ? [] : ['--target', target])], { cwd: root, stdio: 'inherit', env })
 const engine = target.includes('windows') ? 'crowl-engine.exe' : 'crowl-engine'
 cpSync(join(root, 'target', target === here ? '' : target, 'release', engine), join(to, 'engine', engine))

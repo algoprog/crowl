@@ -4,7 +4,7 @@ mod make;
 
 use crowl_core::config::Indexing;
 use crowl_core::{Kind, Media, Part};
-use crowl_files::{Limits, Tools, read_bytes, read_file};
+use crowl_files::{Limits, Tools, read_bytes};
 use make::*;
 
 const PASSWORD: &str = "It is protected with a password, so it is found by its name only.";
@@ -328,6 +328,7 @@ fn damaged_files_do_no_harm() {
 #[test]
 #[cfg(target_os = "macos")]
 fn files_written_by_the_macs_own_tools() {
+    use crowl_files::read_file;
     let d = tempfile::tempdir().unwrap();
     let html = d.path().join("letter.html");
     std::fs::write(&html, "<html><head><meta charset=utf-8><title>The harbour letter</title></head><body><h1>Harbour</h1><p>Größe, Καλημέρα and “quotes”.</p><table><tr><td>Tiles</td><td>40</td></tr></table></body></html>").unwrap();

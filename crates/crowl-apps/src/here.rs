@@ -93,7 +93,7 @@ impl Here {
         let Ok(below) = full.strip_prefix(&self.home) else {
             return if self.made_up { vec![] } else { matching(&full.to_string_lossy()) };
         };
-        matching(&format!("{}{}{}", glob::Pattern::escape(&self.home.to_string_lossy()), std::path::MAIN_SEPARATOR, below.to_string_lossy()))
+        matching(&format!("{}{}{}", glob::Pattern::escape(&self.home.to_string_lossy()), std::path::MAIN_SEPARATOR, either_case(&below.to_string_lossy())))
     }
 
     /// An app that is on this Mac, by the name of its bundle ("Things3.app"). It asks nothing of the user.
@@ -149,6 +149,16 @@ impl Here {
         }
         if places.iter().any(|p| !self.find(p).is_empty()) { Access::Ready } else { Access::Absent }
     }
+}
+
+/// Linux tells "Slack" from "slack", and `glob` asks it for each name of a pattern that has no sign in it. With a letter
+/// in brackets it looks through the folder instead, and lets either case pass.
+fn either_case(pattern: &str) -> String {
+    let one = |name: &str| match name.find(|c: char| c.is_ascii_alphabetic()) {
+        Some(i) if !name.contains(['*', '?', '[']) => format!("{}[{}]{}", &name[..i], &name[i..=i], &name[i + 1..]),
+        _ => name.to_string(),
+    };
+    if cfg!(target_os = "linux") { pattern.split('/').map(one).collect::<Vec<_>>().join("/") } else { pattern.into() }
 }
 
 fn matching(pattern: &str) -> Vec<PathBuf> {

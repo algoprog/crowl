@@ -5,7 +5,7 @@ mod make;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crowl_core::{Media, Part};
+use crowl_core::Media;
 use crowl_core::config::Indexing;
 use crowl_files::{Limits, Tools, look, marks, read_bytes, read_file, serve_if_asked, shut_in, to_keep, webp};
 use make::*;
@@ -145,7 +145,7 @@ fn main() {
             assert!(x.warning.is_none() && !x.parts.is_empty(), "{name}: {:?}", x.warning);
             assert_eq!((&x.kind, &x.title, &x.author, &x.people, x.created, &x.extra, &x.parts, &x.keep), (&y.kind, &y.title, &y.author, &y.people, y.created, &y.extra, &y.parts, &y.keep), "{name}");
             for p in &x.parts {
-                if let Part::Picture { media: m @ (Media::File(_) | Media::PdfPage(..)), .. } = p {
+                if let crowl_core::Part::Picture { media: m @ (Media::File(_) | Media::PdfPage(..)), .. } = p {
                     assert_eq!(look(m, d.path(), 360, &kept_out).unwrap(), look(m, d.path(), 360, &tools()).unwrap(), "{name}");
                 }
             }
