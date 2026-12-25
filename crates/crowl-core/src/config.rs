@@ -138,7 +138,7 @@ settings! {
         with: String = "local".into(),
         /// Files on Hugging Face, for "local". After an @ stands the exact version, so that what is fetched is what was
         /// tried; without it, the newest.
-        repo: String = "jinaai/jina-embeddings-v5.1-omni-nano-retrieval-GGUF@fbcdcb97d78ff915f4c0a797a47677607f8aae00".into(),
+        repo: String = "algoprog/jina-embeddings-v5.1-omni-nano-retrieval-Q4-GGUF@cbd2b40acb89802f18d2c696ea72eaecccc28277".into(),
         model: String = "jina-embeddings-v5.1-omni-nano-retrieval-Q4_K_M.gguf".into(),
         vision: String = "jina-embeddings-v5.1-omni-nano-retrieval-vision-mmproj-F16.gguf".into(),
         /// Or files already on this computer.

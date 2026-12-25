@@ -18,5 +18,5 @@ Crowl is also available under other terms, such as a commercial license, from Ch
 (https://algoprog.com).
 
 Models are not part of Crowl. The default embedding model, jina-embeddings-v5.1-omni-nano by Jina AI,
-is licensed CC BY-NC 4.0 (non-commercial use). Crowl downloads it to the user's computer after showing
-that licence; another model can be set in Settings.
+is licensed CC BY-NC 4.0 (non-commercial use). Crowl downloads it to the user's computer when it first
+starts; another model can be named in settings.json.

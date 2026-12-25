@@ -73,4 +73,4 @@ How the code is written is in [docs/style.md](docs/style.md).
 
 Crowl is free software under the [GNU AGPL, version 3](LICENSE), with the additional terms in [NOTICE](NOTICE). It is also available under other terms, such as a commercial licence.
 
-The model behind the search by meaning is not part of Crowl: Crowl downloads it by itself when it first starts. It is by Jina AI and for non-commercial use ([CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)). For business use, ask Jina AI for a licence, or name another model under `meaning` in `settings.json`.
+The model behind the search by meaning is not part of Crowl: Crowl downloads it by itself when it first starts, from [an unchanged copy](https://huggingface.co/algoprog/jina-embeddings-v5.1-omni-nano-retrieval-Q4-GGUF). It is by [Jina AI](https://huggingface.co/jinaai/jina-embeddings-v5.1-omni-nano-retrieval) and for non-commercial use ([CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)). For business use, ask Jina AI for a licence, or name another model under `meaning` in `settings.json`.
