@@ -204,6 +204,8 @@ function answer(): void {
 function around(): void {
   let last = ''
   const look = () => {
+    // it ends: the windows go before the clock does
+    if (state.quitting) return
     const a = { on_battery: powerMonitor.isOnBatteryPower(), idle: powerMonitor.getSystemIdleTime(), locked: powerMonitor.getSystemIdleState(60) === 'locked', open: search.win.isVisible() }
     const now = JSON.stringify({ ...a, idle: a.idle > 120 })
     if (now === last) return
