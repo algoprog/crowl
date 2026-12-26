@@ -374,7 +374,7 @@ impl Vectors {
         Some(Question { middle: ((1u32 << bits) - 1) as f32 / 2.0 * whole.sum, worth: (0..bits).map(|l| (1u32 << (bits - 1 - l)) as f32).collect(), whole, first, count: counter() })
     }
 
-        /// Gives the room made ahead back to the disk, and first closes the gaps removals left, when they are worth it.
+    /// Gives the room made ahead back to the disk, and first closes the gaps removals left, when they are worth it.
     /// Says whether it did.
     pub fn tidy(&self) -> Result<bool> {
         let mut f = self.inner.write();
@@ -431,7 +431,7 @@ impl Question {
 
 impl Files {
     /// All rows that `allow` lets through, compared by `like`. Of rows of one item that lie side by side the best `N`.
-    fn scan<const N: usize>(&self, k: usize, allow: &(dyn Fn(u32) -> bool + Sync), like: &(dyn Fn(usize, &Row) -> Hit + Sync)) -> Found {
+    fn scan<const N: usize>(&self, k: usize, allow: &(dyn Fn(u32) -> bool + Sync), like: &(impl Fn(usize, &Row) -> Hit + Sync)) -> Found {
         let blocks = self.rows.div_ceil(BLOCK);
         let [texts, pictures] = (0..blocks)
             .into_par_iter()

@@ -23,3 +23,20 @@ By kind, of the 511        F1    pages
   listing                 0.759     40
 
 On a Mac with an M2 Pro whose cores were all busy with other things: 5 ms a page of 90 KB, 8 ms a page of 270 KB, on one core.
+
+How long pages take that need a browser, in ms a page: made-up pages of a website on this computer that answers each request
+after 20 ms, as if from the internet. Pages that "build themselves" are empty until their own code has fetched the text; the
+others have it in them. Small programs opened them the way Crowl does. The middle one of six rounds of 12 pages (windows) or
+nine of 40 (Obscura), 26 December 2026.
+
+                                       build themselves               have their text
+                                    one by one   several at once   one by one   several at once
+Hidden window, Crowl 0.1.0                 850     430 (two)              712     359 (two)
+Hidden window, Crowl 0.2.0                 455     227 (two)              335     175 (two)
+Obscura 0.2.9, a new one for each page     130      33 (four)              45      12 (four)
+Obscura kept running                       103      25 (four)              34       9 (four)
+
+Pages that have their text are read without a browser, so those columns only show what opening one costs. Crowl opens two at a
+time, and asks a website for no more than four pages a second unless told otherwise: with pages as light as these the window
+now keeps up with that by itself. Obscura kept running would save some 25 ms a page. A new one for each page leaves nothing
+behind of the last, so Crowl stays with that.

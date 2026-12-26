@@ -173,10 +173,13 @@ pub(crate) fn moments(src: &Src, r: &mut Read, cx: &Ctx) {
         r.note("width", film.width);
         r.note("height", film.height);
     }
-    let mut said = Said::default();
+    let (mut said, mut read) = (Said::default(), cx.ix.read_pictures);
     for (at, screen) in film.moments {
         let place = format!("at {}", clock(at as f64 / 1000.0));
-        let text = if cx.ix.read_pictures { said.first(&words(src, at, screen, cx)) } else { String::new() };
+        let text = if read { words(src, at, screen, cx) } else { Some(String::new()) };
+        // what does not open a second time is not asked for a hundred times
+        read &= text.is_some();
+        let text = said.first(&text.unwrap_or_default());
         r.parts.push(Part::Picture { media: Media::Moment(path.clone(), at), place: place.clone(), words: shortened(&md::plain(&text), 400), page: false });
         // a title belongs to its picture; a slide full of text is worth finding by itself
         if text.len() >= 120 {
@@ -185,13 +188,13 @@ pub(crate) fn moments(src: &Src, r: &mut Read, cx: &Ctx) {
     }
 }
 
-/// The words a film shows at a time.
-fn words(src: &Src, at: u32, screen: bool, cx: &Ctx) -> String {
-    let Ok(img) = frame(src, at, WORDS, &cx.ix.speed, cx.tools) else { return String::new() };
+/// The words a film shows at a time. None when that cannot be opened.
+fn words(src: &Src, at: u32, screen: bool, cx: &Ctx) -> Option<String> {
+    let img = frame(src, at, WORDS, &cx.ix.speed, cx.tools).ok()?;
     let mut lines = picture::lines_in(&img, &cx.ix.speed, cx.tools).unwrap_or_default();
     // leaves and shadows are taken for letters now and then
     lines.retain(|l| l.sure >= 0.4 && l.text.chars().filter(|c| c.is_alphanumeric()).count() > 1);
-    if screen { layout::text_of(layout::from_picture(1, &lines, img.dimensions()), cx.tools.limits.text) } else { picture::as_text(&picture::in_order(lines)) }
+    Some(if screen { layout::text_of(layout::from_picture(1, &lines, img.dimensions()), cx.tools.limits.text) } else { picture::as_text(&picture::in_order(lines)) })
 }
 
 /// What was to be read so far: a slide stays for minutes, and says the same each time.

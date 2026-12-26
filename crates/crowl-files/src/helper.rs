@@ -163,8 +163,12 @@ impl Worker {
                     return;
                 }
             }
-            // it ended by itself: the system keeps it in its list until somebody asks how
-            let _ = own.lock().wait();
+            // it ended by itself, or says what nobody understands: of no use any more. The system keeps it in its list
+            // until somebody asks how it ended
+            drop(tell);
+            let mut c = own.lock();
+            let _ = c.kill();
+            let _ = c.wait();
         })?;
         Ok(Worker { child, to, from, pace: pace.into(), open, used: 0, since: Instant::now() })
     }

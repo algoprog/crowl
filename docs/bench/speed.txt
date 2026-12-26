@@ -21,3 +21,10 @@ quick, a tenth let through: 3.9 ms
 all bits of all : 6.3 ms (median), 14.3 ms (slowest)
 quick first look: 3.6 ms (median), 4.6 ms (slowest); same first 10: 1.000, same first 100: 0.999
 quick, a tenth let through: 1.6 ms
+
+Version 0.2.0, which also keeps apart how much alike the parts of one item are: as much work as before. Counted by the
+processor itself, 300,000 rows in 2 bits, cycles a row (0.1.0 in brackets), 26 December 2026:
+all bits of all: 261 (242), quick first look: 137 (136), quick, a tenth let through: 59 (67)
+With six passages an item: 253 (240), 132 (135), 40 (48)
+With all cores busy with other things, a million rows took 7.3 ms (6.7 ms) in the quick first look, and all bits 13.3 ms
+(12.4 ms): the best of four rounds, both programs in turns.

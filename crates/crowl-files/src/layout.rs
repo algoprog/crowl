@@ -73,6 +73,16 @@ pub(crate) struct Line {
 /// At the end of a line: its last word goes on in the next one.
 const CUT: char = '\u{2}';
 
+pub(crate) fn is_hyphen(c: char) -> bool {
+    matches!(c, '-' | '\u{ad}' | '\u{2010}' | '¬')
+}
+
+/// Whether the last word of a line goes on in the next one, by its hyphen.
+pub(crate) fn ends_cut(line: &str) -> bool {
+    let mut back = line.chars().rev();
+    back.next().is_some_and(is_hyphen) && back.next().is_some_and(char::is_alphabetic)
+}
+
 impl Line {
     fn text(&self) -> String {
         self.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
@@ -185,7 +195,7 @@ impl Lines {
 
     /// Only the words of each line.
     pub fn texts(self) -> Vec<String> {
-        self.done().iter().map(Line::text).collect()
+        self.done().iter().map(|l| l.text().replace(CUT, "-")).collect()
     }
 
     /// All lines, those that only came in pieces put together.
@@ -232,6 +242,11 @@ impl Lines {
         });
         out.retain(|l| !l.words.is_empty());
         big_first_letters(&mut out);
+        // not every hyphen at the end of a line is told as such, and in a picture none is
+        for w in out.iter_mut().filter_map(|l| l.words.last_mut()).filter(|w| ends_cut(&w.text)) {
+            w.text.pop();
+            w.text.push(CUT);
+        }
         out
     }
 }
@@ -1470,20 +1485,31 @@ fn is_numbered(rows: &[Vec<String>]) -> bool {
     rows[0].len() == 2 && (all(0) && long(1) || rows.iter().map(|r| r[1].as_str()).filter(|c| !c.is_empty()).all(|c| c.starts_with('(') && c.ends_with(')') && c.len() < 9) && long(0))
 }
 
-/// Words cut at the end of a line: with their hyphen where both halves are words here and the whole is not.
+/// "before- and afterwards" is two words, each with a part they share.
+const AND: &[&str] = &["and", "or", "und", "oder", "bzw", "et", "ou", "och", "og", "eller", "y", "e", "o", "i", "oraz", "lub", "nebo", "és"];
+
+/// Words cut at the end of a line, made whole: with their hyphen where it is theirs. `words` says how often each word
+/// is in the document.
 fn mended(s: &str, words: &HashMap<String, u32>) -> String {
+    let seen = |w: &str| words.get(w).copied().unwrap_or(0);
     let mut out = String::with_capacity(s.len());
     let mut parts = s.split(CUT).peekable();
     while let Some(p) = parts.next() {
         out.push_str(p);
-        if let Some(n) = parts.peek() {
-            let a: String = p.chars().rev().take_while(|c| c.is_alphanumeric()).collect::<Vec<_>>().into_iter().rev().collect::<String>().to_lowercase();
-            let b: String = n.trim_start().chars().take_while(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
-            let seen = |w: &str| words.contains_key(w);
-            if !seen(&format!("{a}{b}")) && a.len() > 2 && b.len() > 2 && words.get(&a).copied().unwrap_or(0) > 1 && words.get(&b).copied().unwrap_or(0) > 1 || n.trim_start().starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit()) {
-                out.push('-');
-            }
-        }
+        let Some(n) = parts.peek() else { break };
+        let a: String = p.chars().rev().take_while(|c| c.is_alphanumeric()).collect::<Vec<_>>().into_iter().rev().collect();
+        let b: String = n.chars().take_while(|c| c.is_alphanumeric()).collect();
+        let (low, next) = (a.to_lowercase(), b.to_lowercase());
+        let whole = seen(&format!("{low}{next}")) > 0;
+        let address = p.split_whitespace().next_back().is_some_and(|w| w.contains("://") || w.starts_with("www.") || w.contains('@'));
+        out.push_str(match () {
+            _ if AND.contains(&next.as_str()) && !whole => "- ",
+            // nothing goes on, "X-ray", "south-West", "COVID-19"
+            _ if b.is_empty() || b.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit()) || a.ends_with(char::is_uppercase) || address => "-",
+            // both are words here, and the whole is not
+            _ if low.len() > 2 && next.len() > 2 && seen(&low) > 1 && seen(&next) > 1 && !whole => "-",
+            _ => "",
+        });
     }
     out
 }
@@ -1621,6 +1647,17 @@ mod tests {
             [(60.0, y, 10.0, r.0), (200.0, y, 10.0, r.1), (280.0, y, 10.0, r.2)]
         }).collect();
         assert_eq!(page(&all, &[]), "| Heron | 42 | 7 |\n| --- | --- | --- |\n| Grey Seal | 118 | 31 |\n| Tern | 9 | 12 |");
+    }
+
+    #[test]
+    fn hyphens_that_are_not_told_as_such() {
+        let all = text(50.0, 100.0, &["The harbour master says that the har-", "bour is closed for boats with an X-", "ray on board, before- and after-", "wards, see https://example.org/on-", "land. Mend the stairs and the pre-", "and post-war walls by March, or -", "says the council - pay the COVID-", "19 bill of the long-term park-"]);
+        assert_eq!(
+            page(&all, &[]),
+            "The harbour master says that the harbour is closed for boats with an X-ray on board, before- and afterwards, see https://example.org/on-land. Mend the stairs and the pre- and post-war walls by March, or - says the council - pay the COVID-19 bill of the long-term park-"
+        );
+        // "et" is a word of its own in other languages
+        assert_eq!(page(&text(50.0, 100.0, &["One ticket is for one boat. No tick-", "et is given back on board of a boat."]), &[]), "One ticket is for one boat. No ticket is given back on board of a boat.");
     }
 
     #[test]

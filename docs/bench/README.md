@@ -36,6 +36,7 @@ twice as much to read. Both sets are long documents and were only asked for the 
 - **Meetings** (QMSum, 150 of its 197 documents) and **books and films** (NarrativeQA, 25 of its 355 documents) from
   [LongEmbed](https://huggingface.co/datasets/dwzhu/LongEmbed) at `10039a580487dacecf79db69166e17ace3ede392`: its folders
   `qmsum` and `narrativeqa`, each with `corpus.jsonl`, `queries.jsonl` and `qrels.jsonl`.
+- **Documents, scans, web pages and films** are named in `documents.txt`, `web-pages.txt` and `films.txt`.
 
 ## Measuring again
 

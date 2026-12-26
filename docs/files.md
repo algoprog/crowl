@@ -30,7 +30,8 @@ nothing in a file is run.
 
 The text of documents is kept as Markdown, with its headings, lists and tables. So a long document is cut where a part of
 it begins, a row of a table keeps the names of its columns, and the preview shows both as they were. In a PDF, where
-nothing says what is a heading or a table, Crowl sees it from where the letters stand and how large they are.
+nothing says what is a heading or a table, Crowl sees it from where the letters stand and how large they are. Words split
+at the end of a line are put together again, in scans too.
 
 Pictures found inside documents and mails are kept in the index as small copies. Pictures that are files of their own,
 PDF files and videos are looked at where they are, so only the tiny ones for lists are kept.

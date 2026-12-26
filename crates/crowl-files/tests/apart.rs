@@ -205,6 +205,14 @@ fn main() {
     let r = read_bytes(&all[0].1, "a.docx", "", &slow, &ix).unwrap();
     assert!(t.elapsed().as_secs() < 10 && r.warning.as_deref() == Some("It took too long to read, so it is found by its name only."), "{:?}", r.warning);
     ok("a helper that hangs is ended");
+    if cfg!(unix) {
+        // twelve empty bytes are a message, but not one of ours
+        let odd = Tools::new(None, program(&[], &["/bin/sh", "-c", "head -c 12 /dev/zero; exec sleep 60"])).limited(Limits { seconds: 30, ..Default::default() });
+        let t = Instant::now();
+        let r = read_bytes(&all[0].1, "a.docx", "", &odd, &ix).unwrap();
+        assert!(t.elapsed().as_secs() < 15 && r.parts.is_empty() && r.warning.is_some(), "{:?} after {:?}", r.warning, t.elapsed());
+        ok("a helper that talks nonsense is ended");
+    }
 
     // a workbook with one cell at each far end: its reader makes room for all between
     let far = {

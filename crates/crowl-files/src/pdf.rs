@@ -13,7 +13,7 @@ use pdfium_render::prelude::{Pdfium, PdfiumLibraryBindings, PdfiumLibraryBinding
 use crate::Res;
 use crate::cards::when;
 use crate::figures::{Figures, Piece, What, without_repeated};
-use crate::layout::{Area, Laid, Letter, Lines, Sheet, blocks, is_right_to_left, levelled, straighten, written};
+use crate::layout::{Area, Laid, Letter, Lines, Sheet, blocks, is_hyphen, is_right_to_left, levelled, straighten, written};
 use crate::marks::{Letters, Wanted};
 use crate::read::{Ctx, Read, Src, Trouble, locked, shortened};
 use crate::signs::{accented, drawn_as_one, guessed, meant};
@@ -734,17 +734,34 @@ pub(crate) fn find(src: &Src, n: u32, words: &[String], tools: &Tools) -> Res<(V
     let _t = End(|| unsafe { l.FPDFText_ClosePage(t) });
     let mut letters = Letters::default();
     let (mut line, mut cut) = (0, false);
-    for i in 0..unsafe { l.FPDFText_CountChars(t) }.clamp(0, 2_000_000) {
-        let c = char::from_u32(unsafe { l.FPDFText_GetUnicode(t, i) }).unwrap_or('\u{fffd}');
+    let all: Vec<char> = (0..unsafe { l.FPDFText_CountChars(t) }.clamp(0, 2_000_000)).map(|i| char::from_u32(unsafe { l.FPDFText_GetUnicode(t, i) }).unwrap_or('\u{fffd}')).collect();
+    // a hyphen at the end of a line that is not told as such goes too, with the ends of lines around it: alone in its
+    // piece of text it may even be told to stand on a line of its own
+    let mut gone = vec![false; all.len()];
+    let new_line = |c: &char| matches!(c, '\r' | '\n');
+    let touch = |a: usize, b: usize| {
+        let (mut x0, mut x1, mut y0, mut y1, mut p, mut q) = (0.0, 0.0, 0.0, 0.0, (0.0, 0.0), (0.0, 0.0));
+        let known = unsafe { l.FPDFText_GetCharBox(t, a as i32, &mut x0, &mut x1, &mut y0, &mut y1) != 0 && l.FPDFText_GetCharOrigin(t, a as i32, &mut p.0, &mut p.1) != 0 && l.FPDFText_GetCharOrigin(t, b as i32, &mut q.0, &mut q.1) != 0 };
+        known && f64::hypot(p.0 - q.0, p.1 - q.1) < 1.3 * f64::max(x1 - x0, y1 - y0)
+    };
+    for i in (1..all.len()).filter(|i| is_hyphen(all[*i])) {
+        let on = i + 1 + all[i + 1..].iter().take_while(|c| new_line(c)).count();
+        let from = all[..i].iter().rposition(|c| !new_line(c)).filter(|f| all[*f].is_alphabetic() && (f + 1 == i || touch(*f, i)));
+        if let Some(from) = from.filter(|_| on > i + 1 && all.get(on).is_some_and(|c| c.is_alphanumeric())) {
+            gone[from + 1..on].fill(true);
+        }
+    }
+    for (i, &c) in all.iter().enumerate() {
         // a word cut at the end of a line goes on in the next one, often without a sign of the new line
         line += matches!(c, '\n' | '\u{2}' | '\u{fffe}') as u32;
         match c {
+            _ if gone[i] => {}
             '\u{2}' | '\u{fffe}' => cut = true,
             '\r' | '\n' if cut => {}
             '\0' => {}
             _ => {
                 cut = false;
-                letters.push(c, line, i as usize);
+                letters.push(c, line, i);
             }
         }
     }

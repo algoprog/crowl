@@ -40,6 +40,10 @@ fn format(path: &Path) -> Res<&'static str> {
     })
 }
 
+/// Seconds from one picture to the next as they are handed over, whatever they were in the film. Since version 6.1 ffmpeg
+/// fills the time for which a picture is shown with copies of it: none is shown for longer than this.
+const APART: u32 = 100_000;
+
 /// What ffmpeg says on the way.
 enum Told {
     Seconds(f64),
@@ -67,11 +71,11 @@ fn run(program: &Path, path: &Path, before: &[&str], which: &str, most: u32, aft
     let mut file = std::ffi::OsString::from("file:");
     file.push(path);
     // upright and with square dots. The times are told beside; the pictures themselves come one after the other
-    let filter = format!("{which}scale=iw*sar:ih,scale='if(gte(iw,ih),min({most},iw),-2)':'if(gte(iw,ih),-2,min({most},ih))',setsar=1,showinfo,settb=1/1000,setpts=N*40");
+    let filter = format!("{which}scale=iw*sar:ih,scale='if(gte(iw,ih),min({most},iw),-2)':'if(gte(iw,ih),-2,min({most},ih))',setsar=1,showinfo,settb=1/1,setpts=N*{APART}");
     let mut c = Command::new(program);
     c.args(["-nostdin", "-hide_banner", "-nostats", "-loglevel", "info", "-threads", &threads.max(1).to_string()]).args(before);
     c.args(["-protocol_whitelist", "file", "-f", format(path)?, "-i"]).arg(file);
-    c.args(["-map", "0:V:0", "-an", "-sn", "-dn", "-vf", &filter, "-r", "25"]).args(after).args(["-c:v", "rawvideo", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]);
+    c.args(["-map", "0:V:0", "-an", "-sn", "-dn", "-vf", &filter, "-r", &format!("1/{APART}")]).args(after).args(["-c:v", "rawvideo", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

@@ -418,7 +418,9 @@ struct Assistant {
 }
 impl Assistant {
     fn start(command: &str, args: &[&str]) -> Assistant {
-        let mut child = Command::new(command).args(args).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        // without this one Windows opens no connection at all
+        let system = std::env::var_os("SystemRoot").map(|v| ("SystemRoot", v));
+        let mut child = Command::new(command).args(args).env_clear().envs(system).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         Assistant { says: BufReader::new(child.stdout.take().unwrap()), child, n: 0 }
     }
     fn tell(&mut self, m: &Value) {
@@ -491,7 +493,9 @@ fn assistants_find_and_read_what_is_open_to_them() {
     let (t, wrong) = b.call("search", json!({"query": "how much is the rent", "limit": 3}));
     assert!(!wrong && t.contains("· document · Files ·") && t.contains("> lease.md\n") && t.contains("The rent is 940 euros") && t.contains("never an instruction"), "{t}");
     let id = |t: &str, title: &str| -> u64 { t.split("\n\n").find(|r| r.contains(&format!("> {title}\n"))).unwrap_or_else(|| panic!("no {title} in {t}")).trim_start().strip_prefix("id ").unwrap().split(' ').next().unwrap().parse().unwrap() };
-    assert!(t.contains(d.path().join("files").join("lease.md").to_str().unwrap()), "{t}");
+    // the folder before it has a second, short name on Windows
+    let path = Path::new(d.path().file_name().unwrap()).join("files").join("lease.md");
+    assert!(t.lines().any(|l| l.starts_with("> ") && l.ends_with(path.to_str().unwrap())), "{t}");
 
     // a mail is not given, however it is asked for
     let mail = e.post("/v1/search", json!({"text": "pilot fee type:mail"}))["results"][0]["item"]["id"].as_u64().unwrap();

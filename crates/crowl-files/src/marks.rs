@@ -6,6 +6,7 @@ use crowl_core::Media;
 use crowl_core::words::{Words, fold, stemmed};
 
 use crate::Res;
+use crate::layout::{ends_cut, is_hyphen};
 use crate::picture::{FINE, Line, look, rtl, words_in};
 use crate::read::Src;
 use crate::tools::Tools;
@@ -182,16 +183,20 @@ fn in_lines(lines: &[Line], (w, h): (f32, f32), wanted: &Wanted) -> Vec<[f32; 4]
         let all: f32 = l.text.chars().map(width).sum();
         // turned on its side: which end is its beginning is not known
         let turned = lh > 1.5 * lw && l.text.chars().count() > 2;
+        // a word cut at the end of the line goes on in the next one
+        let cut = ends_cut(&l.text) && lines.get(i + 1).is_some_and(|n| n.text.starts_with(char::is_alphanumeric));
         let mut at = 0.0;
-        for c in l.text.chars() {
+        for c in l.text.strip_suffix(|c| cut && is_hyphen(c)).unwrap_or(&l.text).chars() {
             let (from, to) = (at / all, (at + width(c)) / all);
             at += width(c);
             let (from, to) = if turned { (0.0, 1.0) } else if rtl(&l.text) { (1.0 - to, 1.0 - from) } else { (from, to) };
             letters.push(c, i as u32, places.len());
             places.push([x + from * lw, y, x + to * lw, y + lh]);
         }
-        letters.push('\n', i as u32, places.len());
-        places.push([0.0; 4]);
+        if !cut {
+            letters.push('\n', i as u32, places.len());
+            places.push([0.0; 4]);
+        }
     }
     letters.marks(wanted, (w, h), |n| places.get(n).copied())
 }
@@ -254,6 +259,9 @@ mod tests {
         assert!(v.len() == 1 && near(v[0], [0.45, 0.0, 0.4, 0.1]), "{v:?}");
         let v = find(&[line("aaaa bbbb", 0.9, 0.1, 0.02, 0.8)], "bbbb");
         assert!(v.len() == 1 && near(v[0], [0.9, 0.1, 0.02, 0.8]), "{v:?}");
+        // over the end of a line, but not two words with a dash between
+        let cut = [line("aaaa bb-", 0.0, 0.0, 0.8, 0.1), line("bb cc-", 0.0, 0.2, 0.6, 0.1), line("- dd", 0.0, 0.4, 0.4, 0.1)];
+        assert!(find(&cut, "bbbb").len() == 2 && find(&cut, "cc").len() == 1 && find(&cut, "ccdd").is_empty(), "{:?}", find(&cut, "bbbb"));
         // enough is enough
         let many: Vec<Line> = (0..300).map(|i| line("bbbb", 0.1, i as f32 / 300.0, 0.2, 0.003)).collect();
         assert_eq!(find(&many, "b").len(), MOST);

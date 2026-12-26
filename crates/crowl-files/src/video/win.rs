@@ -42,7 +42,7 @@ struct Open {
     seconds: f64,
     /// As it is shown.
     size: (u32, u32),
-    /// Quarter turns to the right that make it upright.
+    /// Quarter turns to the right that are left to make it upright.
     turns: u32,
     most: u32,
 }
@@ -86,17 +86,19 @@ fn open(path: &Path, most: u32) -> Res<Open> {
         // the dots of old films are not square
         let (a, b) = pair(own.GetUINT64(&MF_MT_PIXEL_ASPECT_RATIO).unwrap_or(paired(1, 1)));
         let wide = (w as u64 * a.max(1) as u64 / b.max(1) as u64).clamp(1, 16_384) as u32;
-        let turns = own.GetUINT32(&MF_MT_VIDEO_ROTATION).unwrap_or(0) / 90 % 4;
+        let turned = |of: &IMFMediaType| of.GetUINT32(&MF_MT_VIDEO_ROTATION).unwrap_or(0) / 90 % 4;
+        let size = if turned(&own) % 2 == 1 { (h, wide) } else { (wide, h) };
 
         let mut want = None;
         kind(&mut want).ok()?;
         let want = want.context("no room")?;
         want.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
         want.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
-        // made small on the way, by the graphics chip where there is one
+        // made small and turned upright on the way, by the graphics chip where there is one. Asked for as it lies, a film
+        // that stands would come upright all the same, with black beside it
         let by = (wide.max(h) as f64 / most.max(16) as f64).max(1.0);
         let even = |v: u32| ((v as f64 / by / 2.0).round() as u32 * 2).max(2);
-        want.SetUINT64(&MF_MT_FRAME_SIZE, paired(even(wide), even(h)))?;
+        want.SetUINT64(&MF_MT_FRAME_SIZE, paired(even(size.0), even(size.1)))?;
         want.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, paired(1, 1))?;
         if from.SetCurrentMediaType(PICTURES, None, &want).is_err() {
             want.DeleteItem(&MF_MT_FRAME_SIZE)?;
@@ -104,7 +106,8 @@ fn open(path: &Path, most: u32) -> Res<Open> {
             from.SetCurrentMediaType(PICTURES, None, &want)?;
         }
         let long = from.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION).map_or(0, |v| PropVariantToUInt64WithDefault(&v, 0));
-        let size = if turns % 2 == 1 { (h, wide) } else { (wide, h) };
+        // where nothing turned it, it still says so
+        let turns = turned(&from.GetCurrentMediaType(PICTURES)?);
         Ok(Open { from, seconds: long as f64 / TICKS, size, turns, most })
     }
 }

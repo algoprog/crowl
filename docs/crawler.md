@@ -54,7 +54,7 @@ Many websites mark their signed-in pages “not to be indexed”. Crowl honours 
 
 ## Pages that need JavaScript
 
-Some pages are empty until their own code has run. Crowl runs it in a hidden window of its own, or with [Obscura](https://github.com/h4ckf0r0day/obscura), a small browser it fetches when you press Download under Websites in the settings (68 MB, Apache-2.0). Obscura opens such a page about three times as fast as the window and takes less than half the memory. It is only used for pages read as a visitor: it never gets a sign-in. What it cannot open, the window still does.
+Some pages are empty until their own code has run. Crowl runs it in a hidden window of its own, or with [Obscura](https://github.com/h4ckf0r0day/obscura), a small browser it fetches when you press Download under Websites in the settings (68 MB, Apache-2.0). Obscura opens such a page more than three times as fast as the window and takes less than half the memory. It is only used for pages read as a visitor: it never gets a sign-in. What it cannot open, the window still does.
 
 It is worth having if you add websites that build themselves in the browser. For all others it changes nothing: their pages are read without a browser, which is faster than any.
 
