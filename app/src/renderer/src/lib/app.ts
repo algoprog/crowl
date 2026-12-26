@@ -90,13 +90,17 @@ window.crowl.told(t => {
   for (const f of hears) f(t)
 })
 
+let again: ReturnType<typeof setTimeout> | undefined, tries = 0
+/** Gets the settings, and how things stand. Each counts as soon as it comes; when one does not, both are asked for again. */
 export async function load(): Promise<void> {
-  try {
-    const [c, s] = await Promise.all([get<Config>('/v1/settings'), get<Status>('/v1/status')])
-    config.set(c)
-    status.set(s)
-    engine.set({ ready: true, error: '' })
-  } catch { /* told again when it is ready */ }
+  clearTimeout(again)
+  const got = await Promise.allSettled([
+    get<Config>('/v1/settings').then(c => { if (!under) config.set(c); engine.set({ ready: true, error: '' }) }),
+    get<Status>('/v1/status').then(s => status.set(s)),
+  ])
+  if (got.every(g => g.status === 'fulfilled')) { tries = 0; return }
+  clearTimeout(again)
+  again = setTimeout(() => void load(), Math.min(30_000, 500 * 2 ** tries++))
 }
 
 /** Light enough that dark words stand on it. */

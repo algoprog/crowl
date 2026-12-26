@@ -86,6 +86,26 @@ test('an engine that falls is started again, and the search goes on', async () =
   } finally { await c.end() }
 })
 
+test('a window shows what it got, and asks again for what it did not get', async () => {
+  const c = await Crowl.start({ files })
+  try {
+    const p = await c.settings('files')
+    await p.send('Page.enable')
+    // at first nothing comes, then only the settings
+    await p.send('Page.addScriptToEvaluateOnNewDocument', { source: `{
+      const real = window.fetch, left = window.left = { '/v1/settings': 1, '/v1/status': 3 }
+      window.fetch = (at, o) => (left[at]-- > 0 ? Promise.reject(new TypeError('Failed to fetch')) : real(at, o))
+    }` })
+    await p.run('location.reload()')
+    await p.until('window.left && /One moment/.test(document.body.innerText)')
+    await p.until('document.querySelector(".in.files > *")')
+    assert.ok(await p.run<number>('window.left["/v1/status"]') > 0)
+    await p.until('window.left["/v1/status"] < 0')
+    await press(p, 'Index and privacy', 'nav')
+    await p.until('/Room on the disk/.test(document.body.innerText)')
+  } finally { await c.end() }
+})
+
 /** The programs a program has started, and theirs. */
 function under(pid: number): { pid: number; what: string }[] {
   const all = execFileSync('ps', ['-axo', 'pid=,ppid=,command='], { encoding: 'utf8', maxBuffer: 1 << 26 }).split('\n').map(l => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l)).filter(m => m !== null).map(m => ({ pid: Number(m[1]), of: Number(m[2]), what: m[3]! }))
