@@ -7,6 +7,8 @@ import { Eyes } from '../parts/glyphs'
 import { Bar, Group, Row, Secret, Toggle } from './fields'
 
 const PAGE = 'https://github.com/algoprog/crowl/releases/latest'
+/** GitHub's form for a key that may read one repository, which is all this needs. Which one is left to choose there. */
+const KEY = 'https://github.com/settings/personal-access-tokens/new?name=Crowl+updates&description=Lets+Crowl+look+for+new+versions&target_name=algoprog&expires_in=365&contents=read'
 
 export function About() {
   const u = update.use(), [version, setVersion] = useState('')
@@ -36,7 +38,7 @@ function Newer({ u }: { u: Update }) {
     if (u.ready) return <Row name={`Version ${v} is ready`} hint={u.asks ? 'Your system asks for your password. Then Crowl ends, and is back in a moment.' : u.alone ? 'It goes in by itself while nobody uses Crowl. If you do it now, Crowl is back in a moment.' : 'Crowl ends, and is back in a moment.'}><button type="button" className="btn p" onClick={() => void app.renew().catch(trouble)}>{u.asks ? 'Install' : 'Restart now'}</button></Row>
     if (v && u.stuck) return <Row name={`Version ${v} is out`} hint={u.stuck}><button type="button" className="btn p" onClick={() => void app.openAddress(PAGE)}>Open its page</button></Row>
     if (v) return <Row name={`Version ${v} is out`} hint={d.error ? <span className="bad">{d.error}</span> : `${bytes(u.new!.size)} to download`}><button type="button" className="btn p" onClick={() => ask('fetch')}>{d.error || o?.error ? 'Try again' : 'Update now'}</button></Row>
-    if (u.closed) return <Row name="Versions are not open to everyone yet" hint="With a key for GitHub that may read algoprog/crowl, Crowl can look all the same."><Secret name="updates" label="Key for GitHub" onSet={() => ask('look')} />{look}</Row>
+    if (u.closed) return <Row name="Versions are not open to everyone yet" hint={<>With a key for GitHub that may read algoprog/crowl, Crowl can look all the same. <button type="button" className="link" onClick={() => void app.openAddress(KEY)}>Make one</button></>}><Secret name="updates" label="Key for GitHub" onSet={() => ask('look')} />{look}</Row>
     if (u.error) return <Row name="Crowl could not look for a new version" hint={<span className="bad">{u.error}</span>}>{look}</Row>
     if (!u.version) return <Row name="Crowl does not look for new versions" hint={u.stuck} />
     const since = o && !o.error && o.to === u.version ? `Updated from ${o.from} ${ago(o.at)}. ` : ''
