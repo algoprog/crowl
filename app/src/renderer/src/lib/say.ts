@@ -111,7 +111,7 @@ const mac = window.crowl.platform === 'darwin'
 export function keys(k: string): string {
   const names: Record<string, string> = mac
     ? { Mod: '⌘', Cmd: '⌘', Command: '⌘', CommandOrControl: '⌘', Ctrl: '⌃', Control: '⌃', Alt: '⌥', Option: '⌥', Shift: '⇧', Enter: '↩', Tab: '⇥', Escape: 'esc', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Up: '↑', Down: '↓', Left: '←', Right: '→', Backspace: '⌫' }
-    : { Mod: 'Ctrl', Cmd: 'Ctrl', Command: 'Ctrl', CommandOrControl: 'Ctrl', Escape: 'Esc', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Up: '↑', Down: '↓', Left: '←', Right: '→' }
+    : { Mod: 'Ctrl', Cmd: 'Ctrl', Command: 'Ctrl', CommandOrControl: 'Ctrl', Control: 'Ctrl', Escape: 'Esc', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Up: '↑', Down: '↓', Left: '←', Right: '→' }
   return k.split('+').map(p => names[p] ?? (p.length === 1 ? p.toUpperCase() : p)).join(mac ? '' : '+')
 }
 /** Keys that were pressed, written as in the settings. */

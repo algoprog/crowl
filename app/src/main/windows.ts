@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { app, BrowserWindow, type Display, screen } from 'electron'
+import { app, BaseWindow, BrowserWindow, type Display, screen } from 'electron'
 import type { Look, Told } from '@shared/types'
 import { patience } from './again'
 import { state } from './state'
@@ -39,6 +39,16 @@ export function giveBack(): void {
   if (mac) setTimeout(() => { if (app.isActive() && !settings && !BrowserWindow.getAllWindows().some(w => w.isVisible())) app.hide() }, 60)
 }
 
+/**
+ * Windows leaves the keys with a window that is put away, where nobody hears them. From one that is closed it gives them
+ * to the window before, on the same desktop: so a small one out of sight takes them over, to be closed.
+ */
+function takeKeys(): BaseWindow {
+  const w = new BaseWindow({ x: -20000, y: -20000, width: 1, height: 1, show: false, frame: false, thickFrame: false, hasShadow: false, skipTaskbar: true, title: 'Crowl' })
+  w.show()
+  return w
+}
+
 /** The search window: made once, kept hidden, and shown over whatever is open. */
 export class Search {
   readonly win: BrowserWindow
@@ -47,6 +57,7 @@ export class Search {
   /** Where the user dragged it to, by display, until the app ends. */
   #put = new Map<number, [number, number]>()
   #placing = false
+  #leaving = false
 
   look: Look
   readonly tell: (t: Told) => void
@@ -77,7 +88,8 @@ export class Search {
     this.#placing = true
     if (this.#as === 'wall') {
       this.win.setResizable(false)
-      this.win.setBounds(d.bounds)
+      // on Windows a window without a frame lets what is behind it show in its first line
+      this.win.setBounds(windows ? { ...d.bounds, y: d.bounds.y - 1, height: d.bounds.height + 1 } : d.bounds)
     } else {
       const a = d.workArea
       const [w, h] = state.kept.size ?? [Math.round(920 * this.look.scale), Math.round(660 * this.look.scale)]
@@ -104,10 +116,15 @@ export class Search {
   }
 
   hide(): void {
-    if (!this.win.isVisible()) return
+    // giving the keys away is a blur too, which asks for this again
+    if (this.#leaving || !this.win.isVisible()) return
+    this.#leaving = true
     this.#hidden = Date.now()
     if (mac) this.win.closeFilePreview()
+    const last = windows && this.win.isFocused() ? takeKeys() : null
     this.win.hide()
+    last?.destroy()
+    this.#leaving = false
     this.tell({ what: 'hidden', value: null })
     if (this.#as === 'wall') this.#as = 'full'
     giveBack()

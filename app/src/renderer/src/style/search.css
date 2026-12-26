@@ -2,6 +2,8 @@
 #root { zoom: var(--scale); }
 .app { position: relative; height: calc(100vh / var(--scale)); display: flex; flex-direction: column; background: var(--glass); }
 :root[data-os="linux"] .app { background: var(--solid); }
+/* there a window without a frame has no shadow either: over another light one it needs an edge */
+:root[data-os="linux"] .app:not(.wall) { outline: 1px solid color-mix(in srgb, var(--fg) 20%, transparent); outline-offset: -1px; }
 
 .q { flex: none; height: 66px; display: flex; align-items: center; gap: 14px; padding: 0 14px 0 20px; font-size: 23px; letter-spacing: -.012em; -webkit-app-region: drag; }
 .q .field { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; -webkit-app-region: no-drag; }

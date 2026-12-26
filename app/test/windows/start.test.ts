@@ -49,7 +49,8 @@ test('the first steps go on where they were, and later a start opens the search'
 test('on a Mac the app before has the keys again when the last window is gone', { skip: process.platform !== 'darwin' }, async () => {
   const c = await Crowl.start({ files })
   try {
-    const close = async () => { const p = await c.page('settings.html'); await p.run('setTimeout(() => window.close())') }
+    // the window may be gone before it has answered
+    const close = async () => { const p = await c.page('settings.html'); await p.run('setTimeout(() => window.close())').catch(() => {}) }
     const front = () => c.noted.filter(n => ['show', 'gone', 'back'].includes(n[0]!)).map(n => n.join(' '))
     await c.settings('apps')
     await until('the settings', async () => front().length)

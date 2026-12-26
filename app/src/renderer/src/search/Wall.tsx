@@ -83,14 +83,12 @@ function Side({ hits, sieve, set }: { hits: Hit[]; sieve: Sieve; set: (s: Sieve)
   const line = <K extends keyof Sieve>(k: K, v: NonNullable<Sieve[K]>, name: string, n: number, face?: React.ReactNode) => (
     <li key={String(v)}><button type="button" className={sieve[k] === v ? 'on' : ''} aria-pressed={sieve[k] === v} onClick={() => set({ ...sieve, [k]: sieve[k] === v ? null : v })}>{face}<span>{name}</span><em>{n.toLocaleString()}</em></button></li>
   )
-  const people = tally('person', h => h.item.people)
+  const part = (name: string, lines: React.ReactNode[]) => lines.length > 0 && <><h4>{name}</h4><ul>{lines}</ul></>
   return (
     <div className="side">
-      <h4>Where</h4>
-      <ul>{tally('source', h => [h.item.source]).map(([s, n]) => line('source', s, names.get(s) ?? s, n, <Icon source={s} kind="folder" size={20} />))}</ul>
-      {people.length > 0 && <><h4>People</h4><ul>{people.map(([p, n]) => line('person', p, p, n))}</ul></>}
-      <h4>Kind</h4>
-      <ul>{tally('kind', h => [h.item.kind]).map(([k, n]) => line('kind', k, k === 'image' ? GROUPS.pictures : KINDS[k][1], n))}</ul>
+      {part('Where', tally('source', h => [h.item.source]).map(([s, n]) => line('source', s, names.get(s) ?? s, n, <Icon source={s} kind="folder" size={20} />)))}
+      {part('People', tally('person', h => h.item.people).map(([p, n]) => line('person', p, p, n)))}
+      {part('Kind', tally('kind', h => [h.item.kind]).map(([k, n]) => line('kind', k, k === 'image' ? GROUPS.pictures : KINDS[k][1], n)))}
     </div>
   )
 }
