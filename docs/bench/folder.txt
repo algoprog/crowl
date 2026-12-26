@@ -1,6 +1,6 @@
 A folder of text files, from the first look to the search: node tools/bench/folder.mts 35000 SCIFACT NFCORPUS, and by meaning
 too: MODELS=FOLDER node tools/bench/folder.mts 600 SCIFACT NFCORPUS
-Mac with an M2 Pro (10 cores), 25 December 2026. Other programs kept most of the cores and some of the graphics chip busy.
+Mac with an M2 Pro (10 cores), 25 December 2026, version 0.1.0. Other programs kept most of the cores and some of the graphics chip busy.
 The search times are those another program sees, over HTTP.
 
 35000 files, 71.0 MB
@@ -20,3 +20,7 @@ a search for the start of a word: 7.9 ms (slowest twentieth 11.0)
 a search for four words: 8.4 ms (slowest twentieth 13.9)
 started again: the first answer after 587 ms
 all files looked over for changes after 0.6 s; 28.7 MB of memory
+
+Version 0.2.0, 26 December 2026, the same 35000 files: as much work for the processor as before, 33 s until all are found by
+words (0.1.0: 32 s), the middle one of four rounds with both in turns. By the clock that was 23 to 32 s (22 to 24 s), but a
+virus scanner and builds of other programs were at work, and Crowl steps back for those. Searches took 4 to 8 ms (4 to 6 ms).
