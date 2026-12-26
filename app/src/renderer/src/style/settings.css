@@ -48,7 +48,7 @@ body { background: var(--solid); }
 .set.go .what { display: block; }
 .set.go .what small { display: block; }
 .set.go > .glyph { color: var(--faint); }
-.about { color: var(--mut); font-size: 13px; padding: 4px 0 8px; max-width: 62ch; }
+p.about { color: var(--mut); font-size: 13px; padding: 4px 0 8px; max-width: 62ch; }
 .more { width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; color: var(--faint); }
 .more:hover { background: var(--raise2); color: var(--fg); }
 .more .glyph { transition: transform .16s; }
@@ -250,3 +250,10 @@ textarea.txt { display: block; resize: vertical; line-height: 1.5; user-select: 
 .welcome footer li.past { background: var(--selline); }
 .welcome footer li.on { width: 22px; background: var(--amber); }
 @media (max-width: 900px) { .split { grid-template-columns: 1fr; } .tryit { position: static; order: -1; } }
+
+/* what changed in a version */
+.notes { display: flex; flex-direction: column; gap: 7px; padding: 13px 15px; color: var(--mut); font-size: 13px; line-height: 1.5; user-select: text; }
+.notes p { max-width: 74ch; }
+.notes b { color: var(--fg); font-weight: 600; }
+.notes .point { padding-left: 14px; position: relative; }
+.notes .point::before { content: ""; position: absolute; left: 2px; top: .62em; width: 4px; height: 4px; border-radius: 50%; background: var(--faint); }

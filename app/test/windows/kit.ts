@@ -49,7 +49,7 @@ export class Crowl {
     await this.#ready()
   }
 
-  page(name: string): Promise<Page> { return this.#driven.page(name) }
+  page(name: string, ms?: number): Promise<Page> { return this.#driven.page(name, ms) }
   /** Asks the engine, as the windows do. */
   api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
     const o = { method, ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) }

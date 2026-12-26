@@ -3,13 +3,14 @@
 #   macOS    Apple chips and Intel: Crowl-<version>-mac-<arch>.dmg, and .zip
 #   Windows  x64: Crowl-<version>-win-x64.exe, an installer for one's own account
 #   Linux    x64 and ARM: Crowl-<version>-linux-<arch>.AppImage and .deb
-# Each release also has copies under names without the version, for links to the newest (releases/latest/download/…).
+# Each release also has copies under names without the version, for links to the newest (releases/latest/download/…), and
+# crowl.json, from which an installed Crowl learns of it (docs/releasing.md).
 # What is written about it is the first part of CHANGELOG.md.
 #
 # Run it by hand (Actions → Desktop apps → Run workflow) to build without publishing, for all systems or for some: the
 # apps are kept with the run for two days. Each app is opened on its own system before it is kept, and has to find words
 # in a text, a PDF and a picture: as it was packed, and also as it is installed (from the Windows installer, the AppImage
-# and the .deb).
+# and the .deb). Then it has to update itself to a made-up next version, and to go on when an update does not work.
 #
 # Compiling all of it takes up to half an hour, and what is kept of it is found again by later runs on main and by
 # releases, but only when a run on main has kept it. So run it by hand on main before you push a tag.
@@ -132,15 +133,38 @@ jobs:
         env:
           CROWL_APP: ${{ github.workspace }}/app/release/${{ matrix.program }}
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} npm run test:packed
-      - name: So does the AppImage, and what the .deb installs; then it is removed
+      # what puts it in place is the same on both kinds of Mac, and the one for Intel takes long
+      - name: A made-up next version, to try an update with
+        if: matrix.name != 'mac-x64'
+        env:
+          CSC_LINK: ${{ runner.os == 'macOS' && secrets.MAC_CERTIFICATE || '' }}
+          CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_CERTIFICATE_PASSWORD || '' }}
+        run: |
+          [ -n "$CSC_LINK" ] || unset CSC_LINK CSC_KEY_PASSWORD
+          npm run next -- ${{ runner.os == 'macOS' && '--mac zip' || '' }}
+          echo "CROWL_NEXT=$(node -p 'process.cwd()')/release-next" >> "$GITHUB_ENV"
+      - name: The Mac app updates itself
+        if: matrix.name == 'mac-arm64'
+        env:
+          CROWL_APP: ${{ github.workspace }}/app/release/${{ matrix.program }}
+        run: npm run test:update
+      - name: The AppImage does all this, and so does what the .deb installs; then it is removed
         if: runner.os == 'Linux'
         run: |
-          CROWL_APP="$(echo "$PWD"/release/*.AppImage)" xvfb-run -a npm run test:packed
+          export CROWL_APP="$(echo "$PWD"/release/*.AppImage)"
+          xvfb-run -a npm run test:packed
+          xvfb-run -a npm run test:update
           sudo apt-get install -y -qq ./release/*.deb
-          CROWL_APP="$(command -v crowl)" xvfb-run -a npm run test:packed
+          export CROWL_APP="$(command -v crowl)"
+          xvfb-run -a npm run test:packed
+          # it asks for a password before it installs something, which nobody could give here
+          mkdir "$RUNNER_TEMP/bin"
+          printf '#!/bin/sh\nexec sudo "$@"\n' > "$RUNNER_TEMP/bin/pkexec"
+          chmod +x "$RUNNER_TEMP/bin/pkexec"
+          PATH="$RUNNER_TEMP/bin:$PATH" xvfb-run -a npm run test:update
           sudo apt-get remove -y -qq crowl
           ! command -v crowl
-      - name: So does the app once installed with its installer; then it is removed
+      - name: So does the app once installed with its installer, also after an update; then it is removed
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -152,10 +176,18 @@ jobs:
           $env:CROWL_APP = Join-Path $installed 'Crowl.exe'
           npm run test:packed
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          # what starts at login stays through an update, and goes with the app
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          Set-ItemProperty $run -Name Crowl -Value "`"$env:CROWL_APP`" --quiet"
+          npm run test:update
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if (-not (Get-ItemProperty $run).Crowl) { Write-Error 'The update keeps Crowl from starting at login'; exit 1 }
           # the uninstaller hands over to a copy of itself: it is done when the app's file is gone
           Start-Process -FilePath (Join-Path $installed 'Uninstall Crowl.exe') -ArgumentList '/S' -Wait
           for ($i = 0; $i -lt 60 -and (Test-Path $env:CROWL_APP); $i++) { Start-Sleep -Seconds 1 }
           if (Test-Path $env:CROWL_APP) { Write-Error 'The uninstaller left the app'; exit 1 }
+          for ($i = 0; $i -lt 20 -and (Get-ItemProperty $run).Crowl; $i++) { Start-Sleep -Seconds 1 }
+          if ((Get-ItemProperty $run).Crowl) { Write-Error 'The uninstaller left Crowl among what starts at login'; exit 1 }
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
@@ -167,6 +199,13 @@ jobs:
             app/release/*.deb
           if-no-files-found: error
           retention-days: 2
+      # signed as well, to try an update with on a Mac of one's own
+      - if: matrix.name == 'mac-arm64' && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: mac-arm64-next
+          path: app/release-next/*.zip
+          retention-days: 1
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -187,6 +226,11 @@ jobs:
           ls -l
       - name: What changed, from CHANGELOG.md
         run: awk '/^## /{n++} n==1 && !/^## /' CHANGELOG.md > notes.md && cat notes.md
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: The list by which an installed Crowl finds it
+        run: node app/list.ts made "${GITHUB_REF_NAME#v}" notes.md
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

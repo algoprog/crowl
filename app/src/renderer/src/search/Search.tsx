@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Group, Hit, Remark, Source, Told } from '@shared/types'
-import { api, app, away, config, engine, get, settled, status, trouble, troubles, useLook, useTold, wrong } from '../lib/app'
+import { api, app, away, config, engine, get, settled, status, trouble, troubles, update, useLook, useTold, wrong } from '../lib/app'
 import { type Does, GROUPS, day, is, isFile, keyOf, keys, many, pressed, readying } from '../lib/say'
 import { Icon, Over } from '../parts/bits'
 import { Eyes, Glyph } from '../parts/glyphs'
@@ -280,7 +280,7 @@ function Nothing({ text, error, narrowed, widen, ask }: { text: string; error: s
 function Foot({ mode, n, took, half, picks, note, answered }: { mode: Mode; n: number; took: number; half: boolean; picks: boolean; note: string; answered: boolean }) {
   const s = status.use(), e = engine.use(), bad = troubles.use().at(-1), by = answeredBy()
   const [what, setWhat] = useState('')
-  const reading = s?.reading, resting = away.use()
+  const reading = s?.reading, resting = away.use(), newer = useNewer()
   useEffect(() => {
     if (resting) return
     if (!reading) { setWhat(''); return }
@@ -299,6 +299,7 @@ function Foot({ mode, n, took, half, picks, note, answered }: { mode: Mode; n: n
     : s?.model.download.running ? <span className="busy"><i />{readying(s)}</span>
     : picks ? <span>{many(n, 'result')} in {Math.max(1, Math.round(took))} ms</span>
     : s && s.waiting.vectors > 0 ? <span className="busy"><i />{many(s.waiting.vectors, 'passage')} still to learn</span>
+    : newer ? <button type="button" className="link" onClick={() => void app.settings('about')}>{newer}</button>
     : <span>{s ? many(s.items, 'item') : ''}</span>
   const k = (d: Does, name: string) => <span><kbd>{keys(keyOf(d))}</kbd>{name}</span>
   return (
@@ -310,4 +311,12 @@ function Foot({ mode, n, took, half, picks, note, answered }: { mode: Mode; n: n
       {mode === 'wall' && <><span><kbd>↑↓</kbd>Move</span>{k('open', 'Open')}{k('close', 'Back')}</>}
     </div>
   )
+}
+
+/** What there is to say of Crowl itself: that it was updated, or that a new version waits for the user. */
+function useNewer(): string {
+  const u = update.use(), resting = away.use(), [now, setNow] = useState('')
+  useEffect(() => { if (!resting) app.about().then(a => setNow(a.news ? a.version : ''), () => {}) }, [resting])
+  if (now) return `Crowl was updated to ${now}. See what changed`
+  return u?.new && !u.alone && (u.ready || u.stuck) ? `Version ${u.new.version} is ${u.ready ? 'ready' : 'out'}` : ''
 }

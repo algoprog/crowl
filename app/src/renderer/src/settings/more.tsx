@@ -45,8 +45,7 @@ export function Own() {
 
 export function Storage() {
   const c = config.use(), s = status.use()
-  const [busy, setBusy] = useState(false), [about, setAbout] = useState<{ version: string } | null>(null)
-  useEffect(() => { app.about().then(setAbout, () => {}) }, [])
+  const [busy, setBusy] = useState(false)
   if (!c || !s) return null
   const parts = [['Texts', s.size.texts, 'var(--p1)'], ['Words', s.size.words, 'var(--p2)'], ['Meaning', s.size.vectors, 'var(--p3)'], ['Pictures', s.size.pictures, 'var(--p4)']] as const
   const all = parts.reduce((n, p) => n + p[1], 0) || 1
@@ -67,11 +66,8 @@ export function Storage() {
         <Row name="Speed" hint="How much of the computer it may take for reading and learning"><Pick label="Speed" now={ix.speed} set={speed => void set({ indexing: { speed } })} of={[['gentle', 'Gentle'], ['normal', 'Normal'], ['fast', 'Fast']]} /></Row>
         <Row name="Wait while on battery" hint="Searching works as always"><Toggle on={ix.pause_on_battery} set={pause_on_battery => void set({ indexing: { pause_on_battery } })} label="Wait while on battery" /></Row>
       </Group>
-      <Group title="Privacy" hint="Everything Crowl knows is in one folder on this computer. It sends nothing about you or your things anywhere. The only exceptions are the ones you set up yourself: a language model on a server, and the websites and accounts it reads for you. What its search needs is downloaded once, and says nothing about you.">
+      <Group title="Privacy" hint="Everything Crowl knows is in one folder on this computer. It sends nothing about you or your things anywhere. The only exceptions are the ones you set up yourself: a language model on a server, and the websites and accounts it reads for you. What its search needs is downloaded once, and new versions of Crowl are fetched from github.com. Neither says anything about you.">
         <Row name="Forget what I opened and picked" hint="Results are then ordered as on the first day"><Sure ask="Forget all of it?" run={() => void post('/v1/forget-use').catch(trouble)}>Forget</Sure></Row>
-      </Group>
-      <Group title="About">
-        <Row name={`Crowl ${about?.version ?? ''}`} hint="Free software under the AGPL, version 3. Also offered with a commercial licence."><button type="button" className="btn quiet" onClick={() => void app.licences()}>Licences</button></Row>
       </Group>
     </>
   )
@@ -81,7 +77,7 @@ export function Storage() {
 
 type Told = [name: string, type: string, about: string]
 interface Explained { groups: [string, string, Told[]][]; plain: Config }
-const PART: Record<string, string> = { look: 'Look and keys', ranking: 'Order of results', indexing: 'Reading', files: 'Files', browsers: 'Browsers', llm: 'Language model', labels: 'Categories and keywords', ask: 'Answers' }
+const PART: Record<string, string> = { look: 'Look and keys', ranking: 'Order of results', indexing: 'Reading', files: 'Files', browsers: 'Browsers', llm: 'Language model', labels: 'Categories and keywords', ask: 'Answers', updates: 'New versions' }
 const spoken = (s: string) => s.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase())
 const at = (o: unknown, path: string): unknown => path.split('.').reduce<unknown>((v, k) => (v as Record<string, unknown> | undefined)?.[k], o)
 const patch = (path: string, v: unknown) => path.split('.').reduceRight<unknown>((inner, k) => ({ [k]: inner }), v)

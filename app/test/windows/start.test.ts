@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -188,4 +190,53 @@ test('a damaged index is made anew, and that is said', async () => {
       await until('the file again', async () => (await c.find('crane')).length === 1)
     }
   } finally { await c.end() }
+})
+
+test('after an update it says so once, and shows what changed', async () => {
+  const c = await Crowl.start({ files })
+  try {
+    // while it is put away nothing on it changes
+    const foot = async () => { await c.search.run('window.crowl.ask("search")'); await wait(300); return c.search.run<string>('document.querySelector(".foot").innerText') }, version = await c.search.run<string>('window.crowl.ask("about").then(a => a.version)')
+    // the first Crowl on this computer is no news
+    assert.equal(kept<{ version: string }>(c, 'window.json').version, version)
+    assert.doesNotMatch(await foot(), /updated/)
+    await c.again({ between: () => writeFileSync(join(c.at, 'data/window.json'), JSON.stringify({ welcomed: true, version: '0.0.1' })) })
+    assert.ok((await foot()).includes(`Crowl was updated to ${version}. See what changed`))
+    await press(c.search, 'Crowl was updated')
+    const p = await c.page('settings.html')
+    await p.until(`document.querySelector(".in.about")?.innerText.includes("What changed in ${version}") && document.querySelectorAll(".notes .point b").length > 2`)
+    assert.ok(await p.run('[...document.querySelectorAll(".notes p")].every(l => l.scrollHeight <= l.clientHeight + 1 && l.scrollWidth <= l.clientWidth + 1)'), 'each line has the room it needs')
+    await until('it to be remembered', async () => kept<{ news: boolean }>(c, 'window.json').news === false)
+    await c.again()
+    assert.doesNotMatch(await foot(), /updated/)
+  } finally { await c.end() }
+})
+
+test('a newer version is told of, with what is new in it', async () => {
+  let notes = '', asked = 0
+  const s = createServer((q, r) => { asked++; if (!notes) { r.writeHead(404).end(); return } assert.equal(q.url, '/latest/download/crowl.json'); r.end(JSON.stringify({ version: '9.0.0', notes, files: [] })) })
+  await new Promise<void>(go => s.listen(0, '127.0.0.1', go))
+  const c = await Crowl.start({ files, env: { CROWL_UPDATES: `http://127.0.0.1:${(s.address() as AddressInfo).port}` } })
+  try {
+    const p = await c.settings('about')
+    await p.until('/has not looked yet/.test(document.querySelector(".in").innerText)')
+    assert.equal(asked, 0)
+    await press(p, 'Look now')
+    // nothing that everyone may see, and no key
+    await p.until('/Versions are not open to everyone yet/.test(document.querySelector(".in").innerText) && !!document.querySelector("input[type=password]")')
+    notes = '- **Finds more.** Also [boats](https://x.example).\n\nFor those who fetch it by hand.'
+    await press(p, 'Look now')
+    // one that is being written cannot take in the published one
+    await p.until('/Version 9.0.0 is out/.test(document.querySelector(".in").innerText)')
+    const said = await p.run<string>('document.querySelector(".in").innerText')
+    assert.match(said, /This copy of Crowl was not installed, so it cannot update itself/)
+    assert.match(said, /Finds more\. Also boats\./)
+    assert.doesNotMatch(said, /by hand/)
+    await press(p, 'Open its page')
+    await until('its page', async () => c.noted.some(n => n[0] === 'address' && n[1] === 'https://github.com/algoprog/crowl/releases/latest'))
+    await press(p, 'Update by itself')
+    await until('the setting', async () => kept<{ updates?: { automatic: boolean } }>(c, 'settings.json').updates?.automatic === false)
+    await c.search.run('window.crowl.ask("search")')
+    await c.search.until('/Version 9.0.0 is out/.test(document.querySelector(".foot").innerText)')
+  } finally { await c.end(); s.close() }
 })

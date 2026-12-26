@@ -7,6 +7,14 @@ interface Kept {
   size?: [number, number]
   /** The first steps were gone through. */
   welcomed?: boolean
+  /** The program that the system was told to start at login. */
+  login?: string | undefined
+  /** The version that ran last. */
+  version?: string
+  /** What changed in it was not looked at yet. */
+  news?: boolean
+  /** The user wants it to stay where it was opened from, such as the downloads. */
+  stays?: boolean
   /** The part of the settings that was open when Crowl ended: the user may have had to start it again. */
   at?: string | undefined
 }

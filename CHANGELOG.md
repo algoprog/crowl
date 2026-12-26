@@ -2,7 +2,7 @@
 
 Each version of Crowl, newest first. A release takes its notes from the first part.
 
-## 0.1.0 · 25 December 2026
+## 0.1.0 · 26 December 2026
 
 The first Crowl: press a key, type, and find what is on your computer and in your online accounts.
 
@@ -11,6 +11,7 @@ The first Crowl: press a key, type, and find what is on your computer and in you
 - **Your online accounts.** More than 30 services, such as GitHub, Slack, Teams, Outlook and Notion, with a key or through a sign-in window inside Crowl. For Google and others that let no app in, Crowl reads the copy of your data that they give you to download.
 - **Websites.** Name one, and Crowl reads its pages and pictures, also behind a sign-in, and notices what changes.
 - **Ask.** With a language model of your choice, on your computer or online, Crowl answers from what you have and says where each part comes from. The model can also sort things and give them keywords.
+- **Always there, always new.** Crowl starts when you log in, and updates itself while nobody uses it. You can switch off both.
 - **Yours to change.** What is read, how results are ordered, the look and the keys are all in Settings.
 - Everything stays on your computer, and nothing is read before you switch it on.
 

@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
-import { app } from '../lib/app'
+import { api, app, get, trouble } from '../lib/app'
 import { forSystem, keys, pressed } from '../lib/say'
 import { Glyph } from '../parts/glyphs'
 
@@ -159,4 +159,14 @@ export function Sure({ children, ask, run, className = 'btn quiet' }: { children
   const [on, setOn] = useState(false)
   useEffect(() => { if (!on) return; const t = setTimeout(() => setOn(false), 5000); return () => clearTimeout(t) }, [on])
   return <button type="button" className={`${className} ${on ? 'sure' : ''}`} onClick={() => { if (on) run(); setOn(!on) }}>{on ? ask : children}</button>
+}
+
+/** A key, kept in the system's own keychain: the settings only hold its name. What is typed here is never shown again. */
+export function Secret({ name, label, onSet }: { name: string; label: string; onSet?: () => void }) {
+  const [has, setHas] = useState<boolean | null>(null), [v, setV] = useState(''), [edit, setEdit] = useState(false)
+  useEffect(() => { setHas(null); setEdit(false); get<{ set: boolean }>(`/v1/key/${encodeURIComponent(name)}`).then(x => setHas(x.set), trouble) }, [name])
+  const keep = async (key: string) => { try { await api('PUT', `/v1/key/${encodeURIComponent(name)}`, { key }); setHas(key !== ''); setV(''); setEdit(false); onSet?.() } catch (e) { trouble(e) } }
+  if (has === null) return null
+  if (has && !edit) return <><span className="ok"><Glyph of="key" size={14} />In your keychain</span><button type="button" className="btn quiet" onClick={() => setEdit(true)}>Replace</button><Sure ask="Remove it?" run={() => void keep('')}>Remove</Sure></>
+  return <><input className="txt" type="password" autoComplete="off" aria-label={label} placeholder="Paste the key" value={v} onChange={e => setV(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && v.trim()) void keep(v) }} /><button type="button" className="btn" disabled={!v.trim()} onClick={() => void keep(v)}>Keep</button></>
 }

@@ -145,6 +145,30 @@ export interface Status {
   app: boolean
 }
 
+/** How it stands with new versions of Crowl. */
+export interface Update {
+  /** The version that runs. */
+  version: string
+  /** Why this Crowl cannot update itself; empty when it can. */
+  stuck: string
+  new: { version: string; notes: string; size: number } | null
+  looking: boolean
+  /** When it last heard which version is the newest; 0: not yet. */
+  looked_at: number
+  error: string
+  /** Versions are not open to everyone: it needs a key to look. */
+  closed: boolean
+  download: Fetching
+  /** The new version waits to take the place of this one. */
+  ready: boolean
+  /** The system will ask for a password. */
+  asks: boolean
+  /** It goes in by itself, while nobody uses Crowl. */
+  alone: boolean
+  /** How the last update went. */
+  outcome: { from: string; to: string; at: number; error: string } | null
+}
+
 export interface Look {
   theme: 'system' | 'dark' | 'light'
   accent: string
@@ -185,6 +209,7 @@ export interface Config {
   ask: Record<string, unknown>
   actions: Action[]
   web_searches: WebSearch[]
+  updates: { automatic: boolean }
 }
 /** A part of a settings change: objects are merged, `null` puts the default back. */
 export type Patch<T> = { [K in keyof T]?: (T[K] extends unknown[] ? T[K] : T[K] extends object ? Patch<T[K]> : T[K]) | null }
@@ -193,6 +218,7 @@ export type Patch<T> = { [K in keyof T]?: (T[K] extends unknown[] ? T[K] : T[K] 
 export type Told =
   | { what: 'status'; value: Status }
   | { what: 'settings'; value: Config }
+  | { what: 'update'; value: Update }
   | { what: 'settings-error' | 'trouble'; value: string | null }
   | { what: 'index'; value: unknown }
   /** The window was opened. `again`: soon after it was closed, so what was typed is still wanted. */
@@ -246,13 +272,18 @@ export interface Bridge {
   /** Shows the licences of Crowl and of all the work of others in it. */
   licences(): void
   relaunch(): void
+  /** Ends Crowl, puts the new version in place, and opens it. */
+  renew(): void
   quit(): void
   shortcutWorks(keys: string): boolean
   /** Keys are being chosen: the app's own do nothing meanwhile. */
   record(on: boolean): void
   /** Opens the search window. */
   search(): void
-  about(): { version: string; electron: string; platform: string; packaged: boolean }
+  /** `news`: this version is new here, and nobody has looked yet at what changed. */
+  about(): { version: string; electron: string; platform: string; packaged: boolean; news: boolean }
+  /** What changed was looked at. */
+  seen(): void
   /** The first steps are done. */
   welcomed(): void
 }

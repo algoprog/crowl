@@ -1,5 +1,6 @@
 //! Fetches what Crowl does not come with: the meaning model from Hugging Face, by itself, and Obscura, once the user
-//! has said yes. Goes on where it stopped, and keeps a file only when it is exactly the published one.
+//! has said yes. Goes on where it stopped, and keeps a file only when it is exactly the published one. New versions of
+//! Crowl itself come the same way (see `versions`).
 
 use std::io::Write;
 use std::path::Path;
@@ -101,7 +102,7 @@ pub async fn fetch(web: &reqwest::Client, c: &config::Meaning, models: &Path, mu
     let mut before = 0;
     for (file, url, size, sum) in want {
         let part = models.join(format!("{file}.part"));
-        whole(web, &url, &part, size, sum.as_deref(), |n| on(Progress { running: true, file: file.clone(), done: before + n, all, error: String::new() })).await?;
+        whole(|| web.get(&url), &part, size, sum.as_deref(), |n| on(Progress { running: true, file: file.clone(), done: before + n, all, error: String::new() })).await?;
         std::fs::rename(&part, models.join(&file))?;
         before += size;
     }
@@ -114,25 +115,25 @@ pub async fn fetch_program(web: &reqwest::Client, d: &Download, dir: &Path, mut 
     std::fs::create_dir_all(beside)?;
     room(beside, d.size * 3)?;
     let part = beside.join(format!("{}.part", d.name));
-    whole(web, &d.url, &part, d.size, Some(&d.sha256), |n| on(Progress { running: true, file: d.name.clone(), done: n, all: d.size, error: String::new() })).await?;
+    whole(|| web.get(&d.url), &part, d.size, Some(&d.sha256), |n| on(Progress { running: true, file: d.name.clone(), done: n, all: d.size, error: String::new() })).await?;
     let (d, dir, p) = (d.clone(), dir.to_path_buf(), part.clone());
     tokio::task::spawn_blocking(move || d.unpack(&p, &dir)).await?.context("The download could not be unpacked")?;
     std::fs::remove_file(&part)?;
     Ok(())
 }
 
-fn room(at: &Path, bytes: u64) -> Result<()> {
+pub fn room(at: &Path, bytes: u64) -> Result<()> {
     if let Some(free) = crate::disk_free(at) {
         ensure!(free > bytes + (1 << 30), "There is not enough room on the disk: this takes {} MB.", bytes / 1_000_000);
     }
     Ok(())
 }
 
-/// Fetches all of a file into `part`, and keeps it only when it is the one meant.
-async fn whole(web: &reqwest::Client, url: &str, part: &Path, size: u64, sum: Option<&str>, mut on: impl FnMut(u64) -> bool) -> Result<()> {
+/// Fetches all of a file into `part`, and keeps it only when it is the one meant. `ask` asks for it.
+pub async fn whole(ask: impl Fn() -> reqwest::RequestBuilder, part: &Path, size: u64, sum: Option<&str>, mut on: impl FnMut(u64) -> bool) -> Result<()> {
     let mut tries = 0;
     loop {
-        match one(web, url, part, size, &mut on).await {
+        match one(ask(), part, size, &mut on).await {
             Ok(true) => break,
             Ok(false) => bail!("Stopped."),
             // what is there stays, and the next try goes on from it
@@ -153,7 +154,7 @@ async fn whole(web: &reqwest::Client, url: &str, part: &Path, size: u64, sum: Op
     Ok(())
 }
 
-async fn one(web: &reqwest::Client, url: &str, part: &Path, size: u64, mut on: impl FnMut(u64) -> bool) -> Result<bool> {
+async fn one(mut ask: reqwest::RequestBuilder, part: &Path, size: u64, mut on: impl FnMut(u64) -> bool) -> Result<bool> {
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(part)?;
     let mut have = f.metadata()?.len();
     if have > size {
@@ -163,11 +164,10 @@ async fn one(web: &reqwest::Client, url: &str, part: &Path, size: u64, mut on: i
     if have == size {
         return Ok(true);
     }
-    let mut r = web.get(url);
     if have > 0 {
-        r = r.header("range", format!("bytes={have}-"));
+        ask = ask.header("range", format!("bytes={have}-"));
     }
-    let a = r.send().await.map_err(|e| anyhow!("The download broke off: {}.", crate::llm::plain(&e)))?;
+    let a = ask.send().await.map_err(|e| anyhow!("The download broke off: {}.", crate::llm::plain(&e)))?;
     ensure!(a.status().is_success(), "The download was refused (error {}).", a.status().as_u16());
     if have > 0 && a.status().as_u16() != 206 {
         // it sends all of it again

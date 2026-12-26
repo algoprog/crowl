@@ -26,6 +26,7 @@ use crate::llm::Llm;
 use crate::meaning::Meaning;
 use crate::models::{self, Fetching};
 use crate::pictures::Thumbs;
+use crate::versions::Versions;
 use crate::work::{self, Board, Lane, Shown, Sort, Watch};
 
 /// Heavy work waits this long after a search.
@@ -150,6 +151,7 @@ pub struct Engine {
     /// The model's files are not asked for again before this, after they did not come through.
     fetch_after: AtomicI64,
     pub obscura: Fetching,
+    pub versions: Versions,
     pub on: Handle,
 }
 
@@ -167,8 +169,9 @@ pub struct SourceInfo {
 }
 
 impl Engine {
-    /// Opens what is kept in `dir` and starts working; when `waiting`, only once `pause(0)` is called.
-    pub fn start(dir: &Path, on: Handle, waiting: bool) -> Result<Arc<Engine>> {
+    /// Opens what is kept in `dir` and starts working; when `waiting`, only once `pause(0)` is called. `app`: the
+    /// version of the app it belongs to.
+    pub fn start(dir: &Path, on: Handle, waiting: bool, app: Option<String>) -> Result<Arc<Engine>> {
         std::fs::create_dir_all(dir)?;
         let settings = dir.join("settings.json");
         let config = Config::load(&settings)?;
@@ -207,6 +210,7 @@ impl Engine {
             news: Mutex::new(anew.then(|| ANEW.into())),
             model_files: Fetching::default(),
             obscura: Fetching::default(),
+            versions: Versions::new(dir.join("updates"), app),
             on,
         });
         let windows = Arc::new(Windows(Arc::downgrade(&e)));
@@ -433,6 +437,31 @@ impl Engine {
         std::fs::remove_dir_all(self.obscura_dir()).context("Obscura could not be removed. It may be at work: try again in a moment")?;
         self.tell_status();
         Ok(())
+    }
+
+    // ---- new versions of Crowl itself
+
+    /// How it stands with them.
+    pub fn update(&self) -> Value {
+        json!(self.versions.state(self.ix.config().updates.automatic))
+    }
+    /// Looks for a new version when it is time to. Called again and again.
+    pub fn look_in_time(self: &Arc<Self>) {
+        if self.ix.config().updates.automatic && self.versions.due() {
+            let e = self.clone();
+            self.on.spawn(async move { e.look_for_new().await });
+        }
+    }
+    /// Looks for a new version now, and fetches it when that is to happen by itself.
+    pub async fn look_for_new(self: &Arc<Self>) {
+        self.versions.look(&self.web).await;
+        if self.ix.config().updates.automatic && self.versions.wanted() {
+            self.fetch_new();
+        }
+    }
+    pub fn fetch_new(self: &Arc<Self>) {
+        let e = self.clone();
+        self.on.spawn(async move { e.versions.fetch(&e.web, || !e.ending.is()).await });
     }
 
     // ---- searching

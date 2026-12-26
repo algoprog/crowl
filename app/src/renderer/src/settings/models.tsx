@@ -1,21 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Category, Kind, Llm } from '@shared/types'
-import { api, arrived, config, get, post, set, trouble, wrong } from '../lib/app'
+import { arrived, config, post, set, wrong } from '../lib/app'
 import { KINDS } from '../lib/say'
 import { Glyph } from '../parts/glyphs'
-import { Choose, Count, Field, Group, Pick, Row, Slide, Some, Sure, Toggle } from './fields'
-
-// ---- a key, kept in the system's own keychain
-
-/** The settings only hold the key's name. What is typed here is never shown again. */
-function Secret({ name, label, onSet }: { name: string; label: string; onSet?: () => void }) {
-  const [has, setHas] = useState<boolean | null>(null), [v, setV] = useState(''), [edit, setEdit] = useState(false)
-  useEffect(() => { setHas(null); setEdit(false); get<{ set: boolean }>(`/v1/key/${encodeURIComponent(name)}`).then(x => setHas(x.set), trouble) }, [name])
-  const keep = async (key: string) => { try { await api('PUT', `/v1/key/${encodeURIComponent(name)}`, { key }); setHas(key !== ''); setV(''); setEdit(false); onSet?.() } catch (e) { trouble(e) } }
-  if (has === null) return null
-  if (has && !edit) return <><span className="ok"><Glyph of="key" size={14} />In your keychain</span><button type="button" className="btn quiet" onClick={() => setEdit(true)}>Replace</button><Sure ask="Remove it?" run={() => void keep('')}>Remove</Sure></>
-  return <><input className="txt" type="password" autoComplete="off" aria-label={label} placeholder="Paste the key" value={v} onChange={e => setV(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && v.trim()) void keep(v) }} /><button type="button" className="btn" disabled={!v.trim()} onClick={() => void keep(v)}>Keep</button></>
-}
+import { Choose, Count, Field, Group, Pick, Row, Secret, Slide, Some, Sure, Toggle } from './fields'
 
 // ---- answers and labels
 

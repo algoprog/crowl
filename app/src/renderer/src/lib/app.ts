@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react'
-import type { Asked, Config, Patch, Status, Told } from '@shared/types'
+import type { Asked, Config, Patch, Status, Told, Update } from '@shared/types'
 
 declare global {
   interface Window {
@@ -40,6 +40,7 @@ export class Kept<T> {
 
 export const config = new Kept<Config | null>(null)
 export const status = new Kept<Status | null>(null)
+export const update = new Kept<Update | null>(null)
 export const engine = new Kept<{ ready: boolean; error: string }>({ ready: false, error: '' })
 /** What went wrong and should be seen, the newest last. */
 export const troubles = new Kept<string[]>([])
@@ -69,11 +70,14 @@ const search = location.pathname.endsWith('/index.html')
 /** Whether this is the search window, put away. It stays drawn, to be there at once, but it rests: until it is shown
  * nothing on it moves, asks or changes. */
 export const away = new Kept(search)
-let late: Status | null = null
+const late = new Map<Kept<never>, never>()
+function take<T>(of: Kept<T>, v: T): void { if (away.now) late.set(of as Kept<never>, v as never); else of.set(v) }
 function rest(on: boolean): void {
   away.set(on)
   document.documentElement.classList.toggle('resting', on)
-  if (!on && late) { status.set(late); late = null }
+  if (on) return
+  for (const [of, v] of late) of.set(v)
+  late.clear()
 }
 rest(search)
 
@@ -84,19 +88,21 @@ export function useTold(on: (t: Told) => void): void {
 window.crowl.told(t => {
   if (search && (t.what === 'shown' || t.what === 'hidden')) rest(t.what === 'hidden')
   if (t.what === 'settings' && !under) config.set(t.value)
-  if (t.what === 'status') { if (away.now) late = t.value; else status.set(t.value) }
+  if (t.what === 'status') take(status, t.value)
+  if (t.what === 'update') take(update, t.value)
   if (t.what === 'engine') { engine.set(t.value); if (t.value.ready) void load() }
   if ((t.what === 'trouble' || t.what === 'settings-error') && t.value) trouble(t.value)
   for (const f of hears) f(t)
 })
 
 let again: ReturnType<typeof setTimeout> | undefined, tries = 0
-/** Gets the settings, and how things stand. Each counts as soon as it comes; when one does not, both are asked for again. */
+/** Gets the settings, and how things stand. Each counts as soon as it comes; when one does not, all are asked for again. */
 export async function load(): Promise<void> {
   clearTimeout(again)
   const got = await Promise.allSettled([
     get<Config>('/v1/settings').then(c => { if (!under) config.set(c); engine.set({ ready: true, error: '' }) }),
     get<Status>('/v1/status').then(s => status.set(s)),
+    get<Update>('/v1/update').then(u => update.set(u)),
   ])
   if (got.every(g => g.status === 'fulfilled')) { tries = 0; return }
   clearTimeout(again)

@@ -168,6 +168,7 @@ fn for_the_user() -> Router<Arc<Engine>> {
         .route("/v1/site/{id}", get(async |State(e): E, Path(id): Path<String>| -> Got { Ok(Json(json!(apart(move || e.crawler()?.status(&id)).await?))) }))
         .route("/v1/connect", post(connect))
         .route("/v1/obscura", post(obscura))
+        .route("/v1/update", get(async |State(e): E| -> Got { Ok(Json(e.update())) }).post(update))
         .route("/v1/llm/models", post(llm_models))
         .route("/v1/llm/try", post(llm_try))
         .route("/v1/pause", post(pause))
@@ -564,6 +565,22 @@ async fn obscura(State(e): E, Json(d): Json<Do>) -> Got {
         _ => return Err(bad("“fetch”, “stop” or “remove”")),
     }
     Ok(Json(json!({})))
+}
+
+/// New versions of Crowl. The app itself ends and has a helper put one in place ("install" says how).
+async fn update(State(e): E, Json(d): Json<Do>) -> Got {
+    match d.what.as_str() {
+        "look" => e.look_for_new().await,
+        "fetch" => e.fetch_new(),
+        "stop" => e.versions.stop(),
+        "up" => {
+            let e = e.clone();
+            apart(move || e.versions.up()).await?;
+        }
+        "install" => return Ok(Json(apart(move || e.versions.plan()).await.map(|(helper, plan)| json!({"helper": helper, "plan": plan}))?)),
+        _ => return Err(bad("“look”, “fetch”, “stop”, “up” or “install”")),
+    }
+    Ok(Json(e.update()))
 }
 
 /// The settings as they would be with these changes, to try them before they are kept.

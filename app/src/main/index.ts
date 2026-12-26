@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { BrowserWindow, Menu, Tray, app, clipboard, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, powerMonitor, screen, shell } from 'electron'
-import type { Bridge, Config, Status, Told } from '@shared/types'
+import type { Bridge, Config, Status, Told, Update } from '@shared/types'
 import { Accounts } from './accounts'
 import { signingIn } from './accounts/window'
 import { Engine } from './engine'
@@ -9,6 +9,7 @@ import { QUIET, atLogin, byHand, program } from './login'
 import { act, copyPicture, drag, open, openAddress } from './open'
 import { serve } from './pages'
 import { state } from './state'
+import { STILL, handOver, opens } from './update'
 import { Search, openSettings, settingsWindow } from './windows'
 
 const mac = process.platform === 'darwin'
@@ -22,7 +23,9 @@ app.commandLine.appendSwitch('disable-features', 'SpareRendererForSitePerProcess
 if (!app.requestSingleInstanceLock()) app.quit()
 else void app.whenReady().then(start)
 
-let engine: Engine, accounts: Accounts, search: Search, tray: Tray, config: Config, status: Status | null = null
+let engine: Engine, accounts: Accounts, search: Search, tray: Tray, config: Config, status: Status | null = null, update: Update | null = null
+/** A test or a trial, on data of its own: it leaves alone what belongs to the user's Crowl. */
+const trial = !app.isPackaged || !!process.env.CROWL_QUIET || !!process.env.CROWL_DATA
 
 function tell(t: Told): void {
   for (const w of [search?.win, settingsWindow()]) {
@@ -38,6 +41,7 @@ async function start(): Promise<void> {
   if (mac) app.setActivationPolicy('accessory')
   Menu.setApplicationMenu(menu())
   state.load()
+  if (await moved()) return
   engine = new Engine(app.getPath('userData'), (ready, error) => {
     tell({ what: 'engine', value: { ready, error } })
     if (!ready && !search) void stuck(error)
@@ -56,17 +60,67 @@ async function start(): Promise<void> {
   void engine.listen('/v1/events', (t: Told) => {
     if (t.what === 'settings') { const old = config; config = t.value; obey(config, old) }
     if (t.what === 'status') { status = t.value; paint() }
+    if (t.what === 'update') { update = t.value; paint() }
     tell(t)
   })
   host(engine, (...a) => accounts.read(...a))
   around()
   begin()
+  // from here on this version is up, and stays
+  void engine.ask<Update>('POST', '/v1/update', { do: 'up' }).then(u => { update = u; paint() }, () => {})
+  setInterval(renewAlone, 30_000)
+}
+
+/**
+ * Opened from the disk image or the downloads, the app on a Mac would stay there, and could not update itself from the
+ * first. So it offers to move, once.
+ */
+async function moved(): Promise<boolean> {
+  if (!mac || trial || state.kept.stays || !byHand(app) || !/^\/Volumes\/|\/AppTranslocation\/|\/Downloads\//.test(process.execPath)) return false
+  const { response } = await dialog.showMessageBox({ message: 'Move Crowl to your Applications folder?', detail: 'That is where your Mac expects it, and from there it can keep itself up to date.', buttons: ['Move it', 'Leave it here'], defaultId: 0, cancelId: 1 })
+  if (response === 1) { state.keep({ stays: true }); return false }
+  // it opens again from there by itself
+  try { return app.moveToApplicationsFolder() } catch { return false }
+}
+
+let leaving = false
+/** Ends Crowl and has the new version take its place. `quiet`: nobody is there, and nobody shall notice. */
+async function renew(quiet: boolean): Promise<void> {
+  if (leaving) return
+  leaving = true
+  try { await handOver(engine, opens(quiet)) } catch (e) { leaving = false; throw e }
+  app.quit()
+}
+let failed = ''
+/** Puts a new version in place without being asked, when no window of Crowl is open and nobody is at the computer. */
+function renewAlone(): void {
+  const v = update?.new?.version
+  if (!v || !update?.alone || v === failed || BrowserWindow.getAllWindows().some(w => w.isVisible())) return
+  if (powerMonitor.getSystemIdleTime() < STILL && powerMonitor.getSystemIdleState(60) !== 'locked') return
+  void renew(true).catch(e => { failed = v; console.error('the new version was not put in place:', e) })
+}
+/** Shows how it stands with new versions, and looks for one. */
+function lookForNew(): void {
+  openSettings('about')
+  void engine.ask('POST', '/v1/update', { do: 'look' }).catch(() => {})
+}
+
+/** Starts at login when the settings say so, once the first steps are done. `asked`: the user has just said so. */
+function login(asked: boolean): void {
+  if (trial || !state.kept.welcomed) return
+  const want = config.look.start_at_login, { on, last } = atLogin(app, want, state.kept.login, asked)
+  if (last !== state.kept.login) state.keep({ login: last })
+  if (on === want) return
+  if (!asked) void engine.ask('PATCH', '/v1/settings', { look: { start_at_login: false } }).catch(() => {})
+  else if (mac) tell({ what: 'trouble', value: 'Your Mac keeps Crowl from starting when you log in. Allow it in System Settings, under General, Login Items.' })
 }
 
 /** What is seen first: the first steps, the settings where the user left them, or the search. Nothing after a login. */
 function begin(): void {
-  const { at, welcomed } = state.kept
+  const { at, welcomed, version } = state.kept, now = app.getVersion()
   if (at) state.keep({ at: undefined })
+  if (version !== now) state.keep({ version: now, news: version !== undefined })
+  login(false)
   if (process.env.CROWL_QUIET) return
   if (!welcomed) openSettings(at?.startsWith('welcome') ? at : 'welcome')
   else if (byHand(app)) {
@@ -102,7 +156,7 @@ function obey(c: Config, old: Config | null): void {
   nativeTheme.themeSource = c.look.theme
   const changed = <K extends keyof Config['look']>(k: K) => !old || old.look[k] !== c.look[k]
   if (changed('shortcut') || changed('wall_shortcut')) hear()
-  if (changed('start_at_login') && app.isPackaged && !process.env.CROWL_QUIET) atLogin(app, c.look.start_at_login)
+  if (old && changed('start_at_login')) login(true)
   if (changed('in_dock')) {
     if (mac) app.setActivationPolicy(c.look.in_dock ? 'regular' : 'accessory')
     search.win.setSkipTaskbar(!c.look.in_dock)
@@ -142,6 +196,7 @@ function paint(): void {
     { label: line, enabled: false },
     paused ? { label: 'Go on indexing', click: () => pause(0) } : { label: 'Pause indexing', submenu: [{ label: 'For an hour', click: () => pause(60) }, { label: 'Until tomorrow', click: () => pause(24 * 60) }, { label: 'Until I say so', click: () => pause(-1) }] },
     { type: 'separator' },
+    update?.ready ? { label: `${update.asks ? 'Install' : 'Restart into'} version ${update.new?.version}`, click: () => { void renew(false).catch(e => { openSettings('about'); tell({ what: 'trouble', value: e instanceof Error ? e.message : String(e) }) }) } } : { label: 'Look for a new version', click: lookForNew },
     { label: 'Settings…', click: () => { openSettings('look') } },
     { label: 'Quit Crowl', click: () => app.quit() },
   ]))
@@ -186,13 +241,15 @@ function answer(): void {
     showData: async () => { await shell.openPath(app.getPath('userData')) },
     licences: async () => { await shell.openPath(join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'bundle'), 'licences')) },
     relaunch: () => { app.relaunch({ execPath: program(), args: process.argv.slice(1).filter(a => a !== QUIET) }); app.quit() },
+    renew: () => renew(false),
     quit: () => app.quit(),
     shortcutWorks: keys => { if (globalShortcut.isRegistered(keys)) return true; try { const ok = globalShortcut.register(keys, () => {}); if (ok) globalShortcut.unregister(keys); return ok } catch { return false } },
     // while keys are being chosen, the ones in use now must reach the settings window too
     record: on => { if (on) globalShortcut.unregisterAll(); else hear() },
     search: () => { settingsWindow()?.close(); search.show() },
-    about: () => ({ version: app.getVersion(), electron: process.versions.electron, platform: process.platform, packaged: app.isPackaged }),
-    welcomed: async () => { state.keep({ welcomed: true }); await engine.ask('POST', '/v1/pause', { minutes: 0 }) },
+    about: () => ({ version: app.getVersion(), electron: process.versions.electron, platform: process.platform, packaged: app.isPackaged, news: state.kept.news === true }),
+    seen: () => state.keep({ news: false }),
+    welcomed: async () => { state.keep({ welcomed: true }); login(true); await engine.ask('POST', '/v1/pause', { minutes: 0 }) },
   }
   ipcMain.handle('ask', (e, name: keyof Bridge, ...a: unknown[]) => {
     if (!mine(e) || !Object.hasOwn(does, name)) throw new Error('Not here.')

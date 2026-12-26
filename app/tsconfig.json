@@ -2,8 +2,8 @@
   "compilerOptions": {
     "target": "ESNext", "module": "ESNext", "moduleResolution": "bundler", "lib": ["ESNext", "DOM", "DOM.Iterable"],
     "types": ["node"], "jsx": "react-jsx", "strict": true, "noUncheckedIndexedAccess": true, "noUnusedLocals": true, "noUnusedParameters": true, "erasableSyntaxOnly": true,
-    "allowImportingTsExtensions": true, "verbatimModuleSyntax": true, "skipLibCheck": true, "noEmit": true,
+    "allowImportingTsExtensions": true, "allowJs": true, "verbatimModuleSyntax": true, "skipLibCheck": true, "noEmit": true,
     "paths": { "@shared/*": ["./src/shared/*"] }
   },
-  "include": ["src", "test", "electron.vite.config.ts", "bundle.ts"]
+  "include": ["src", "test", "electron.vite.config.ts", "bundle.ts", "list.ts"]
 }

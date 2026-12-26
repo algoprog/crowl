@@ -41,7 +41,7 @@ const nothingWrong = async () => assert.equal(await p.run('document.querySelecto
 
 test('every part opens, and nothing in it goes wrong', async () => {
   const all = await p.run<string[]>('[...document.querySelectorAll("nav button")].map(b => b.innerText.trim())')
-  assert.equal(all.length, 12)
+  assert.equal(all.length, 13)
   for (const name of all) {
     await go(name)
     await p.until('document.querySelector(".in").innerText.trim().length > 40')
@@ -385,6 +385,7 @@ test('how Crowl searches by meaning is its own matter: no page speaks of it', as
     await p.until('document.querySelector(".page .in")?.innerText.length > 40')
     assert.doesNotMatch(await p.run<string>('document.body.innerText'), /jina|embedding|hugging|meaning model|search model/i, part)
   }
+  await go('All settings')
   assert.deepEqual(await p.run('[...document.querySelectorAll(".page code")].map(x => x.innerText).filter(x => x.startsWith("meaning"))'), [])
   assert.ok(await p.run<number>('document.querySelectorAll(".page code").length') > 40)
 })
@@ -394,6 +395,7 @@ test('the folder, the licences and the settings file open', async () => {
   await go('Index and privacy')
   await press(p, 'Show the folder')
   await opened('/data')
+  await go('About and updates')
   await press(p, 'Licences')
   await opened('/licences')
   await go('All settings')

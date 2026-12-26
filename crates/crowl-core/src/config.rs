@@ -47,6 +47,7 @@ settings! {
         /// Own entries for the menu of a result, and own searches.
         actions: Vec<Action> = vec![],
         web_searches: Vec<WebSearch> = vec![],
+        updates: Updates = Updates::default(),
     }
 
     /// The window and its keys.
@@ -71,7 +72,8 @@ settings! {
         tabs: Vec<String> = vec![],
         /// Own styles, added after Crowl's.
         css: String = String::new(),
-        start_at_login: bool = false,
+        /// Starts Crowl when you log in. It then waits in the background until you call it.
+        start_at_login: bool = true,
         /// Also stays in the Dock (macOS) or the taskbar.
         in_dock: bool = false,
         close_on_blur: bool = true,
@@ -323,6 +325,13 @@ settings! {
         /// Or an address to open.
         open: String = String::new(),
         key: String = String::new(),
+    }
+
+    /// New versions of Crowl.
+    Updates {
+        /// Looks for new versions on github.com, fetches them, and puts them in place while nobody uses Crowl. Off:
+        /// only when you ask for it.
+        automatic: bool = true,
     }
 
     WebSearch {
