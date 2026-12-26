@@ -157,7 +157,6 @@ pub struct Engine {
 }
 
 /// How the program that starts the engine wants it.
-#[derive(Default)]
 pub struct Start {
     /// `--waiting`: the user has not said yet what may be read, so nothing is before `pause(0)` is called.
     pub waiting: bool,
@@ -438,7 +437,6 @@ impl Engine {
             e.tell_status();
         });
     }
-
 
     // ---- new versions of Crowl itself
 
@@ -744,7 +742,6 @@ fn space(name: &str) -> String {
 }
 
 const SESSIONS: &[&str] = &["claude-code", "codex", "hydor", "cursor", "copilot-chat", "gemini-cli", "opencode", "zed", "continue", "lm-studio", "aider"];
-
 
 /// PDF and Office files met on websites.
 struct Documents {

@@ -109,7 +109,6 @@ pub async fn fetch(web: &reqwest::Client, c: &config::Meaning, models: &Path, mu
     Ok(())
 }
 
-
 pub fn room(at: &Path, bytes: u64) -> Result<()> {
     if let Some(free) = crate::disk_free(at) {
         ensure!(free > bytes + (1 << 30), "There is not enough room on the disk: this takes {} MB.", bytes / 1_000_000);

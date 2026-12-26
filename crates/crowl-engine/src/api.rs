@@ -580,7 +580,6 @@ async fn connect(State(e): E, Json(c): Json<Connect>) -> Got {
     Ok(Json(json!({"name": name})))
 }
 
-
 /// New versions of Crowl. The app itself ends and has a helper put one in place ("install" says how).
 async fn update(State(e): E, Json(d): Json<Do>) -> Got {
     match d.what.as_str() {
