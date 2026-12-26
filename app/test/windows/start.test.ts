@@ -144,7 +144,7 @@ test('settings that cannot be read are said in a box, and when they are mended i
   const at = mkdtempSync(join(tmpdir(), 'crowl-test-')), file = join(at, 'settings.json')
   const good = JSON.stringify({ files: { folders: [at], apps: false }, meaning: { with: 'off' }, look: { shortcut: '', wall_shortcut: '' } })
   writeFileSync(file, good.replace(',', ''))
-  let c = new Driven(at, 9371, { CROWL_SAYS: 'Show its folder' })
+  let c = new Driven(at, { CROWL_SAYS: 'Show its folder' })
   const boxes = () => c.noted.filter(n => n[0] === 'box')
   try {
     await until('the box', async () => boxes().length)
@@ -158,7 +158,7 @@ test('settings that cannot be read are said in a box, and when they are mended i
     await c.end()
 
     writeFileSync(file, '{')
-    c = new Driven(at, 9371, { CROWL_SAYS: 'Try again,Quit' })
+    c = new Driven(at, { CROWL_SAYS: 'Try again,Quit' })
     assert.ok(await c.gone(20_000), 'it still runs')
     assert.equal(boxes().length, 2)
   } finally { await c.end(); rmSync(at, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) }

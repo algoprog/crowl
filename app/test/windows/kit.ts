@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage } from 'node:http'
 import { createServer } from 'node:https'
-import { type AddressInfo, createServer as port } from 'node:net'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
@@ -15,7 +15,6 @@ export async function until<T>(what: string, f: () => Promise<T | false | 0 | nu
   for (const t = Date.now(); Date.now() - t < ms; await wait(150)) { const v = await f(); if (v) return v }
   throw new Error(`waited in vain for ${what}`)
 }
-const free = () => new Promise<number>(go => { const s = port().listen(0, '127.0.0.1', () => { const n = (s.address() as AddressInfo).port; s.close(() => go(n)) }) })
 
 export interface Hit { item: { id: number; title: string; kind: string; source: string; place: string; open: string }; score: number }
 
@@ -33,7 +32,7 @@ export class Crowl {
     mkdirSync(join(at, 'files'), { recursive: true })
     mkdirSync(join(at, 'data'))
     writeFileSync(join(at, 'data/settings.json'), JSON.stringify({ files: { folders: [join(at, 'files')], apps: false }, meaning: { with: 'off' }, look: { close_on_blur: false, shortcut: '', wall_shortcut: '' }, ...o.settings }))
-    const c = new Crowl(at, new Driven(join(at, 'data'), await free(), { ...o.env, ...(o.picks ? { CROWL_PICKS: join(at, o.picks) } : {}) }, o.args))
+    const c = new Crowl(at, new Driven(join(at, 'data'), { ...o.env, ...(o.picks ? { CROWL_PICKS: join(at, o.picks) } : {}) }, o.args))
     try { await c.#ready() } catch (e) { await c.end(); throw e }
     return c
   }
@@ -45,7 +44,7 @@ export class Crowl {
   async again(o: { args?: string[]; env?: Record<string, string>; between?: () => void } = {}): Promise<void> {
     await this.#driven.end()
     o.between?.()
-    this.#driven = new Driven(join(this.at, 'data'), await free(), o.env, o.args)
+    this.#driven = new Driven(join(this.at, 'data'), o.env, o.args)
     await this.#ready()
   }
 

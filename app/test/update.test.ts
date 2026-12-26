@@ -42,6 +42,15 @@ function spoil(name: string, to: string): void {
   else { writeFileSync(file, '#!/bin/sh\nexit 1\n'); chmodSync(file, 0o755) }
 }
 
+/** How far the helper came, and what runs, for when it goes wrong. */
+function seen(data: string): string {
+  const all = process.platform === 'win32'
+    ? execFileSync('powershell', ['-NoProfile', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) of $($_.ParentProcessId): $($_.CommandLine)" }'], { encoding: 'utf8' })
+    : execFileSync('ps', ['-axww', '-o', 'pid,ppid,etime,command'], { encoding: 'utf8' })
+  const at = join(data, 'updates'), has = existsSync(at) ? readdirSync(at, { recursive: true, encoding: 'utf8' }).filter(f => !f.includes('.app')).join(', ') : 'nothing'
+  return [`updates: ${has}`, `outcome: ${existsSync(join(at, 'outcome.json')) ? readFileSync(join(at, 'outcome.json'), 'utf8') : 'none'}`, ...all.split('\n').filter(l => /crowl/i.test(l) && !/powershell|node/i.test(l)).map(l => l.trim().slice(0, 300))].join('\n')
+}
+
 test('an installed Crowl puts a new version in its place, and goes on with the old one when the new one does not work', { skip: !(app && next) && 'say what with CROWL_APP and CROWL_NEXT', timeout: 480_000 }, async t => {
   const at = mkdtempSync(join(tmpdir(), 'crowl-update-')), ending = mac ? /\.zip$/ : process.platform === 'win32' ? /\.exe$/ : app.endsWith('.AppImage') ? /\.AppImage$/ : /\.deb$/
   const name = readdirSync(next).find(f => ending.test(f) && f.includes(NEXT))
@@ -64,7 +73,8 @@ test('an installed Crowl puts a new version in its place, and goes on with the o
   /** Until its window is gone. When something else still holds the line to it, no answer comes, and that is no end. */
   const ended = () => until('its end', () => Promise.race([version().then(() => false, () => true), wait(2000).then(() => false)]), 30_000)
   /** Looks, fetches, and has it put in place. What opens then answers where this one did. */
-  const renew = async (to: string): Promise<void> => {
+  const renew = (to: string) => change(to).catch(e => { throw new Error(`${e instanceof Error ? e.message : e}\n${seen(join(c.at, 'data'))}`) })
+  const change = async (to: string): Promise<void> => {
     await ask('look')
     await until('word of the new version', async () => (await state()).new?.version === to)
     await until('all of it', async () => { const s = await state(); if (s.download.error) throw new Error(s.download.error); if (!s.ready && !s.download.running) await ask('fetch'); return s.ready }, 180_000)

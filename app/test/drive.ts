@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 /** Runs the app and works its windows as a person does: types, presses keys, looks. For tests and pictures. */
@@ -10,16 +10,19 @@ const root = join(import.meta.dirname, '..')
 export class Driven {
   #p: ChildProcess
   said = ''
-  readonly port: number
-  constructor(data: string, port = 9341, env: Record<string, string> = {}, args: string[] = []) {
-    this.port = port
+  readonly data: string
+  constructor(data: string, env: Record<string, string> = {}, args: string[] = []) {
+    this.data = data
     // the packed app, when one is named, or the one being written
     const packed = process.env.CROWL_APP, bin = packed ?? (process.platform === 'darwin' ? join(root, 'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron') : join(root, 'node_modules/electron/dist/electron'))
-    this.#p = spawn(bin, [...(packed ? [] : ['-r', join(import.meta.dirname, 'still.cjs'), root]), `--remote-debugging-port=${port}`, '--remote-allow-origins=*', ...args], { env: { ...process.env, CROWL_DATA: data, CROWL_QUIET: '1', CROWL_KEYS: 'here', ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
+    this.#p = spawn(bin, [...(packed ? [] : ['-r', join(import.meta.dirname, 'still.cjs'), root]), '--remote-debugging-port=0', '--remote-allow-origins=*', ...args], { env: { ...process.env, CROWL_DATA: data, CROWL_QUIET: '1', CROWL_KEYS: 'here', ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
     for (const o of [this.#p.stdout, this.#p.stderr]) o?.on('data', d => { this.said += d })
   }
 
   get pid(): number { return this.#p.pid! }
+
+  /** Where it can be asked. It picks a port each time it starts, and writes it down. */
+  get port(): number { return Number(readFileSync(join(this.data, 'DevToolsActivePort'), 'utf8').split('\n')[0]) }
 
   /** What the app would have done to the computer: ["open", "/…/plan.txt"]. */
   get noted(): string[][] { return [...this.said.matchAll(/^noted (\[.*\])$/gm)].map(m => JSON.parse(m[1]!) as string[]) }
@@ -28,7 +31,7 @@ export class Driven {
   async page(name: string, ms = 30_000): Promise<Page> {
     for (const t = Date.now(); Date.now() - t < ms; await wait(150)) {
       try {
-        const all = await (await fetch(`http://127.0.0.1:${this.port}/json`)).json() as { url: string; type: string; webSocketDebuggerUrl: string }[]
+        const all = await (await fetch(`http://127.0.0.1:${this.port}/json`, { signal: AbortSignal.timeout(2000) })).json() as { url: string; type: string; webSocketDebuggerUrl: string }[]
         const at = all.find(p => p.type === 'page' && p.url.includes(name))
         if (at) return await open(at.webSocketDebuggerUrl)
       } catch { /* not yet */ }
