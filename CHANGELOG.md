@@ -13,3 +13,5 @@ The first Crowl: press a key, type, and find what is on your computer and in you
 - **Ask.** With a language model of your choice, on your computer or online, Crowl answers from what you have and says where each part comes from. The model can also sort things and give them keywords.
 - **Yours to change.** What is read, how results are ordered, the look and the keys are all in Settings.
 - Everything stays on your computer, and nothing is read before you switch it on.
+
+[Which file is for your computer](https://github.com/algoprog/crowl#get-it). The Mac app is signed, and Apple has checked it. The Windows installer is not signed, so Windows warns of it the first time: choose "More info", then "Run anyway".

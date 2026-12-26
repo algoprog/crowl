@@ -21,11 +21,25 @@ Everything in these pictures is made up. The photos are [by others](docs/picture
 
 Everything is read and kept on your computer. Nothing is read before you switch it on. Crowl only reads: it never changes, sends or deletes anything of yours. It talks to the services you connect, to the websites you name, and to the language model you set, if any. What its search by meaning needs is downloaded once, about 360 MB from huggingface.co, and that says nothing about you. There is no account and no tracking.
 
+## Get it
+
+| Your computer | Download |
+|---|---|
+| Mac with an Apple chip | [Crowl-mac-arm64.dmg](https://github.com/algoprog/crowl/releases/latest/download/Crowl-mac-arm64.dmg) |
+| Mac with an Intel chip | [Crowl-mac-x64.dmg](https://github.com/algoprog/crowl/releases/latest/download/Crowl-mac-x64.dmg) |
+| Windows | [Crowl-win-x64.exe](https://github.com/algoprog/crowl/releases/latest/download/Crowl-win-x64.exe) |
+| Linux on Intel or AMD | [Crowl-linux-amd64.deb](https://github.com/algoprog/crowl/releases/latest/download/Crowl-linux-amd64.deb) or [Crowl-linux-x86_64.AppImage](https://github.com/algoprog/crowl/releases/latest/download/Crowl-linux-x86_64.AppImage) |
+| Linux on ARM | [Crowl-linux-arm64.deb](https://github.com/algoprog/crowl/releases/latest/download/Crowl-linux-arm64.deb) or [Crowl-linux-arm64.AppImage](https://github.com/algoprog/crowl/releases/latest/download/Crowl-linux-arm64.AppImage) |
+
+This repository is private for now: the links work for people who may see it, once they are signed in to GitHub. Crowl does not update itself yet. Every version is on the [releases page](https://github.com/algoprog/crowl/releases).
+
+- **On a Mac,** open the file and drag Crowl to your applications. The app is signed, and Apple has checked it.
+- **On Windows,** the installer is not signed, so Windows warns of it the first time. Choose "More info", then "Run anyway".
+- **On Linux,** take the `.deb` where you can. It lets Crowl keep the pages it opens away from the rest of the system, and it tells the desktop who Crowl is: under Wayland, only then can its keys work in every app, and the desktop may ask you once whether they should. If the keys do nothing, choose some for the command `crowl` in the settings of your desktop: it opens the search window.
+
+Crowl is made for macOS 13 and newer, Windows 10 and 11, and Linux. Its windows, keys and files were tried on macOS 15, on Windows Server 2022 and 2025 (the server versions of Windows 10's and 11's desktop), and on Ubuntu 24.04. What reads other apps and online accounts has only met made-up data so far. The first real account may well show something to mend.
+
 ## Build it
-
-There are no downloads yet. Crowl is made for macOS 13 and newer, Windows 10 and 11, and Linux. Its windows, keys and files were tried on macOS 15, on Windows Server 2022 and 2025 (the server versions of Windows 10's and 11's desktop), and on Ubuntu 24.04.
-
-What reads other apps and online accounts has only met made-up data so far. The first real account may well show something to mend.
 
 You need [Rust](https://rustup.rs), [Node.js](https://nodejs.org) 24 or newer, CMake, Clang, and a C++ compiler (Xcode's command line tools, Visual Studio's Build Tools, or `build-essential`).
 
@@ -38,8 +52,6 @@ npm run dist     # the same, as something to install
 ```
 
 The first time takes a while. On a Mac, an app you built yourself runs on that Mac only; to give it to others it has to be signed with an Apple Developer certificate (`app/electron-builder.config.mjs` says how).
-
-On Linux, take the `.deb` where you can. It lets Crowl keep the pages it opens away from the rest of the system, and it tells the desktop who Crowl is: under Wayland, only then can its keys work in every app, and the desktop may ask you once whether they should. If the keys do nothing, choose some for the command `crowl` in the settings of your desktop: it opens the search window.
 
 To work on it:
 
