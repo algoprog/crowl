@@ -2,6 +2,10 @@
 // a window in front of theirs) is only written down.
 const { BlockList } = require('node:net')
 const { BrowserWindow, app, clipboard, dialog, nativeImage, shell } = require('electron')
+// Drawn without the graphics chip. A Mac keeps what it has prepared for the chip in files that all programs of one name
+// share, here Electron's, and two that start at the same moment can end up at the same file: the windows of one of them
+// then stay empty until the other ends. CROWL_CHIP=1 for how it is with it.
+if (process.platform === 'darwin' && !process.env.CROWL_CHIP) app.disableHardwareAcceleration()
 const note = (...a) => process.stdout.write(`noted ${JSON.stringify(a)}\n`)
 shell.openPath = async p => { note('open', p); return '' }
 shell.openExternal = async u => { note('address', u) }

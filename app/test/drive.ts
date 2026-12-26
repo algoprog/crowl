@@ -86,7 +86,8 @@ async function open(url: string): Promise<Page> {
     async type(t) { for (const c of t) { await send('Input.insertText', { text: c }); await wait(12) } },
     async until(code, ms = 15_000) {
       for (const t = Date.now(); Date.now() - t < ms; await wait(80)) if (await run<unknown>(`!!(${code})`).catch(() => false)) return
-      throw new Error(`waited in vain for ${code}`)
+      const shows = await run<string>('document.body.innerText.replace(/\\s+/g, " ").slice(0, 300)').catch(String)
+      throw new Error(`waited in vain for ${code}\nThe window shows: ${shows}`)
     },
     async shot(file, size) {
       if (size) await send('Emulation.setDeviceMetricsOverride', { width: size[0], height: size[1], deviceScaleFactor: 2, mobile: false })
