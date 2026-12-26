@@ -6,6 +6,8 @@ Crowl reads what you have in your accounts, so that you can search it together w
 - **What is read stays on your computer.** So do your sign-ins and keys: each is kept in a place of its own, and is sent only to the service it belongs to. Crowl never sees your password.
 - **Slowly, with pauses.** Crowl stays below what a service allows. The first reading can take hours when there is much. The newest comes first, and you can search what is there already. Later only what changed is read.
 
+**These readers are new.** They were written after what each service says about itself and tried on made-up answers, not yet on real accounts. When one misses something or stops, it says so beside the account.
+
 There are two ways, and each service has one of them: you **sign in in a window** of Crowl, or you make **a key** for Crowl in the service's settings. Mail and calendars of other providers are connected with their address and an app password; the steps are shown when you choose them.
 
 ## Add an account

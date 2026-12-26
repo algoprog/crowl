@@ -23,7 +23,9 @@ Everything is read and kept on your computer. Nothing is read before you switch 
 
 ## Build it
 
-There are no downloads yet. Crowl is made for macOS 13 and newer, Windows 10 and 11, and Linux. So far it has only been run on a Mac: the Windows and Linux versions are built and wait for somebody to try them.
+There are no downloads yet. Crowl is made for macOS 13 and newer, Windows 10 and 11, and Linux. Its windows, keys and files were tried on macOS 15, on Windows Server 2022 and 2025 (the server versions of Windows 10's and 11's desktop), and on Ubuntu 24.04.
+
+What reads other apps and online accounts has only met made-up data so far. The first real account may well show something to mend.
 
 You need [Rust](https://rustup.rs), [Node.js](https://nodejs.org) 24 or newer, CMake, Clang, and a C++ compiler (Xcode's command line tools, Visual Studio's Build Tools, or `build-essential`).
 
