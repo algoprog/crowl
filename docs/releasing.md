@@ -29,4 +29,4 @@ npm run next -- --mac zip   # the same as version 99.0.0; without --mac zip on o
 CROWL_APP="$PWD/release/mac-arm64/Crowl.app/Contents/MacOS/Crowl" CROWL_NEXT="$PWD/release-next" npm run test:update
 ```
 
-It updates a copy of the app from a server on your computer, then offers it a version that does not work. To play that server yourself, start the app with `CROWL_UPDATES=http://127.0.0.1:PORT`. It then asks there for `/latest/download/crowl.json` and `/download/v99.0.0/…`, and only an address on your own computer counts. Every run of Desktop apps tries it as well, on each system.
+It updates a copy of the app from a server on your computer, then offers it a version that does not work. To play that server yourself, start the app with `CROWL_UPDATES=http://127.0.0.1:PORT`. It then asks there for `/latest/download/crowl.json` and `/download/v99.0.0/…`, and only an address on your own computer counts. Every run of Desktop apps tries it as well, everywhere but on the Mac with an Intel chip, which does the same as the other and takes long.
