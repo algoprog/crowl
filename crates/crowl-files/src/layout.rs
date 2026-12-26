@@ -83,6 +83,15 @@ pub(crate) fn ends_cut(line: &str) -> bool {
     back.next().is_some_and(is_hyphen) && back.next().is_some_and(char::is_alphabetic)
 }
 
+/// Puts a piece of text after another, with a space between: none after a cut word, and none between the signs of
+/// Chinese and Japanese.
+fn add(to: &mut String, piece: &str) {
+    if !(to.is_empty() || to.ends_with(CUT) || to.ends_with(is_sign) && piece.starts_with(is_sign)) {
+        to.push(' ');
+    }
+    to.push_str(piece);
+}
+
 impl Line {
     fn text(&self) -> String {
         self.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
@@ -241,6 +250,7 @@ impl Lines {
             without_leaders(l);
         });
         out.retain(|l| !l.words.is_empty());
+        unspaced(&mut out);
         big_first_letters(&mut out);
         // not every hyphen at the end of a line is told as such, and in a picture none is
         for w in out.iter_mut().filter_map(|l| l.words.last_mut()).filter(|w| ends_cut(&w.text)) {
@@ -292,6 +302,26 @@ fn spaced(words: &mut Vec<Word>) {
     *words = out;
 }
 
+/// Readers of scans put spaces between the signs of Chinese and Japanese, which have none. Few of them are meant.
+fn unspaced(lines: &mut [Line]) {
+    let signs = |a: &Word, b: &Word| a.text.ends_with(is_sign) && b.text.starts_with(is_sign);
+    let gaps = lines.iter().flat_map(|l| l.words.windows(2)).filter(|w| signs(&w[0], &w[1])).count();
+    if gaps * 12 <= lines.iter().flat_map(|l| &l.words).flat_map(|w| w.text.chars()).filter(|c| is_sign(*c)).count() {
+        return;
+    }
+    for l in lines {
+        for w in std::mem::take(&mut l.words) {
+            match l.words.last_mut() {
+                Some(p) if signs(p, &w) && w.x0 - p.x1 < 0.9 * l.size => {
+                    p.text.push_str(&w.text);
+                    p.x1 = w.x1;
+                }
+                _ => l.words.push(w),
+            }
+        }
+    }
+}
+
 /// Whether two pieces on a level are near enough to be one line.
 fn one_line(p: &Line, l: &Line) -> bool {
     let gap = l.area.x0 - p.area.x1;
@@ -301,6 +331,11 @@ fn one_line(p: &Line, l: &Line) -> bool {
 /// Scripts written without spaces.
 fn is_wide(c: char) -> bool {
     matches!(c, '\u{2e80}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ffef}' | '\u{0e00}'..='\u{0eff}')
+}
+
+/// Chinese and Japanese, whose words are not told apart by spaces.
+fn is_sign(c: char) -> bool {
+    is_wide(c) && c > '\u{2e7f}'
 }
 
 pub(crate) fn is_right_to_left(c: char) -> bool {
@@ -758,12 +793,7 @@ fn band_rows(cols: usize, band: &[(usize, &Vec<&Line>)]) -> Vec<Vec<String>> {
 /// Lines of text put together, words that were cut at their ends made whole.
 fn joined(lines: impl Iterator<Item = String>) -> String {
     let mut out = String::new();
-    for l in lines {
-        if !out.is_empty() && !out.ends_with(CUT) {
-            out.push(' ');
-        }
-        out.push_str(&l);
-    }
+    lines.for_each(|l| add(&mut out, &l));
     out
 }
 
@@ -873,12 +903,6 @@ fn tabled(lines: &[&Line], rules: Option<&[f32]>) -> Option<Tabled> {
         return None;
     }
     let cols = seps.len() + 1;
-    let put = |c: &mut String, s: &str| {
-        if !c.is_empty() {
-            c.push(' ');
-        }
-        c.push_str(s);
-    };
     // each row as cells
     let mut all: Vec<(f32, f32, Vec<String>)> = vec![];
     for (r, parts) in rows.iter().zip(&parts) {
@@ -888,12 +912,12 @@ fn tabled(lines: &[&Line], rules: Option<&[f32]>) -> Option<Tabled> {
             let mid = at(&seps, (p.x0 + p.x1) / 2.0);
             let most = p.x1.min(seps.get(mid).copied().unwrap_or(f32::MAX)) - p.x0.max(if mid == 0 { f32::MIN } else { seps[mid - 1] });
             if a == b || most > 0.75 * (p.x1 - p.x0) {
-                put(&mut cells[mid], &p.text());
+                add(&mut cells[mid], &p.text());
             } else if p.words.iter().any(|w| at(&seps, (w.x0 + w.x1) / 2.0) > a && is_number(&w.text)) {
                 // a name with its number right after it
-                p.words.iter().for_each(|w| put(&mut cells[at(&seps, (w.x0 + w.x1) / 2.0)], &w.text));
+                p.words.iter().for_each(|w| add(&mut cells[at(&seps, (w.x0 + w.x1) / 2.0)], &w.text));
             } else {
-                put(&mut cells[a], &p.text());
+                add(&mut cells[a], &p.text());
             }
         }
         all.push((r[0].base, r.iter().map(|l| l.size).fold(0.0, f32::max), cells));
@@ -977,10 +1001,9 @@ fn tabled(lines: &[&Line], rules: Option<&[f32]>) -> Option<Tabled> {
         match out.last_mut().filter(|_| goes_on) {
             Some(p) => {
                 for (a, b) in p.iter_mut().zip(cells) {
-                    if !a.is_empty() && !b.is_empty() && !a.ends_with(CUT) {
-                        a.push(' ');
+                    if !b.is_empty() {
+                        add(a, b);
                     }
-                    a.push_str(b);
                 }
             }
             None => out.push(cells.clone()),
@@ -1049,11 +1072,7 @@ fn names_of(t: &Tabled, above: &mut Vec<Item>) -> Option<Vec<String>> {
     }
     let mut row = vec![String::new(); t.rows[0].len()];
     for w in &l.words {
-        let c = &mut row[t.seps.iter().filter(|s| **s < (w.x0 + w.x1) / 2.0).count()];
-        if !c.is_empty() {
-            c.push(' ');
-        }
-        c.push_str(&w.text);
+        add(&mut row[t.seps.iter().filter(|s| **s < (w.x0 + w.x1) / 2.0).count()], &w.text);
     }
     if row.iter().any(String::is_empty) {
         return None;
@@ -1280,10 +1299,12 @@ fn text_blocks(lines: Vec<Line>, out: &mut Vec<Block>) {
             Some(b) => {
                 let p = last.as_ref();
                 let full = p.is_some_and(|p| p.area.x1 + l.words.first().map_or(0.0, |w| w.x1 - w.x0) + 0.25 * l.size > area.x1 - 0.12 * area.wide()) || b.bold || b.size > 13.0;
-                if !b.text.ends_with(CUT) {
-                    b.text.push(if full { ' ' } else { '\n' });
+                if full || b.text.ends_with(CUT) {
+                    add(&mut b.text, &text);
+                } else {
+                    b.text.push('\n');
+                    b.text.push_str(&text);
                 }
-                b.text.push_str(&text);
                 (b.area, b.lines, b.letters, b.beside) = (b.area.with(l.area), b.lines + 1, b.letters + l.letters, b.beside | beside);
             }
             None => {
@@ -1338,10 +1359,7 @@ fn whole_headings(p: &mut Laid, body: f32) {
                 // a line that had room for more was the end of it, but where all stand in the middle
                 && ((a.area.mid().0 - b.area.mid().0).abs() < 0.6 * a.size || a.area.x1 - a.area.x0 > 0.8 * (b.area.x1 - b.area.x0)) && !a.text.ends_with(['.', '!', '?', ':']) =>
             {
-                if !a.text.ends_with(CUT) {
-                    a.text.push(' ');
-                }
-                a.text.push_str(&b.text);
+                add(&mut a.text, &b.text);
                 (a.area, a.lines, a.letters) = (a.area.with(b.area), a.lines + b.lines, a.letters + b.letters);
             }
             // the number of a chapter above its name
@@ -1647,6 +1665,14 @@ mod tests {
             [(60.0, y, 10.0, r.0), (200.0, y, 10.0, r.1), (280.0, y, 10.0, r.2)]
         }).collect();
         assert_eq!(page(&all, &[]), "| Heron | 42 | 7 |\n| --- | --- | --- |\n| Grey Seal | 118 | 31 |\n| Tern | 9 | 12 |");
+    }
+
+    #[test]
+    fn signs_have_no_spaces_between() {
+        let scan = text(50.0, 100.0, &["現 象理解 の 重要性 を求 めて", "流体力学 を 教 育する Crowl の", "苦労は昔 から ある"]);
+        assert_eq!(page(&scan, &[]), "現象理解の重要性を求めて流体力学を教育する Crowl の苦労は昔からある");
+        // here it tells two things apart
+        assert_eq!(page(&text(50.0, 100.0, &["営業本部の照明技術相談 東京", "受付時間は朝から夕方まで、", "毎月の最後の金曜日は休み"]), &[]), "営業本部の照明技術相談 東京受付時間は朝から夕方まで、毎月の最後の金曜日は休み");
     }
 
     #[test]

@@ -805,8 +805,9 @@ fn films_are_found_by_what_they_show_and_when_also_those_other_programs_keep() {
     let said = |of: &str, at: &str| read.lock().unwrap().iter().any(|t| t.contains(of) && t.contains("\nvideo ") && t.contains(&format!("\nat {at}")));
     assert!(said("Summer in Brest.mp4", "0:00") && said("Summer in Brest.mp4", "0:08"), "{:?}", read.lock().unwrap());
     // the words on a slide lead to the moment it is shown
-    let h = e.post("/v1/search", json!({"text": "warm coat"}))["results"][0].clone();
-    assert_eq!((h["item"]["title"].as_str(), h["place"].as_str(), h["picture"].as_bool()), (Some("Summer in Brest.mp4"), Some("at 0:08"), Some(true)));
+    let all = e.post("/v1/search", json!({"text": "warm coat"}));
+    let h = all["results"][0].clone();
+    assert_eq!((h["item"]["title"].as_str(), h["place"].as_str(), h["picture"].as_bool()), (Some("Summer in Brest.mp4"), Some("at 0:08"), Some(true)), "{all}\n{:?}", read.lock().unwrap());
     assert_eq!(e.send("GET", &format!("/v1/picture/{}?most=200", h["chunk"]), None).0, 200);
 
     // a film that another program keeps, handed in with what that knows of it

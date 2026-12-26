@@ -601,6 +601,8 @@ impl Engine {
     }
     /// What an app is told of itself, and of what Crowl can do for it now.
     pub fn status_of(&self, g: &Guest) -> Result<Value> {
+        // before what waits, as in `status`
+        let items = g.ix.items();
         let (passages, vectors, _) = g.ix.store.waiting()?;
         let (meaning, model) = (self.meaning(), self.guests.model(Some(&g.id)));
         let now = match (&meaning, &model) {
@@ -611,7 +613,7 @@ impl Engine {
         };
         Ok(json!({
             "id": g.id,
-            "items": g.ix.items(),
+            "items": items,
             "passages": passages,
             "learning": if model.as_ref().is_some_and(|m| m.1) { vectors } else { 0 },
             "meaning": now,
@@ -719,6 +721,8 @@ impl Engine {
 
     pub fn status(&self) -> Result<Value> {
         let c = self.ix.config();
+        // counted before what waits: one that comes in between is not to be told as ready
+        let items = self.ix.items();
         let (passages, vectors, words) = self.ix.store.waiting()?;
         let (state, why) = match self.meaning() {
             Some(m) => m.state(),
@@ -733,7 +737,7 @@ impl Engine {
         }
         let size = self.ix.size();
         Ok(json!({
-            "items": self.ix.items(),
+            "items": items,
             "kinds": kinds.iter().map(|(k, n)| (k.id().to_string(), *n)).collect::<std::collections::BTreeMap<String, u32>>(),
             "passages": passages,
             "learned": self.ix.vectors().map_or(0, |v| v.len()),

@@ -8,7 +8,7 @@ Crowl reads your documents far better, finds moments in your videos, and lets AI
 
 - **For AI assistants.** Connect Claude, Codex, Copilot and others with a click, under "AI assistants" in the settings. They can search, read and look at things, and change nothing. Mail and messages stay closed to them until you open them.
 - **Videos by what they show.** Crowl looks through a video in seconds and keeps up to 100 key moments of it. A result says at what time it is. On Linux this needs ffmpeg.
-- **Documents as one reads them.** PDFs, Word, PowerPoint, e-books and older formats keep their headings, lists, tables and columns, also in the preview. Words split at the end of a line are whole again.
+- **Documents as one reads them.** PDFs, Word, PowerPoint, e-books and older formats keep their headings, lists, tables and columns, also in the preview. Words split at the end of a line are whole again, and Japanese and Chinese lose the false spaces that scans put into them.
 - **Scans on every system.** On Windows and Linux Crowl now brings along what reads scanned pages and the words in pictures.
 - **Pages with a figure,** a chart or a drawing are found by how they look, and the words in it are read.
 - **Websites** become cleaner text, and pages that build themselves in the browser open in about half the time.

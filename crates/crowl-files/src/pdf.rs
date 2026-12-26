@@ -403,6 +403,8 @@ struct Font {
     bold: bool,
     /// Its letters are signs: Greek ones, arrows.
     symbols: bool,
+    /// It is not in the file, and others stand in for its letters.
+    absent: bool,
 }
 
 fn font_of(l: Lib, object: *mut c_void, fonts: &mut HashMap<usize, Font>) -> (usize, Font) {
@@ -417,7 +419,7 @@ fn font_of(l: Lib, object: *mut c_void, fonts: &mut HashMap<usize, Font>) -> (us
         let name = String::from_utf8_lossy(&b).to_lowercase();
         let (weight, flags) = unsafe { (l.FPDFFont_GetWeight(font), l.FPDFFont_GetFlags(font)) };
         let bold = ["bold", "black", "heavy", "demi", "-medi", "cmbx", "sfbx", "bx10", "bx12"].iter().any(|n| name.contains(n)) || (600..=1000).contains(&weight) || (flags > 0 && flags & 1 << 18 != 0);
-        Font { bold, symbols: name.contains("symbol") }
+        Font { bold, symbols: name.contains("symbol"), absent: unsafe { l.FPDFFont_GetIsEmbedded(font) } == 0 }
     });
     (font as usize, of)
 }
@@ -579,7 +581,19 @@ fn laid_out(l: Lib, page: *mut c_void, (w, h): (f32, f32)) -> (Laid, Figures) {
                 if plain.len() < 16_000 {
                     plain.push(c);
                 }
-                steps.push(Step::Letter(way, Letter { c, x0: a.0.min(b.0), x1: a.0.max(b.0), base, size, bold: of.bold }));
+                let (mut x0, mut x1) = (a.0.min(b.0), a.0.max(b.0));
+                // SAFETY: four numbers, for which nothing but zeros is a value too
+                let mut r = unsafe { std::mem::zeroed() };
+                if of.absent && way < 4 && unsafe { l.FPDFText_GetLooseCharBox(t, i, &mut r) } != 0 {
+                    // how wide the letters are that stand in for them depends on what was drawn before: what the file
+                    // says of their width holds, less the little room that each has on both sides
+                    let (a, b) = (levelled(way, (w, h), seen.point(r.left, r.bottom)).0, levelled(way, (w, h), seen.point(r.right, r.top)).0);
+                    let (a, b) = (a.min(b) + 0.05 * size, a.max(b) - 0.05 * size);
+                    if a < b && b - a < 2.0 * size {
+                        (x0, x1) = (a, b);
+                    }
+                }
+                steps.push(Step::Letter(way, Letter { c, x0, x1, base, size, bold: of.bold }));
             }
         }
     }
