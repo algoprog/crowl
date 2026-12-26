@@ -11,6 +11,9 @@
 # in a text, a PDF and a picture: as it was packed, and also as it is installed (from the Windows installer, the AppImage
 # and the .deb).
 #
+# Compiling all of it takes up to half an hour, and what is kept of it is found again by later runs on main and by
+# releases, but only when a run on main has kept it. So run it by hand on main before you push a tag.
+#
 # The Mac app is signed with a Developer ID and looked at by Apple (notarized) when the repository has these secrets, the
 # same ones as Hydor:
 #   MAC_CERTIFICATE              a Developer ID Application certificate with its key, as a .p12, base64-encoded
