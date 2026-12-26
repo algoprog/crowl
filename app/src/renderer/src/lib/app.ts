@@ -62,6 +62,8 @@ export function set(p: Patch<Config>): Promise<void> {
   under++
   return line = line.then(() => api<Config>('PATCH', '/v1/settings', p)).then(c => { if (!--under) config.set(c) }, async e => { under--; trouble(e); await load() })
 }
+/** Until the engine has every change made so far. A question whose answer hangs on the settings waits for this. */
+export const arrived = (): Promise<void> => line
 
 const search = location.pathname.endsWith('/index.html')
 /** Whether this is the search window, put away. It stays drawn, to be there at once, but it rests: until it is shown

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Category, Kind, Llm } from '@shared/types'
-import { api, config, get, post, set, trouble, wrong } from '../lib/app'
+import { api, arrived, config, get, post, set, trouble, wrong } from '../lib/app'
 import { KINDS } from '../lib/say'
 import { Glyph } from '../parts/glyphs'
 import { Choose, Count, Field, Group, Pick, Row, Slide, Some, Sure, Toggle } from './fields'
@@ -42,7 +42,7 @@ export function Answers() {
     setAll(a => (same && a?.length ? a : null))
     setBad('')
     setTried({})
-    post<Offered[]>('/v1/llm/models', {}).then(m => { if (live) setAll(m) }, e => { if (live) { setAll([]); setBad(wrong(e)) } })
+    arrived().then(() => post<Offered[]>('/v1/llm/models', {})).then(m => { if (live) setAll(m) }, e => { if (live) { setAll([]); setBad(wrong(e)) } })
     return () => { live = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [where, l?.on, again])
@@ -55,6 +55,7 @@ export function Answers() {
   const models = all?.map(m => [m.id, `${m.name}${m.vision ? ', sees pictures' : ''}`] as const) ?? []
   const test = async () => {
     setTried({ busy: true })
+    await arrived()
     try { setTried(await post<{ said: string; ms: number }>('/v1/llm/try', {})) } catch (e) { setTried({ bad: wrong(e) }) }
   }
   return (

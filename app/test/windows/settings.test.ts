@@ -35,6 +35,8 @@ async function go(name: string): Promise<void> {
   await press(p, name, 'nav')
   await p.until(`document.querySelector('nav [aria-current=page]')?.innerText.trim() === ${JSON.stringify(name)} && document.querySelector('.in > *')`)
 }
+/** As on a busy computer: a change is long on its way to the engine, and a question is not. */
+const slowly = (on: boolean) => p.run(on ? 'void (window.quick ??= window.fetch, window.fetch = (at, o) => (o?.method === "PATCH" ? new Promise(go => setTimeout(go, 700)) : Promise.resolve()).then(() => window.quick(at, o)))' : 'void (window.fetch = window.quick)')
 const nothingWrong = async () => assert.equal(await p.run('document.querySelector(".trouble, .blank")?.innerText ?? ""'), '')
 
 test('every part opens, and nothing in it goes wrong', async () => {
@@ -309,6 +311,7 @@ test('a language model is found, tried with its key, and labels what is there', 
   await press(p, 'Answer questions')
   await p.until('document.querySelector(".services")')
   await press(p, 'Another', '.services')
+  await slowly(true)
   await fill(p, 'Address', (llm.settings as { base_url: string }).base_url)
   await fill(p, 'Key', 'made-up-key')
   await press(p, 'Keep')
@@ -316,6 +319,7 @@ test('a language model is found, tried with its key, and labels what is there', 
   // the server says which it has
   await p.until(`document.querySelector('select[aria-label="Model"] option[value="made-up"]')`)
   await put(p, 'Model', 'made-up')
+  await slowly(false)
   await keeps('the model', k => k.llm?.model === 'made-up' && k.llm.key === 'llm')
   // the key itself is in no file
   assert.ok(!JSON.stringify(kept()).includes('made-up-key'))
