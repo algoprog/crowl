@@ -1,5 +1,6 @@
 //! Where readers hand in what they find: kept at once, with what is gone taken out at the end.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -7,7 +8,7 @@ use anyhow::Result;
 use crowl_core::index::Index;
 use crowl_core::model::hash64;
 use crowl_core::source::{Done, Sink};
-use crowl_core::{Found, Media, Millis, Part, now, said};
+use crowl_core::{Found, Kind, Media, Millis, Part, now, said};
 
 use crate::engine::Engine;
 
@@ -41,6 +42,23 @@ impl<'a> Intake<'a> {
         Ok(Intake { e, ix, src, id, stop, scan: now(), cursor, same: vec![], uses: vec![], warnings: vec![], skipped: 0, taken: 0, told: Instant::now() - Duration::from_secs(9) })
     }
 
+    /// Films that other programs keep, such as those among the photos, are found by their key moments too. The reader
+    /// of files sees to its own, and an app that only searches with Crowl could name one it may not open itself.
+    fn look_through(&self, f: &mut Found) {
+        if f.kind != Some(Kind::Video) || self.id == "files" || !std::ptr::eq(self.ix, &self.e.ix) || !Path::new(&f.open).is_absolute() {
+            return;
+        }
+        let moments = crowl_files::key_moments(Path::new(&f.open), &self.e.tools, &self.ix.config().indexing);
+        if !moments.is_empty() {
+            // the small picture that came with it is one of them; the words beside it stay
+            let words = |p: Part| match p {
+                Part::Picture { words, place, .. } => (!words.is_empty()).then(|| Part::at(words, place)),
+                text => Some(text),
+            };
+            f.parts = std::mem::take(&mut f.parts).into_iter().filter_map(words).chain(moments).collect();
+        }
+    }
+
     fn flush(&mut self) -> Result<()> {
         if !self.same.is_empty() {
             self.ix.store.seen(self.src, self.scan, &std::mem::take(&mut self.same))?;
@@ -70,8 +88,9 @@ impl Sink for Intake<'_> {
     fn version(&mut self, ext: &str) -> Option<String> {
         self.ix.store.version(self.src, ext).ok().flatten().map(|v| v.1)
     }
-    fn put(&mut self, item: Found) -> Result<()> {
+    fn put(&mut self, mut item: Found) -> Result<()> {
         self.taken += 1;
+        self.look_through(&mut item);
         if self.ix.put(self.src, self.scan, item)? != crowl_core::store::Put::Same {
             self.e.bell.ring();
         }

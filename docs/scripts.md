@@ -2,7 +2,7 @@
 
 While Crowl runs, other programs on your computer can search it, ask it, and hand it things to find. Nothing outside your computer can reach it.
 
-You are making an app that needs a search of its own? [It can use Crowl](apps.md) without seeing your things.
+You are making an app that needs a search of its own? [It can use Crowl](apps.md) without seeing your things. You want an AI assistant to find things for you? [Connect it](agents.md) with a click.
 
 ## The command line
 
@@ -26,6 +26,7 @@ crowl show 12                      # the text of result number 12
 crowl status
 crowl set look.theme dark          # any setting, by its name in settings.json
 crowl pause 60                     # no reading for an hour
+crowl connect claude-code          # let an AI assistant search with Crowl
 ```
 
 `--json` prints everything Crowl knows about each result, for other programs. `crowl help` lists the rest.
@@ -56,7 +57,7 @@ for hit in ask("/v1/search", {"text": "kitchen tiles", "limit": 5, "filter": {"k
 
 | Request | What it does |
 |---|---|
-| `POST /v1/search` | `text`, `limit`, and a `filter` with any of `sources`, `kinds`, `groups`, `exts`, `people`, `places`, `categories`, `after`, `before` (milliseconds), `pinned`, `looks` |
+| `POST /v1/search` | `text`, `limit`, and a `filter` with any of `sources`, `kinds`, `groups`, `exts`, `people`, `places`, `categories`, `after`, `before` (milliseconds), `pinned`, `looks`, and `without`: groups that are left out, such as `["mail"]` |
 | `POST /v1/ask` | `question`. The answer comes in pieces, each a line that begins with `data:` |
 | `GET /v1/item/12` | One item with its text |
 | `GET /v1/sources` | What is read, and how far it is |
@@ -88,6 +89,7 @@ ask("/v1/ingest/plants", {
 - **Long things** go in `parts` instead of `text`: a list of `{"text", "place"}`, where the place is a page or a heading.
 - **Pictures and documents** go in `keep`: `[{"name": "fern.jpg", "data": "…"}]`, in Base64. A part names its picture with `"picture": "fern.jpg"`, an item its document with `"file": "care.pdf"`. Crowl reads the document as it reads files.
 - **Only what changed**: `POST /v1/known` with `{"source": "plants", "ids": ["7"]}` gives back the `version` kept of each. List the ids that did not change under `same`.
+- **Things that need no learning**: with `"learn": false` an item is found by its words alone. Say it for what comes in thousands and says little, such as lines of a log.
 - **To take things out**, name them under `gone`, or take out all of it in Settings, under What is searched.
 
 If an app keeps its data in a file or a database on your computer, a [recipe](recipes.md) needs no script at all.

@@ -8,7 +8,9 @@ use quick_xml::Reader;
 use quick_xml::events::Event;
 use url::Url;
 
-use crate::{address, dates};
+use crowl_page::read_date;
+
+use crate::address;
 
 /// The most a sitemap may be once unpacked, as its standard says.
 const MOST: u64 = 50 << 20;
@@ -58,7 +60,7 @@ pub fn sitemap(bytes: &[u8]) -> Result<Sitemap> {
             // "lastmod" follows "loc" in practice; one before it would name the entry above
             "lastmod" => {
                 if let Some(e) = list.last_mut() {
-                    e.changed = dates::read(value);
+                    e.changed = read_date(value);
                 }
             }
             _ => {}
@@ -93,7 +95,7 @@ pub fn feed(bytes: &[u8], at: &Url) -> Option<Vec<Entry>> {
         match path[n - 1].as_str() {
             "link" if !value.trim().is_empty() => e.address = value.trim().into(),
             "guid" | "id" if e.address.is_empty() && value.trim().starts_with("http") => e.address = value.trim().into(),
-            "pubDate" | "updated" | "published" | "date" => e.changed = dates::read(value).max(e.changed),
+            "pubDate" | "updated" | "published" | "date" => e.changed = read_date(value).max(e.changed),
             _ => {}
         }
     });

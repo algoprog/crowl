@@ -99,6 +99,10 @@ export function host(engine: Engine, read: (a: Account, key: string, cursor: str
 
 const wait = (ms: number) => new Promise<void>(go => setTimeout(go, ms))
 
+/** How long nothing may have come, in milliseconds, until a page is taken for finished: one with text on it, and one
+ * that still shows nothing. */
+const WRITTEN = 200, EMPTY = 600
+
 /** Opens a page out of sight, lets its own code run, and hands back what is there then. */
 async function render(url: string, name: string, picture: boolean): Promise<object> {
   const s = profile(name), home = await inside(url, s)
@@ -117,7 +121,13 @@ async function render(url: string, name: string, picture: boolean): Promise<obje
     const loaded = w.loadURL(url).catch((e: { code?: string }) => { if (e.code !== 'ERR_ABORTED') throw e })
     await Promise.race([loaded, wait(25_000)])
     // until nothing has come for a moment (some pages never stop asking: then after a while)
-    for (const t = Date.now(); Date.now() - t < 8000 && !(!p.asked.size && !c.isLoading() && Date.now() - p.quiet > 600);) await wait(100)
+    const still = () => p.asked.size || c.isLoading() ? 0 : Date.now() - p.quiet
+    for (const t = Date.now(); Date.now() - t < 8000 && still() < EMPTY;) {
+      const written = still() >= WRITTEN && await c.executeJavaScriptInIsolatedWorld(999, [{ code: 'document.body?.innerText.length > 200' }])
+      // the page answers once its code has nothing to do, and that may just have asked for more
+      await wait(50)
+      if (written && still() >= WRITTEN) break
+    }
     const html = await c.executeJavaScriptInIsolatedWorld(999, [{ code: 'document.documentElement.outerHTML' }]) as string
     const shot = picture ? await Promise.race([c.capturePage(), wait(5000).then(() => null)]) : null
     return { html, url: c.getURL(), picture: shot && !shot.isEmpty() ? shot.resize({ width: 1024 }).toJPEG(80).toString('base64') : null }

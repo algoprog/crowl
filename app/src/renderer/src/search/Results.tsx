@@ -1,11 +1,11 @@
 import { memo, useEffect, useRef } from 'react'
 import type { Hit } from '@shared/types'
-import { when, where } from '../lib/say'
+import { timeOf, when, where } from '../lib/say'
 import { Face, Marked, dragged } from '../parts/bits'
 import { Glyph } from '../parts/glyphs'
 
 const Row = memo(function Row({ h, n, on, pick, open, menu }: { h: Hit; n: number; on: boolean; pick: (id: number) => void; open: (id: number) => void; menu: (id: number, x: number, y: number) => void }) {
-  const i = h.item
+  const i = h.item, time = timeOf(h)
   return (
     <div
       id={`r${n}`} role="option" aria-selected={on} className={`row ${on ? 'on' : ''}`} {...dragged(i)}
@@ -18,7 +18,7 @@ const Row = memo(function Row({ h, n, on, pick, open, menu }: { h: Hit; n: numbe
           {i.pinned && <Glyph of="pin" size={13} />}
           <time dateTime={new Date(h.date).toISOString()}>{when(h.date)}</time>
         </div>
-        <div className="l2">{h.text.join('') ? <Marked p={h.text} /> : where(i, h.source_name)}</div>
+        <div className="l2">{time && `${time} · `}{h.text.join('') ? <Marked p={h.text} /> : where(i, h.source_name)}</div>
       </div>
     </div>
   )

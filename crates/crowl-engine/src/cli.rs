@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 
+use crate::connect::{self, Command, Homes, State};
 use crate::take;
 
 const HELP: &str = "Crowl finds what is on this computer and in your accounts.
@@ -20,19 +21,33 @@ const HELP: &str = "Crowl finds what is on this computer and in your accounts.
   crowl read SOURCE           read a source now
   crowl set PATH VALUE        change a setting: crowl set look.theme '\"dark\"'
   crowl pause [MINUTES]       stop indexing for a while; `crowl resume` goes on
+  crowl connect [NAME]        let an AI assistant search with Crowl, such as claude-code or codex; without a name, which
+                              ones are here. `crowl disconnect NAME` takes it back
+  crowl mcp                   what an assistant starts to talk with Crowl (Model Context Protocol)
   crowl serve                 run without the app
 
 In the words: \"exact phrase\", -without, in:slack, from:anna, type:pdf, before:2024-05, after:monday.";
 
-struct Ask {
+/// The running Crowl, as other programs reach it.
+pub struct Crowl {
     web: reqwest::Client,
     base: String,
     token: String,
 }
 
-impl Ask {
+/// What it is asked with. Nothing it is asked leaves this computer.
+pub fn web() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder().no_proxy().connect_timeout(Duration::from_secs(3)).build()?)
+}
+
+impl Crowl {
+    /// Where it answers now: another place after each start.
+    pub fn here(dir: &Path, web: reqwest::Client) -> Result<Crowl> {
+        let at: Value = std::fs::read_to_string(dir.join("engine.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).context("Crowl is not running. Open the Crowl app, then try again.")?;
+        Ok(Crowl { web, base: format!("http://127.0.0.1:{}", at["port"]), token: at["token"].as_str().unwrap_or_default().into() })
+    }
     async fn json(&self, r: reqwest::RequestBuilder) -> Result<Value> {
-        let a = r.bearer_auth(&self.token).send().await.context("Crowl does not answer. Is it running?")?;
+        let a = r.bearer_auth(&self.token).send().await.context("Crowl does not answer. Open the Crowl app, then try again.")?;
         let ok = a.status().is_success();
         let v: Value = a.json().await?;
         if !ok {
@@ -40,10 +55,10 @@ impl Ask {
         }
         Ok(v)
     }
-    async fn get(&self, path: &str) -> Result<Value> {
+    pub async fn get(&self, path: &str) -> Result<Value> {
         self.json(self.web.get(format!("{}{path}", self.base))).await
     }
-    async fn post(&self, path: &str, body: Value) -> Result<Value> {
+    pub async fn post(&self, path: &str, body: Value) -> Result<Value> {
         self.json(self.web.post(format!("{}{path}", self.base)).json(&body)).await
     }
 }
@@ -61,9 +76,11 @@ pub fn run(dir: &Path, mut a: Vec<String>) -> Result<()> {
     let (limit, kind, source) = (take(&mut a, "--limit"), take(&mut a, "--kind"), take(&mut a, "--source"));
     let what = a.remove(0);
     let words = a.join(" ");
-    let at: Value = std::fs::read_to_string(dir.join("engine.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).context("Crowl is not running. Open the app, or run `crowl serve`.")?;
-    let ask = Ask { web: reqwest::Client::builder().no_proxy().connect_timeout(Duration::from_secs(3)).build()?, base: format!("http://127.0.0.1:{}", at["port"]), token: at["token"].as_str().unwrap_or_default().into() };
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    if matches!(what.as_str(), "connect" | "disconnect") {
+        return rt.block_on(assistants(dir, &words, what == "connect"));
+    }
+    let ask = Crowl::here(dir, web()?)?;
     rt.block_on(async {
         match what.as_str() {
             "search" | "find" => {
@@ -122,6 +139,39 @@ pub fn run(dir: &Path, mut a: Vec<String>) -> Result<()> {
     })
 }
 
+/// Connects an assistant from here, where the user's own places for settings are known.
+async fn assistants(dir: &Path, id: &str, on: bool) -> Result<()> {
+    let (homes, c) = (Homes::here(), Command::of(dir));
+    if id.is_empty() {
+        for a in connect::list(&homes, &c) {
+            let how = match a.state {
+                State::Connected => "connected",
+                State::Ready => "not connected",
+                State::Other => "connected with something else: connect it again",
+                State::Unreadable => "its file cannot be read",
+            };
+            println!("{:<13} {:<30} {how}  ({})", a.id, a.name, a.file);
+        }
+        println!("\nFor any other assistant that takes MCP servers, the command is:\n{} {}", c.command, c.args.join(" "));
+        return Ok(());
+    }
+    if !on {
+        connect::connect(&homes, id, None)?;
+        println!("Done. It knows no more of Crowl once it is started anew.");
+        return Ok(());
+    }
+    // nothing is written before it is known that Crowl answers
+    let crowl = Crowl::here(dir, web()?)?;
+    let open = crowl.get("/v1/settings").await?["assistants"]["on"] == true;
+    connect::put(dir)?;
+    connect::connect(&homes, id, Some(&c))?;
+    if !open {
+        crowl.json(crowl.web.patch(format!("{}/v1/settings", crowl.base)).json(&json!({"assistants": {"on": true}}))).await?;
+    }
+    println!("Done. Start it anew, and ask it for something of yours.");
+    Ok(())
+}
+
 fn results(v: &Value) {
     let colour = std::io::stdout().is_terminal();
     let paint = |s: &str, code: &str| if colour { format!("\x1b[{code}m{s}\x1b[0m") } else { s.to_string() };
@@ -141,8 +191,8 @@ fn results(v: &Value) {
     }
 }
 
-async fn answer(ask: &Ask, question: &str) -> Result<()> {
-    let a = ask.web.post(format!("{}/v1/ask", ask.base)).bearer_auth(&ask.token).json(&json!({"question": question})).send().await.context("Crowl does not answer. Is it running?")?;
+async fn answer(ask: &Crowl, question: &str) -> Result<()> {
+    let a = ask.web.post(format!("{}/v1/ask", ask.base)).bearer_auth(&ask.token).json(&json!({"question": question})).send().await.context("Crowl does not answer. Open the Crowl app, then try again.")?;
     let (mut s, mut rest, mut sources) = (a.bytes_stream(), String::new(), vec![]);
     while let Some(b) = s.next().await {
         rest.push_str(&String::from_utf8_lossy(&b?));

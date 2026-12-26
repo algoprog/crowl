@@ -143,7 +143,7 @@ impl Llm {
                 break a;
             }
             let (bad, why) = (a.status().as_u16() == 400 || a.status().as_u16() == 422, said(a).await);
-            let next = ["temperature", "max_completion_tokens", "max_tokens", "response_format", "image"].into_iter().find(|w| why.contains(w) && !without.contains(w));
+            let next = ["temperature", "max_completion_tokens", "max_tokens", "response_format", "image", "ttl"].into_iter().find(|w| why.contains(w) && !without.contains(w));
             match next {
                 Some("image") if bad => bail!("This model cannot look at pictures. Choose another, or switch pictures off in Settings."),
                 Some(w) if bad && without.len() < 3 => without.push(w),
@@ -198,6 +198,9 @@ fn request(c: &config::Llm, model: &str, messages: &[Message], shape: Option<&Va
         let all: Vec<Value> = messages.iter().map(|m| if m.pictures.is_empty() { json!({"role": m.role, "content": m.text}) } else { json!({"role": m.role, "content": m.text, "images": m.pictures.iter().map(b64).collect::<Vec<_>>()}) }).collect();
         body.insert("messages".into(), json!(all));
         body.insert("options".into(), json!({"num_ctx": c.context, "num_predict": c.answer, "temperature": c.temperature}));
+        if c.rest_minutes > 0 {
+            body.insert("keep_alive".into(), json!(format!("{}m", c.rest_minutes)));
+        }
         if let Some(s) = shape {
             body.insert("format".into(), s.clone());
         }
@@ -225,6 +228,10 @@ fn request(c: &config::Llm, model: &str, messages: &[Message], shape: Option<&Va
         }
         if let Some(s) = shape.filter(|_| has("response_format")) {
             body.insert("response_format".into(), json!({"type": "json_schema", "json_schema": {"name": "answer", "strict": true, "schema": s}}));
+        }
+        // LM Studio would keep a model it loaded for this for an hour
+        if c.rest_minutes > 0 && c.service == "other" && crate::meaning::is_here(&c.base_url) && has("ttl") {
+            body.insert("ttl".into(), json!(c.rest_minutes * 60));
         }
         format!("{}/chat/completions", base(c))
     };
@@ -315,10 +322,18 @@ mod tests {
         let (url, b) = request(&c, "m", &m, Some(&json!({"type": "object"})), &[]);
         assert_eq!(url, "http://127.0.0.1:11434/api/chat");
         assert!(b["options"]["num_ctx"] == 8192 && b["messages"][1]["images"][0] == "AQI=" && b["format"]["type"] == "object");
+        assert_eq!(b["keep_alive"], "2m");
         let c = config::Llm { service: "openai".into(), base_url: "https://api.openai.com/v1/".into(), ..c };
         let (url, b) = request(&c, "m", &m, None, &["temperature"]);
         assert_eq!(url, "https://api.openai.com/v1/chat/completions");
         assert!(b["max_completion_tokens"] == 700 && b["temperature"].is_null() && b["messages"][1]["content"][1]["image_url"]["url"] == "data:image/jpeg;base64,AQI=");
+
+        // a model on this computer is told when to leave the memory, a service elsewhere is not
+        let ttl = |service: &str, at: &str, rest_minutes, without: &[&str]| request(&config::Llm { service: service.into(), base_url: at.into(), rest_minutes, ..c.clone() }, "m", &m, None, without).1["ttl"].as_u64();
+        assert_eq!(ttl("other", "http://127.0.0.1:1234/v1", 2, &[]), Some(120));
+        for (service, at, minutes, without) in [("other", "https://api.example.com/v1", 2, &[][..]), ("openai", "https://api.openai.com/v1", 2, &[]), ("other", "http://127.0.0.1:1234/v1", 0, &[]), ("other", "http://127.0.0.1:1234/v1", 2, &["ttl"])] {
+            assert_eq!(ttl(service, at, minutes, without), None, "{service} {at}");
+        }
     }
 
     #[test]

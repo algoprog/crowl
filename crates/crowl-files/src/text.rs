@@ -3,49 +3,105 @@
 use std::time::Instant;
 
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
-use crowl_core::Part;
+use crowl_core::{Part, md};
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
 use serde_json::Value;
 
 use crate::Res;
 use crate::read::{Ctx, Read, Src};
 
-/// Text as it comes in, cut where the document itself has a new place (a page, a heading), up to a limit.
+/// Text as it comes in, as Markdown, cut where the document itself has a new place (a page, a heading), up to a limit.
 pub(crate) struct Sections {
     parts: Vec<Part>,
     cur: String,
+    /// The chapter or the page we are in.
+    base: String,
     place: String,
+    /// A page or a slide: headings on it do not change where it is.
+    fixed: bool,
     left: usize,
     until: Instant,
     steps: u32,
     late: bool,
 }
 
-/// A heading begins a new place only after this much text, so that a document of many short sections does not
-/// become many passages that say nothing.
-const ENOUGH: usize = 600;
-
 impl Sections {
     pub fn new(most: usize, until: Instant) -> Sections {
-        Sections { parts: vec![], cur: String::new(), place: String::new(), left: most, until, steps: 0, late: false }
+        Sections { parts: vec![], cur: String::new(), base: String::new(), place: String::new(), fixed: false, left: most, until, steps: 0, late: false }
     }
 
     /// From here on the text is at another place.
     pub fn at(&mut self, place: &str) {
         self.flush();
-        self.place = crate::read::shortened(place, 120);
+        self.base = crate::read::shortened(place, 120);
+        (self.place, self.fixed) = (self.base.clone(), false);
     }
 
-    pub fn heading(&mut self, text: &str) {
-        let text = text.trim();
-        if text.is_empty() {
+    /// The same for one that is always called so: a page, a slide.
+    pub fn page(&mut self, place: &str) {
+        self.at(place);
+        self.fixed = true;
+    }
+
+    /// A heading begins a place of its own when enough was said at the one before.
+    pub fn heading(&mut self, level: u8, words: &str) {
+        let words = crate::read::shortened(words, 300);
+        if words.is_empty() {
             return;
         }
-        if self.cur.len() >= ENOUGH || (self.place.is_empty() && self.cur.trim().is_empty()) {
-            self.at(text);
+        self.under(&words);
+        self.gap();
+        self.line(&md::heading(level, &words));
+        self.gap();
+    }
+
+    fn under(&mut self, name: &str) {
+        let said = self.cur.trim().len();
+        if self.fixed || name.is_empty() || (1..md::ENOUGH).contains(&said) || said == 0 && self.place != self.base {
+            return;
         }
-        self.line("");
+        self.flush();
+        let whole = if self.base.is_empty() || name.starts_with(&self.base) { name.to_string() } else if self.base.starts_with(name) { self.base.clone() } else { format!("{} › {name}", self.base) };
+        self.place = crate::read::shortened(&whole, 120);
+    }
+
+    pub fn place(&self) -> &str {
+        &self.place
+    }
+
+    /// Text that is Markdown already, and the headings above it.
+    pub fn add(&mut self, place: &str, text: &str) {
+        self.under(place);
+        self.gap();
         self.line(text);
+    }
+
+    /// One of a list, so many levels down.
+    pub fn item(&mut self, mark: &str, deep: usize, text: &str) {
+        self.end_line();
+        self.line(&format!("{}{mark} {}", "  ".repeat(deep.min(5)), text.trim()));
+    }
+
+    /// Rows of cells. A table of one column is a box around text.
+    pub fn table(&mut self, rows: &[Vec<String>]) {
+        self.gap();
+        if rows.iter().all(|r| r.iter().filter(|c| !c.trim().is_empty()).count() < 2) {
+            for c in rows.iter().flatten().filter(|c| !c.trim().is_empty()) {
+                self.line(c.trim());
+            }
+        } else {
+            let rows: Vec<Vec<String>> = rows.iter().flat_map(|r| lines_apart(r)).collect();
+            self.push(&md::table(&rows));
+        }
+        self.gap();
+    }
+
+    /// An empty line, when there is none.
+    pub fn gap(&mut self) {
+        self.end_line();
+        if !self.cur.is_empty() && !self.cur.ends_with("\n\n") {
+            self.push("\n");
+        }
     }
 
     pub fn push(&mut self, text: &str) {
@@ -96,6 +152,18 @@ impl Sections {
         self.flush();
         self.parts
     }
+}
+
+/// A row whose cells all have the same number of lines is as many rows, written in one.
+fn lines_apart(row: &[String]) -> Vec<Vec<String>> {
+    let lines: Vec<Vec<&str>> = row.iter().map(|c| c.trim().lines().collect()).collect();
+    let mut many = lines.iter().map(Vec::len).filter(|n| *n > 0);
+    let n = many.next().unwrap_or(0);
+    let cells = many.clone().count();
+    if n < 2 || cells == 0 || many.any(|m| m != n) {
+        return vec![row.to_vec()];
+    }
+    (0..n).map(|i| lines.iter().map(|c| c.get(i).unwrap_or(&"").to_string()).collect()).collect()
 }
 
 /// Bytes that are not text in any encoding people use.
@@ -217,17 +285,15 @@ pub(crate) fn markdown(src: &Src, cx: &Ctx, r: &mut Read) -> Res {
     let mut out = cx.text();
     let mut fence = false;
     for l in body.lines() {
-        fence ^= l.trim_start().starts_with("```") || l.trim_start().starts_with("~~~");
-        let head = l.trim_start_matches('#');
-        let depth = l.len() - head.len();
-        if !fence && (1..=6).contains(&depth) && head.starts_with([' ', '\t']) {
-            let h = head.trim().trim_end_matches('#').trim();
-            if depth == 1 && r.title.is_empty() {
-                r.title = h.into();
+        fence ^= md::fence(l).is_some();
+        match md::heading_of(l).filter(|_| !fence) {
+            Some((level, words)) => {
+                if level == 1 && r.title.is_empty() {
+                    r.title = words.into();
+                }
+                out.heading(level, words);
             }
-            out.heading(h);
-        } else {
-            out.line(l);
+            None => out.line(l),
         }
         if out.full() {
             break;
@@ -249,7 +315,7 @@ pub(crate) fn subtitles(src: &Src, cx: &Ctx, r: &mut Read) -> Res {
                 && minute != Some(sec / 60)
             {
                 minute = Some(sec / 60);
-                out.at(&clock(sec as f64));
+                out.page(&clock(sec as f64));
             }
             continue;
         }
@@ -257,7 +323,7 @@ pub(crate) fn subtitles(src: &Src, cx: &Ctx, r: &mut Read) -> Res {
         if l.is_empty() || number || minute.is_none() {
             continue;
         }
-        let mut words = crate::html::to_line(l);
+        let mut words = crowl_page::line(l);
         // "<v Anna>" says who speaks
         if let Some(who) = l.strip_prefix("<v ").and_then(|x| x.split_once('>')) {
             words = format!("{}: {words}", who.0);
@@ -304,14 +370,14 @@ pub(crate) fn notebook(src: &Src, cx: &Ctx, r: &mut Read) -> Res {
         let s = words(if c["source"].is_null() { &c["input"] } else { &c["source"] });
         if c["cell_type"] == "markdown" {
             for l in s.lines() {
-                match l.trim_start_matches('#') {
-                    h if h.len() < l.len() && h.starts_with(' ') => {
+                match md::heading_of(l) {
+                    Some((level, words)) => {
                         if r.title.is_empty() {
-                            r.title = h.trim().into();
+                            r.title = words.into();
                         }
-                        out.heading(h);
+                        out.heading(level, words);
                     }
-                    _ => out.line(l),
+                    None => out.line(l),
                 }
             }
             continue;
@@ -319,7 +385,8 @@ pub(crate) fn notebook(src: &Src, cx: &Ctx, r: &mut Read) -> Res {
         if i == 0 {
             out.at("cell 1");
         }
-        out.line(&s);
+        out.gap();
+        out.line(&md::code(&s, r.extra.get("language").and_then(Value::as_str).unwrap_or("")));
         // what the code printed, not its pictures and not pages of numbers
         for o in c["outputs"].as_array().into_iter().flatten().take(20) {
             let t = words(if o["text"].is_null() { &o["data"]["text/plain"] } else { &o["text"] });
@@ -371,20 +438,46 @@ mod tests {
 
     #[test]
     fn short_sections_stay_together() {
-        let mut s = Sections::new(10_000, Instant::now() + std::time::Duration::from_secs(9));
-        s.heading("One");
+        let new = |most| Sections::new(most, Instant::now() + std::time::Duration::from_secs(9));
+        let mut s = new(10_000);
+        s.heading(1, "One");
         s.line("a few words");
-        s.heading("Two");
+        s.heading(2, "Two");
         s.line(&"more words ".repeat(80));
-        s.heading("Three");
+        s.heading(2, "Three");
         s.line("the end");
         let p = s.done();
         assert_eq!(p.len(), 2);
-        assert!(matches!(&p[0], Part::Text { place, text } if place == "One" && text.contains("Two")));
+        assert!(matches!(&p[0], Part::Text { place, text } if place == "One" && text.starts_with("# One\n\na few words\n\n## Two\n\nmore")), "{p:?}");
         assert!(matches!(&p[1], Part::Text { place, .. } if place == "Three"));
-        let mut s = Sections::new(5, Instant::now() + std::time::Duration::from_secs(9));
+        let mut s = new(5);
         s.push("αβγδ");
         assert!(s.full());
         assert_eq!(s.done(), [Part::text("αβ")]);
+        // a chapter names what is in it, a page is only where it is
+        let mut s = new(10_000);
+        for (name, page) in [("The storm", false), ("page 3", true)] {
+            if page { s.page(name) } else { s.at(name) }
+            s.heading(1, "The storm");
+            s.line(&"more words ".repeat(80));
+            s.heading(2, "Rain");
+            s.line("wet");
+        }
+        let places: Vec<String> = s.done().into_iter().map(|p| match p { Part::Text { place, .. } | Part::Picture { place, .. } => place }).collect();
+        assert_eq!(places, ["The storm", "The storm › Rain", "page 3"]);
+    }
+
+    #[test]
+    fn lists_and_tables() {
+        let mut s = Sections::new(10_000, Instant::now() + std::time::Duration::from_secs(9));
+        s.push("Bring:");
+        s.item("-", 0, "tiles");
+        s.item("1.", 1, "blue ones");
+        s.table(&[vec!["Tiles".into(), "40".into()], vec!["Grout".into()]]);
+        s.table(&[vec!["A note\nin a box".into()], vec!["".into()]]);
+        assert_eq!(s.done(), [Part::text("Bring:\n- tiles\n  1. blue ones\n\n| Tiles | 40 |\n| --- | --- |\n| Grout |  |\n\nA note\nin a box")]);
+        let row = |c: [&str; 3]| c.map(String::from).to_vec();
+        assert_eq!(lines_apart(&row(["Income\nTax", "", "900\n40"])), [row(["Income", "", "900"]), row(["Tax", "", "40"])]);
+        assert_eq!((lines_apart(&row(["Income\nTax", "", "900"])).len(), lines_apart(&row(["a\nb", "", ""])).len()), (1, 1));
     }
 }

@@ -4,7 +4,7 @@ mod make;
 
 use crowl_core::config::Indexing;
 use crowl_core::{Kind, Media, Part};
-use crowl_files::{look, looks_like_page, read_file, small, to_keep, webp, words_in};
+use crowl_files::{Tools, look, looks_like_page, read_bytes, read_file, small, to_keep, webp, words_in};
 use image::RgbImage;
 use make::*;
 
@@ -132,11 +132,11 @@ fn pictures_from_mails_are_kept_small_and_their_words_read_first() {
     let Some(i) = screenshot(false) else { return };
     let r = read(&png(&i), "screenshot.png");
     assert_eq!(size_of_webp(&r.keep[0].1), (1400, 875));
-    if cfg!(target_os = "macos") {
+    if reads() {
         assert!(text(&r).contains("Harbourmaster"), "{}", text(&r));
         // and what is kept can still be read
         let kept = image::load_from_memory(&r.keep[0].1).unwrap().into_rgb8();
-        assert!(words_in(&kept).unwrap().iter().any(|l| l.text.contains("Harbourmaster")));
+        assert!(words_in(&kept, &tools()).unwrap().iter().any(|l| l.text.contains("Harbourmaster")));
     }
 }
 
@@ -207,24 +207,52 @@ fn pages_and_photos_are_told_apart() {
 }
 
 #[test]
-#[cfg(target_os = "macos")]
 fn words_of_a_screenshot() {
+    if reads() {
+        words_with(&tools());
+    }
+}
+
+/// On a Mac too, where Crowl reads with the system's own.
+#[test]
+fn words_with_crowls_own_reader() {
+    let (Some(folder), Some(i)) = (letters(), screenshot(true)) else { return };
+    let mut t = Tools::new(pdfium(), None);
+    t.letters = Some(folder);
+    words_with(&t);
+    // light on dark, and upside down
+    for i in [&i, &image::imageops::rotate180(&i)] {
+        let l = words_in(i, &t).unwrap();
+        let all = l.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(all.contains("Dear Mrs Example,") && all.contains("4,250 euros") && all.contains("Tomas Harbourmaster"), "{all}");
+    }
+    // as many words as it says, one after the other
+    for l in words_in(&i, &t).unwrap() {
+        assert_eq!(l.words.len(), l.text.split_whitespace().count(), "{l:?}");
+        assert!(l.words.windows(2).all(|w| w[0][1] <= w[1][0] + 0.01) && l.words.iter().all(|w| 0.0 <= w[0] && w[0] < w[1] && w[1] <= 1.0), "{l:?}");
+    }
+    // a page on its side in a file, as a phone or a scanner leaves it
+    let page = page_picture((595.0, 842.0), lines(12.0, 80.0, LETTER), 1600).unwrap();
+    let r = read_bytes(&png(&image::imageops::rotate90(&page)), "scan.png", "", &t, &Indexing::default()).unwrap();
+    assert!(text(&r).contains("restorer has looked at them and says that most of them can be saved."), "{}", text(&r));
+}
+
+fn words_with(t: &Tools) {
     let Some(i) = screenshot(false) else { return };
-    let l = words_in(&i).unwrap();
+    let l = words_in(&i, t).unwrap();
     let all = l.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
     assert!(all.contains("Lisbon harbour office") && all.contains("4,250 euros"), "{all}");
     let first = &l[0];
     assert!(first.text.starts_with("Lisbon") && first.sure > 0.3, "{first:?}");
     assert!((first.x - 260.0 / 1200.0).abs() < 0.02 && (first.y - 50.0 / 750.0).abs() < 0.03, "{first:?}");
     assert!(l.windows(2).all(|w| w[1].y >= w[0].y - 0.01));
-    assert!(words_in(&photo(800, 600)).unwrap().len() < 3);
-    assert!(words_in(&RgbImage::new(4, 4)).unwrap().is_empty());
+    assert!(words_in(&photo(800, 600), t).unwrap().len() < 3);
+    assert!(words_in(&RgbImage::new(4, 4), t).unwrap().is_empty());
 }
 
 #[test]
-#[cfg(target_os = "macos")]
 fn a_screenshot_as_a_file() {
-    let Some(i) = screenshot(true) else { return };
+    let (true, Some(i)) = (reads(), screenshot(true)) else { return };
     let d = tempfile::tempdir().unwrap();
     let f = d.path().join("Screenshot 2024-03-01.png");
     std::fs::write(&f, png(&i)).unwrap();
@@ -254,7 +282,7 @@ fn words_in_other_languages() {
     if pdfium().is_none() {
         return;
     }
-    let d = tempfile::tempdir().unwrap();
+    let (d, t) = (tempfile::tempdir().unwrap(), Tools::new(pdfium(), None));
     for (s, want) in [
         ("Der Schlüssel für das Büro\n\nliegt über der Straße.", "Schlüssel für das Büro"),
         ("Привет, мир! Это записка\n\nо старой гавани.", "старой гавани"),
@@ -267,8 +295,8 @@ fn words_in_other_languages() {
         let o = std::process::Command::new("/usr/sbin/cupsfilter").args(["-m", "application/pdf", "-o", "cpi=6", "-o", "lpi=3"]).arg(&f).output().unwrap();
         let p = d.path().join("a.pdf");
         std::fs::write(&p, &o.stdout).unwrap();
-        let Ok(i) = look(&Media::PdfPage(p.to_string_lossy().into(), 1), d.path(), 2000, &tools()) else { return };
-        let got = words_in(&i).unwrap().iter().map(|l| l.text.clone()).collect::<Vec<_>>().join("\n");
+        let Ok(i) = look(&Media::PdfPage(p.to_string_lossy().into(), 1), d.path(), 2000, &t) else { return };
+        let got = words_in(&i, &t).unwrap().iter().map(|l| l.text.clone()).collect::<Vec<_>>().join("\n");
         println!("{want}: {got:?}");
         assert!(got.contains(want), "{want}: {got}");
     }

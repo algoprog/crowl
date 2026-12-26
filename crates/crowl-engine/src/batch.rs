@@ -54,6 +54,8 @@ pub struct Handed {
     pub mime: String,
     pub size: u64,
     pub starred: bool,
+    /// Not said: as the settings are.
+    pub learn: Option<bool>,
     pub text: String,
     pub parts: Vec<HandedPart>,
     /// The name of a document in `keep`: it is read, and what is in it added to the parts.
@@ -155,6 +157,6 @@ impl Handed {
             Some(m) => Part::Picture { media: m.clone(), place: p.place, words: p.text, page: p.page },
             None => Part::at(p.text, p.place),
         }));
-        Ok(Found { ext: self.id, kind: Some(kind), title: self.title, open: self.url, place: self.place, author: self.author, people: self.people, created: self.created, modified: self.modified, version: self.version, mime: self.mime, size: self.size, uses: 0, used: None, starred: self.starred, parts, extra: self.extra })
+        Ok(Found { ext: self.id, kind: Some(kind), title: self.title, open: self.url, place: self.place, author: self.author, people: self.people, created: self.created, modified: self.modified, version: self.version, mime: self.mime, size: self.size, uses: 0, used: None, starred: self.starred, words_only: self.learn == Some(false), parts, extra: self.extra })
     }
 }

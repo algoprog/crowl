@@ -8,6 +8,8 @@ use std::time::Instant;
 use crowl_core::Media;
 use crowl_core::config::Indexing;
 use crowl_files::{Limits, Tools, look, marks, read_bytes, read_file, serve_if_asked, shut_in, to_keep, webp};
+#[cfg(target_os = "macos")]
+use image::RgbImage;
 use make::*;
 
 /// What a hostile file would try, in a process that has given up its rights: says which of it still works.
@@ -126,10 +128,21 @@ fn main() {
         }
         ok("every kind of picture opens in one");
 
-        let t = Tools::new(None, helper.clone());
+        // the system decodes films in yet another process, which has to be reached
+        let scenes = film(&[(make::photo(640, 360), 6), (RgbImage::from_fn(640, 360, |x, y| image::Rgb(if (x / 40 + y / 40) % 2 == 0 { [200, 180, 40] } else { [30, 60, 120] })), 6)]);
+        let f = d.path().join("a.mov");
+        std::fs::write(&f, &scenes).unwrap();
+        let (x, y) = (read_file(&f, &apart, &ix).unwrap(), read_file(&f, &tools(), &ix).unwrap());
+        assert!(x.kind == y.kind && x.extra == y.extra && x.parts == y.parts && pictures(&x).len() == 2, "{:?}", x.parts);
+        for m in pictures(&x) {
+            assert_eq!(look(m, d.path(), 360, &apart).unwrap(), look(m, d.path(), 360, &tools()).unwrap());
+        }
+        ok("films are looked through in one");
+
+        let (t, before) = (Tools::new(None, helper.clone()), helpers());
         read_file(&d.path().join("a.jpg"), &t, &Indexing { speed: "gentle".into(), ..ix.clone() }).unwrap();
         (0..3).for_each(|_| assert!(look(&one, d.path(), 360, &t).is_ok()));
-        assert_eq!(helpers().len(), running.len() + 2);
+        assert_eq!(helpers().iter().filter(|p| !before.contains(p)).count(), 2);
         ok("one that has stepped back for other programs shows no pictures");
 
         // a folder the system lets this process into, but not the helper
@@ -156,6 +169,17 @@ fn main() {
             assert!(!v.is_empty() && v == marks(&m, d.path(), &w, &tools()).unwrap());
         }
         ok("one that may not open a file gets its contents");
+
+        // a film can be too large for that
+        let f = guarded.join("a.mov");
+        std::fs::write(&f, &scenes).unwrap();
+        assert!(pictures(&read_file(&f, &kept_out, &ix).unwrap()).is_empty());
+        let but = format!("case $3 in open) exec \"$1\" \"$2\" open;; *) exec /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny file-read-data (subpath {guarded:?}))' \"$1\" \"$2\";; esac");
+        let but_one = Tools::new(None, helper.clone().map(|h| [["/bin/sh", "-c", &but, "sh"].map(std::ffi::OsString::from).to_vec(), h].concat()));
+        let r = read_file(&f, &but_one, &ix).unwrap();
+        assert!(pictures(&r).len() == 2 && r.extra["length"] == "0:12", "{r:?}");
+        assert!(look(pictures(&r)[1], d.path(), 360, &but_one).is_ok());
+        ok("a film it may not open is opened by one that has kept its rights");
 
         std::fs::write(d.path().join("there.txt"), "here").unwrap();
         let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

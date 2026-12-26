@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use anyhow::{Result, ensure};
-use crowl_core::config::{Config, Look, Meaning, Ranking};
+use crowl_core::config::{Config, Indexing, Look, Meaning, Ranking};
 use crowl_core::index::{Index, of_an_app, room};
 use crowl_core::{Millis, now, said};
 use parking_lot::Mutex;
@@ -138,7 +138,8 @@ pub struct Guests {
 /// the app's own matter, and as long as it says nothing, only how well they fit counts.
 fn settings(of: &Config, ranking: &Value) -> Result<Config> {
     let c = Config {
-        indexing: of.indexing.clone(),
+        // an app chooses by itself what it hands in, and says of each thing whether its words are enough
+        indexing: Indexing { learn: Default::default(), ..of.indexing.clone() },
         meaning: Meaning { about: of_an_app(), ..of.meaning.clone() },
         ranking: Ranking { fresh: 0.0, variety: 0.0, people: 0.0, ..Default::default() },
         look: Look { start_with: "recent".into(), ..Default::default() },

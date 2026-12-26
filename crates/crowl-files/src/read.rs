@@ -10,12 +10,14 @@ use std::time::Instant;
 use anyhow::{Context, bail};
 use crowl_core::config::Indexing;
 use crowl_core::source::Sink;
-use crowl_core::{Kind, Media, Millis, Part};
+use crowl_core::{Kind, Media, Millis, Part, md};
+use image::RgbImage;
 use serde_json::{Map, Value};
 
 use crate::kinds::{self, Form};
+use crate::picture::Line;
 use crate::tools::Tools;
-use crate::{Res, picture};
+use crate::{Res, layout, picture};
 
 /// A file, read.
 #[derive(Clone, Debug, Default)]
@@ -37,8 +39,8 @@ pub struct Read {
     /// One sentence when it could not be read, or not all of it.
     pub warning: Option<String>,
 
-    /// Pages of a PDF without words of their own, to be read from their picture.
-    pub(crate) scans: Vec<u32>,
+    /// Pages of a PDF to be read from their picture: whole when they have no words of their own, else these parts of them.
+    pub(crate) scans: Vec<(u32, Vec<[f32; 4]>)>,
 }
 
 impl Read {
@@ -252,6 +254,9 @@ pub(crate) fn read_src(src: &Src, name: &str, mime: &str, tools: &Tools, ix: &In
         inside(src, t, &head, &cx)
     };
     if depth == 0 {
+        if t.form == Form::Video {
+            crate::video::moments(src, &mut r, &cx);
+        }
         words_of_pictures(src, &mut r, &cx);
         keep_small(&mut r, &ix.speed, tools);
         keep_pages(src, &mut r, &cx);
@@ -305,8 +310,7 @@ fn dispatch(src: &Src, form: Form, head: &[u8], cx: &Ctx, r: &mut Read) -> Res {
         Form::Pdf => crate::pdf::read(src, cx, r),
         Form::Docx => crate::office::docx(src, cx, r),
         Form::Pptx => crate::office::pptx(src, cx, r),
-        Form::Odt => crate::office::odt(src, cx, r),
-        Form::Odp => crate::office::odp(src, cx, r),
+        Form::Odt | Form::Odp => crate::office::open(src, cx, r),
         Form::Epub => crate::office::epub(src, cx, r),
         Form::Iwork => crate::office::iwork(src, cx, r),
         Form::Xlsx | Form::Xlsb | Form::Xls | Form::Ods => crate::sheet::book(src, form, cx, r),
@@ -341,16 +345,20 @@ pub(crate) fn shortened(s: &str, most: usize) -> String {
 
 /// Reads the words in pictures: scanned pages, photos of documents, screenshots, slides that are one picture.
 fn words_of_pictures(src: &Src, r: &mut Read, cx: &Ctx) {
-    let is_image = r.kind == Some(Kind::Image);
     // each page has its own time: a long scan is worth the wait, one page that hangs is not
-    let words = |img: &image::RgbImage| -> String {
+    let lines = |img: &RgbImage| -> Vec<Line> {
         if !cx.ix.read_pictures {
-            return String::new();
+            return vec![];
         }
-        let lines = catch_unwind(AssertUnwindSafe(|| picture::words_in(img))).ok().and_then(|r| r.ok()).unwrap_or_default();
-        picture::as_text(&lines)
+        catch_unwind(AssertUnwindSafe(|| picture::lines_in(img, &cx.ix.speed, cx.tools))).ok().and_then(|r| r.ok()).unwrap_or_default()
     };
-    if is_image {
+    // a sheet of paper has columns and tables, a photo only a few words here and there
+    let said = |img: &RgbImage, sheet: bool| {
+        let lines = lines(img);
+        if sheet { layout::text_of(layout::from_picture(1, &lines, img.dimensions()), cx.tools.limits.text) } else { picture::as_text(&picture::in_order(lines)) }
+    };
+    let beside = |text: &str| shortened(&md::plain(text), BESIDE);
+    if r.kind == Some(Kind::Image) {
         if matches!(r.parts.first(), Some(Part::Picture { .. })) {
             let Ok(img) = picture::open(src, picture::FINE, &cx.ix.speed, cx.tools) else {
                 // it has a size and a date, but no program here can show it
@@ -360,9 +368,9 @@ fn words_of_pictures(src: &Src, r: &mut Read, cx: &Ctx) {
                 return;
             };
             let sheet = picture::looks_like_page(&img);
-            let text = words(&img);
+            let text = said(&img, sheet);
             if let Some(Part::Picture { words, page, .. }) = r.parts.first_mut() {
-                *words = shortened(&text, BESIDE);
+                *words = beside(&text);
                 *page = sheet;
             }
             // a few letters on a sign belong to the picture; more is worth finding by itself
@@ -372,48 +380,62 @@ fn words_of_pictures(src: &Src, r: &mut Read, cx: &Ctx) {
         }
         return;
     }
-    if cx.ix.read_pictures {
-        // pictures of slides and the previews of Pages files say what no text in the file does
-        for (i, (_, bytes)) in r.keep.iter().enumerate() {
-            let Some(at) = r.parts.iter().position(|p| matches!(p, Part::Picture { media: Media::Kept(n), .. } if *n == r.keep[i].0)) else { continue };
-            let Part::Picture { words: beside, page, .. } = &r.parts[at] else { continue };
-            if !*page && !beside.is_empty() {
-                continue;
-            }
-            if let Ok(img) = picture::open(&Src::Bytes(bytes), picture::FINE, &cx.ix.speed, cx.tools) {
-                let text = words(&img);
-                if let Part::Picture { words: beside, place, .. } = &mut r.parts[at] {
-                    if beside.is_empty() {
-                        *beside = shortened(&text, BESIDE);
-                    }
-                    if text.len() >= 40 {
-                        let p = Part::at(text, place.clone());
-                        r.parts.insert(at + 1, p);
-                    }
+    if !cx.ix.read_pictures {
+        r.scans.clear();
+        return;
+    }
+    // pictures of slides and the previews of Pages files say what no text in the file does
+    for (i, (_, bytes)) in r.keep.iter().enumerate() {
+        let Some(at) = r.parts.iter().position(|p| matches!(p, Part::Picture { media: Media::Kept(n), .. } if *n == r.keep[i].0)) else { continue };
+        if let Ok(img) = picture::open(&Src::Bytes(bytes), picture::FINE, &cx.ix.speed, cx.tools) {
+            let text = said(&img, true);
+            if let Part::Picture { words, place, .. } = &mut r.parts[at] {
+                if words.is_empty() {
+                    *words = beside(&text);
+                }
+                if text.len() >= 40 {
+                    let p = Part::at(text, place.clone());
+                    r.parts.insert(at + 1, p);
                 }
             }
         }
     }
-    let scans = std::mem::take(&mut r.scans);
-    if cx.ix.read_pictures {
-        for &n in scans.iter().take(cx.tools.limits.scanned_pages as usize) {
-            let Ok(img) = crate::pdf::page(src, n, picture::FINE, &cx.ix.speed, cx.tools) else { continue };
-            let text = words(&img);
-            if text.is_empty() {
-                continue;
-            }
-            let place = format!("page {n}");
-            let here = r.parts.iter().position(|p| matches!(p, Part::Picture { place: at, .. } if *at == place));
-            if let Some(Part::Picture { words, .. }) = here.map(|i| &mut r.parts[i]) {
-                *words = shortened(&text, BESIDE);
-            }
-            // in the order of the pages
-            let at = here.unwrap_or_else(|| r.parts.iter().position(|p| page_of(p) > n).unwrap_or(r.parts.len()));
-            r.parts.insert(at, Part::at(text, place));
+    // pages that have nothing but their picture come first
+    let mut scans = std::mem::take(&mut r.scans);
+    scans.sort_by_key(|s| !s.1.is_empty());
+    let (mut pages, mut others) = (vec![], vec![]);
+    for (n, parts) in scans.iter().take(cx.tools.limits.scanned_pages as usize) {
+        let Ok(img) = crate::pdf::page(src, *n, picture::FINE, &cx.ix.speed, cx.tools) else { continue };
+        if parts.is_empty() {
+            pages.push(layout::from_picture(*n, &lines(&img), img.dimensions()));
         }
-        if scans.len() > cx.tools.limits.scanned_pages as usize {
-            r.note("scanned_pages_read", cx.tools.limits.scanned_pages);
+        // a chart or a table that is a picture, on a page with text
+        for [x0, y0, x1, y1] in parts {
+            let ([x0, x1], [y0, y1]) = ([x0, x1].map(|x| (x * img.width() as f32) as u32), [y0, y1].map(|y| (y * img.height() as f32) as u32));
+            let text = said(&image::imageops::crop_imm(&img, x0, y0, x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1)).to_image(), true);
+            if text.chars().filter(|c| c.is_alphanumeric()).count() >= 12 {
+                // large letters in a chart are no headings of the document
+                others.push((*n, text.lines().map(|l| md::heading_of(l).map_or(l, |h| h.1)).collect::<Vec<_>>().join("\n")));
+            }
         }
+    }
+    for (n, text) in others {
+        let at = r.parts.iter().position(|p| page_of(p) > n).unwrap_or(r.parts.len());
+        r.parts.insert(at, Part::at(text, format!("page {n}")));
+    }
+    for p in layout::written(pages, cx.tools.limits.text) {
+        let Part::Text { text, place } = &p else { continue };
+        let here = r.parts.iter().position(|p| matches!(p, Part::Picture { place: at, .. } if at == place));
+        if let Some(Part::Picture { words, .. }) = here.map(|i| &mut r.parts[i]) {
+            *words = beside(text);
+        }
+        // in the order of the pages
+        let n = page_of(&p);
+        let at = here.unwrap_or_else(|| r.parts.iter().position(|p| page_of(p) > n).unwrap_or(r.parts.len()));
+        r.parts.insert(at, p);
+    }
+    if scans.len() > cx.tools.limits.scanned_pages as usize {
+        r.note("scanned_pages_read", cx.tools.limits.scanned_pages);
     }
 }
 

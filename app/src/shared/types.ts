@@ -133,6 +133,8 @@ export interface Status {
   items: number
   kinds: Partial<Record<Kind, number>>
   passages: number
+  /** Passages found by what they mean too. */
+  learned: number
   waiting: { vectors: number; words: number }
   reading: boolean
   hold: 'ending' | 'paused' | 'battery' | null
@@ -143,6 +145,16 @@ export interface Status {
   size: { texts: number; words: number; vectors: number; pictures: number }
   settings_file: string
   app: boolean
+}
+
+/** An AI assistant on this computer. `other`: what it has for Crowl starts something else. */
+export interface Assistant { id: string; name: string; /** Its settings. */ file: string; state: 'connected' | 'ready' | 'other' | 'unreadable'; error: string }
+export interface Assistants {
+  here: Assistant[]
+  /** What one starts to talk with Crowl. */
+  start: { command: string; args: string[] }
+  /** The last things they asked for, the newest first. */
+  asked: { at: number; who: string; tool: string; what: string; found: number | null }[]
 }
 
 /** How it stands with new versions of Crowl. */
@@ -197,7 +209,8 @@ export interface Category { name: string; about: string }
 export interface Config {
   look: Look
   ranking: Record<string, unknown> & { sources: Record<string, number>; kinds: Record<string, number>; half_life_days: Record<string, number> }
-  indexing: Record<string, unknown>
+  /** `learn`: by kind, whether it is also learned by what it means; "data" is logs and tables. What is not named is. */
+  indexing: Record<string, unknown> & { learn: Record<string, boolean>; read_pictures: boolean; pages_as_pictures: string; video_pictures: number; speed: string; pause_on_battery: boolean }
   meaning: Record<string, unknown> & { with: string; api: Record<string, unknown>; about: Record<string, boolean> }
   files: { on: boolean; folders: string[]; skip: string[]; gitignore: boolean; hidden: boolean; most_mb: number; kinds: string[]; apps: boolean }
   browsers: { on: string[]; history: boolean; bookmarks: boolean; days: number; read_pages: string; skip: string[] }
@@ -209,6 +222,8 @@ export interface Config {
   ask: Record<string, unknown>
   actions: Action[]
   web_searches: WebSearch[]
+  /** `find`: by tab, whether they may have what is in it. What is not named is open to them. */
+  assistants: { on: boolean; find: Record<string, boolean> }
   updates: { automatic: boolean }
 }
 /** A part of a settings change: objects are merged, `null` puts the default back. */
@@ -221,6 +236,8 @@ export type Told =
   | { what: 'update'; value: Update }
   | { what: 'settings-error' | 'trouble'; value: string | null }
   | { what: 'index'; value: unknown }
+  /** An assistant asked for something. */
+  | { what: 'assistants'; value: null }
   /** The window was opened. `again`: soon after it was closed, so what was typed is still wanted. */
   | { what: 'shown'; value: { wall: boolean; again: boolean } }
   | { what: 'hidden'; value: null }

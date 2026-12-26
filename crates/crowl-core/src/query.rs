@@ -69,6 +69,9 @@ pub struct Filter {
     pub pinned: bool,
     /// Only what there is a picture of: photos, and documents and web pages that were looked at.
     pub looks: bool,
+    /// None of these, whatever else is asked for.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub without: Vec<Group>,
     /// By what an item was handed in with under `extra`: the value it must have there, or a list of which one will do.
     /// Where the item has a list, one of its entries has to fit.
     #[serde(skip_serializing_if = "Map::is_empty")]
@@ -86,6 +89,7 @@ impl Filter {
         }
         self.groups.extend(&o.groups);
         self.kinds.extend(&o.kinds);
+        self.without.extend(&o.without);
         self.after = self.after.max(o.after);
         self.before = match (self.before, o.before) {
             (Some(a), Some(b)) => Some(a.min(b)),

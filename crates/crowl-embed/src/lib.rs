@@ -101,6 +101,8 @@ pub struct Embedder {
     ctx: *mut sys::llama_context,
     vision: Option<Vision>,
     weights: Weights,
+    /// The most tokens it has read in one pass.
+    most: usize,
 }
 unsafe impl Send for Embedder {}
 impl Drop for Embedder {
@@ -175,7 +177,7 @@ impl Weights {
             sys::llama_init_from_model(self.model.0, p)
         };
         ensure!(!ctx.is_null(), "it could not be set up (not enough memory?)");
-        let mut e = Embedder { ctx, vision: None, weights: Weights { opts: opts.clone(), ..self.clone() } };
+        let mut e = Embedder { ctx, vision: None, weights: Weights { opts: opts.clone(), ..self.clone() }, most: 0 };
         if with_vision {
             e.load_vision()?;
         }
@@ -215,6 +217,33 @@ fn resized(img: &RgbImage, w: u32, h: u32) -> Result<Vec<u8>> {
     let how = fir::ResizeOptions::new().resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::CatmullRom));
     fir::Resizer::new().resize(&src, &mut dst, &how)?;
     Ok(dst.into_vec())
+}
+
+/// Gives memory back to the system that nobody reads any more. It stays there to be written to.
+unsafe fn unused(at: *mut u8, bytes: usize) {
+    // the largest page of any system
+    const PAGE: usize = 64 << 10;
+    let (from, to) = ((at as usize).next_multiple_of(PAGE), (at as usize + bytes) / PAGE * PAGE);
+    // a card's own memory is not ours to give
+    if to <= from || cfg!(any(feature = "vulkan", feature = "cuda")) {
+        return;
+    }
+    let (at, bytes) = (from as *mut std::ffi::c_void, to - from);
+    #[cfg(target_os = "macos")]
+    unsafe {
+        libc::madvise(at, bytes, libc::MADV_FREE_REUSABLE);
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    unsafe {
+        libc::madvise(at, bytes, libc::MADV_DONTNEED);
+    }
+    #[cfg(windows)]
+    unsafe {
+        unsafe extern "system" {
+            fn DiscardVirtualMemory(at: *mut std::ffi::c_void, bytes: usize) -> u32;
+        }
+        DiscardVirtualMemory(at, bytes);
+    }
 }
 
 fn unit(v: &[f32]) -> Vec<f32> {
@@ -404,7 +433,24 @@ impl Embedder {
             let rc = sys::llama_decode(self.ctx, b.raw());
             ensure!(rc == 0, "{} tokens could not be read (code {rc})", b.pos.len());
         }
+        self.give_back(b.pos.len());
         Ok(())
+    }
+
+    /// For each token of a pass llama.cpp sets half a megabyte aside: how likely each word is to come next. This model
+    /// never says that, and a gigabyte would lie there unused.
+    fn give_back(&mut self, tokens: usize) {
+        if tokens <= self.most {
+            return;
+        }
+        self.most = tokens;
+        unsafe {
+            let words = sys::llama_vocab_n_tokens(sys::llama_model_get_vocab(self.weights.model.0)) as usize;
+            let at = sys::llama_get_logits(self.ctx);
+            if !at.is_null() {
+                unused(at.cast(), words * tokens * size_of::<f32>());
+            }
+        }
     }
 
     fn answer(&self, seq: i32) -> Result<Vec<f32>> {

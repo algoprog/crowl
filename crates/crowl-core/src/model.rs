@@ -92,6 +92,8 @@ pub enum Media {
     File(String),
     /// One page of a PDF, from 1.
     PdfPage(String, u32),
+    /// What a film shows at a time, in milliseconds.
+    Moment(String, u32),
     /// Kept by Crowl, by its name in the media folder: pictures of web pages and of accounts.
     Kept(String),
 }
@@ -102,6 +104,7 @@ impl Media {
         match self {
             Media::File(p) => format!("file:{p}"),
             Media::PdfPage(p, n) => format!("pdf:{n}:{p}"),
+            Media::Moment(p, at) => format!("film:{at}:{p}"),
             Media::Kept(k) => format!("kept:{k}"),
         }
     }
@@ -110,6 +113,7 @@ impl Media {
         match how {
             "file" => Some(Media::File(rest.into())),
             "pdf" => rest.split_once(':').and_then(|(n, p)| Some(Media::PdfPage(p.into(), n.parse().ok()?))),
+            "film" => rest.split_once(':').and_then(|(at, p)| Some(Media::Moment(p.into(), at.parse().ok()?))),
             "kept" => Some(Media::Kept(rest.into())),
             _ => None,
         }
@@ -169,6 +173,8 @@ pub struct Found {
     pub used: Option<Millis>,
     /// Starred, flagged, bookmarked or pinned where it comes from.
     pub starred: bool,
+    /// It is to be found by its words alone, whatever the settings say.
+    pub words_only: bool,
     pub parts: Vec<Part>,
     /// Small facts for the preview: width, height, duration, camera, status, reactions.
     pub extra: Map<String, Value>,

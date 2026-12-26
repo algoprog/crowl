@@ -196,7 +196,7 @@ impl Board {
         let mut s = self.slots.lock();
         let mut any = false;
         for slot in s.values_mut() {
-            if !slot.job.roots.iter().any(|r| path.starts_with(r)) {
+            if !slot.job.roots.iter().any(|r| path.starts_with(r)) || matches!(&slot.job.what, What::Files(f) if !f.hears(path)) {
                 continue;
             }
             any = true;
@@ -297,7 +297,7 @@ pub fn jobs(e: &Engine, c: &Config) -> Vec<Job> {
     let mark = |v: &dyn erased::Json| v.json();
     if c.files.on && !c.files.folders.is_empty() {
         let r = Arc::new(FilesReader::new(c.files.clone(), c.indexing.clone(), e.tools.clone()));
-        all.push(Job { id: "files".into(), name: "Files".into(), lane: Lane::Files, mark: mark(&c.files) + &mark(&(c.indexing.read_pictures, &c.indexing.pages_as_pictures, c.indexing.page_pictures)), every: 12 * HOUR, least: 0, roots: r.watch(), what: What::Files(r) });
+        all.push(Job { id: "files".into(), name: "Files".into(), lane: Lane::Files, mark: mark(&c.files) + &mark(&(c.indexing.read_pictures, &c.indexing.pages_as_pictures, c.indexing.page_pictures, c.indexing.video_pictures)), every: 12 * HOUR, least: 0, roots: r.watch(), what: What::Files(r) });
     }
     for r in &e.readers {
         let Some(how) = c.apps.get(r.id()).filter(|a| a.on) else { continue };

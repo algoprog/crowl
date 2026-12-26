@@ -1,0 +1,57 @@
+What Crowl makes of PDFs: cargo run --release -p crowl-files --example clean -- FOLDER OUT, with WORDS=system or WORDS=.dev/letters
+to read the words in pictures too. 26 December 2026.
+
+1. opendataloader-bench (github.com/opendataloader-project/opendataloader-bench): 200 pages with columns, tables and
+headings. Scored as the test does, 0 to 1. The others as its makers report them. Crowl was made while looking at these
+pages, so take its numbers here for a little too good.
+
+                                          all    order   tables  headings
+opendataloader, with a model beside it   0.907   0.934   0.928   0.821
+Crowl                                    0.894   0.928   0.791   0.837
+  with the words in pictures (Mac)       0.892   0.925   0.827   0.838
+  with the words in pictures (others)    0.892   0.925   0.826   0.836
+nutrient                                 0.885   0.925   0.708   0.819
+docling                                  0.882   0.898   0.887   0.824
+marker                                   0.861   0.890   0.808   0.796
+opendataloader                           0.831   0.902   0.489   0.739
+pymupdf4llm                              0.732   0.885   0.401   0.412
+markitdown                               0.589   0.844   0.273   0
+Crowl 0.1.0                              0.58
+Crowl uses no model for the layout: only where the letters stand and how large they are.
+
+2. olmOCR-bench (huggingface.co/datasets/allenai/olmOCR-bench, ODC-BY): the parts with columns, tables, very small print,
+heads and feet, and old scans; 845 pages. Tests passed, in %. "Unseen" is the half that was not looked at before the end.
+The others as the makers of the test report them. Formulas were not tried: Crowl does not write them down.
+
+                              columns   tables   small print   heads, feet   old scans
+Crowl, on a Mac                  74.8     66.7          73.5          28.7        19.8
+  unseen half                    74.5     68.7          74.9          28.9        17.7
+Crowl, on Windows and Linux      75.1     67.5          76.2          29.2        15.6
+  unseen half                    74.9     70.3          76.6          29.9        13.3
+Crowl, without reading pictures  73.1     63.0          46.6          32.9        13.3
+Marker 1.6.2                     71.0     69.8          76.9          87.1        24.3
+MinerU 1.3.10                    59.0     60.9          39.1          96.6        17.3
+Mistral OCR                      71.3     60.6          77.1          93.6        29.3
+GPT-4o                           69.3     70.0          60.6          93.8        40.7
+olmOCR                           79.4     70.2          81.7          93.4        44.5
+"Heads, feet" asks for page numbers and running titles to be left out. Crowl does so in documents of several pages, where
+it sees them come again; these are single pages, and there it keeps them, rather than lose a line that says something.
+Old scans are letters and typescripts of the last centuries, many by hand: for these a large model is needed.
+
+3. Which small reader for scans: the same pages, with nothing else changed, before the last improvements
+
+                                       columns   tables   small print   old scans      size
+macOS' own (Vision)                       74.8     66.0          73.5        19.8
+PP-OCRv6 tiny (Paddle, Apache-2.0)        75.1     66.7          76.2        15.0      6 MB
+PP-OCRv6 small                            75.3     67.2          74.9        19.6     31 MB
+A page of very small print took 1.7 s on one core with the first, 2.8 s with the second and 12.8 s with the third, while
+the Mac was busy. So a Mac uses its own, and Windows and Linux get the tiny one. It knows the languages of Europe that are
+written in Latin letters, and simplified Chinese; for others the system's own reader is asked, where there is one.
+
+4. Pages with a figure, which are also looked at as pictures: of the 200 pages of the first test 87 have a figure that takes
+at least 3 % of the page. All 87 are found (66 in 0.1.0), and 12 others are taken, nearly all with reason (14 before).
+The rule was made with these pages. Of 685 other pages 301 were taken; 40 of those and 40 of the rest were looked at by eye:
+one flow chart of plain boxes was missed, and two pages were taken without need.
+
+Time: the 200 pages of the first test in 3.2 s, four at once, on a Mac with an M2 Pro whose cores were all busy with other
+things. With the words in pictures 20 to 37 s.

@@ -94,12 +94,13 @@ export function tabsOf(f: Found): Group[] {
 }
 
 const wholes = new Map<number, Promise<Whole>>()
-/** An item with its text, from the passage found on. Kept for a while, so that going up and down is instant. */
-export function whole(id: number, near: number): Promise<Whole> {
-  const key = id * 1000 + Math.floor(Math.max(0, near - 6) / 20)
+/** An item with its text, from the passage found on; a film with all its moments. Kept for a while, so that going up and down is instant. */
+export function whole(id: number, near: number, film = false): Promise<Whole> {
+  const from = film ? 0 : Math.floor(Math.max(0, near - 6) / 20)
+  const key = id * 1000 + from
   let w = wholes.get(key)
   if (!w) {
-    w = get<Whole>(`/v1/item/${id}?from=${Math.floor(Math.max(0, near - 6) / 20) * 20}&most=60`)
+    w = get<Whole>(`/v1/item/${id}?from=${from * 20}&most=${film ? 300 : 60}`)
     wholes.set(key, w)
     w.catch(() => wholes.delete(key))
     if (wholes.size > 60) wholes.delete(wholes.keys().next().value!)
@@ -109,13 +110,13 @@ export function whole(id: number, near: number): Promise<Whole> {
 export const forgetWholes = () => wholes.clear()
 
 export function useWhole(h: Hit | Cited | null, ord: number): Whole | null {
-  const id = h?.item.id
+  const id = h?.item.id, film = h?.item.kind === 'video'
   const [w, setW] = useState<Whole | null>(null)
   useEffect(() => {
     if (id === undefined) { setW(null); return }
     let on = true
-    whole(id, ord).then(x => { if (on) setW(x) }, () => { if (on) setW(null) })
+    whole(id, ord, film).then(x => { if (on) setW(x) }, () => { if (on) setW(null) })
     return () => { on = false }
-  }, [id, ord])
+  }, [id, ord, film])
   return w && w.item.id === id ? w : null
 }

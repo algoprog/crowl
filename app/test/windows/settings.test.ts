@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { after, before, test } from 'node:test'
 import type { Page } from '../drive'
 import { Crowl, type Hit, fill, press, put, until, wait } from './kit'
@@ -41,7 +42,7 @@ const nothingWrong = async () => assert.equal(await p.run('document.querySelecto
 
 test('every part opens, and nothing in it goes wrong', async () => {
   const all = await p.run<string[]>('[...document.querySelectorAll("nav button")].map(b => b.innerText.trim())')
-  assert.equal(all.length, 13)
+  assert.equal(all.length, 14)
   for (const name of all) {
     await go(name)
     await p.until('document.querySelector(".in").innerText.trim().length > 40')
@@ -103,6 +104,50 @@ test('a folder is found as soon as it is added, and gone when it is taken out', 
   await until('what is in it', async () => (await c.find('tram')).length === 1)
   await press(p, `Take out ${join(c.at, 'more')}`)
   await until('it to be forgotten', async () => !(await c.find('tram')).length)
+  await nothingWrong()
+})
+
+test('the whole home folder is one click', async () => {
+  // a made-up one: never that of the person who runs this
+  const home = mkdtempSync(join(tmpdir(), 'crowl-home-'))
+  for (const [name, text] of [['Boats/oars.txt', 'They hang in the shed.'], ['Library/oars of a program.txt', 'Nothing to see.'], ['code/pyvenv.cfg', ''], ['code/oars.py', 'oars = 2']] as const) { mkdirSync(join(home, dirname(name)), { recursive: true }); writeFileSync(join(home, name), text) }
+  const c = await Crowl.start({ files, env: { HOME: home, USERPROFILE: home } })
+  try {
+    const p = await c.settings('files')
+    await press(p, 'My whole home folder')
+    await until('what is in it', async () => (await c.find('oars')).length > 0)
+    await p.until('/My home folder/.test(document.querySelector(".in").innerText) && ![...document.querySelectorAll("button")].some(b => b.innerText.trim() === "My whole home folder")')
+    assert.deepEqual((await c.find('oars')).map(h => h.item.title), ['oars.txt'])
+    await press(p, 'Take out ~')
+    await until('it to be forgotten', async () => !(await c.find('oars')).length && (await c.find('west pier')).length === 3)
+  } finally { await c.end(); rmSync(home, { recursive: true, force: true }) }
+})
+
+test('an assistant is connected with a click, and is given what is open to it', async () => {
+  const its = join(c.at, 'home/.claude.json'), tools = () => (JSON.parse(readFileSync(its, 'utf8')) as { theme: string; mcpServers?: { crowl?: { command: string; args: string[] } } })
+  writeFileSync(its, '{\n  "theme": "dark"\n}\n')
+  const ask = (tool: string, w: object) => c.api<{ content: { text: string }[]; isError: boolean }>('/v1/assistants/ask', 'POST', { who: 'claude-code', tool, with: w })
+  assert.match((await ask('search', { query: 'west pier' })).content[0]!.text, /has not let AI assistants into Crowl/)
+  await go('AI assistants')
+  await press(p, 'Connect Claude Code')
+  await p.until('/Connected. Start it anew/.test(document.querySelector(".in").innerText)')
+  assert.deepEqual([tools().theme, tools().mcpServers?.crowl?.args.slice(0, 1)], ['dark', ['mcp']])
+  assert.ok(existsSync(tools().mcpServers!.crowl!.command))
+  await keeps('that they were let in', k => k.assistants?.on === true)
+  // what it asks for is seen here
+  assert.match((await ask('search', { query: 'west pier', limit: 2 })).content[0]!.text, /> crane plan\.md|> tide table\.txt/)
+  await p.until('/Claude Code searched for “west pier”: 2 given/.test(document.querySelector(".asked").innerText)')
+  await press(p, 'Files', '.some')
+  await keeps('that files are closed to them', k => (k.assistants?.find as Record<string, boolean> | undefined)?.files === false)
+  assert.match((await ask('search', { query: 'west pier' })).content[0]!.text, /Nothing found/)
+  await press(p, 'Files', '.some')
+  await press(p, 'Copy the command')
+  await until('the command to be copied', async () => c.noted.some(n => n[0] === 'copy' && /crowl(\.exe)?"? mcp/.test(n[1]!)))
+  await press(p, 'Disconnect Claude Code')
+  await p.until('[...document.querySelectorAll("button")].some(b => b.getAttribute("aria-label") === "Connect Claude Code")')
+  assert.deepEqual(tools(), { theme: 'dark', mcpServers: {} })
+  await press(p, 'Let AI assistants search with Crowl')
+  await until('it to be closed again', async () => (await ask('sources', {})).isError)
   await nothingWrong()
 })
 
@@ -233,6 +278,34 @@ test('a website whose pages are empty without their own code is read in a hidden
     await outWithSite()
     await nothingWrong()
   } finally { s.end() }
+})
+
+test('a page that shows some of its text at once is read with all of it', async () => {
+  const some = 'This website keeps a small note on your computer so that it knows you when you come back, and it tells nobody else about that. '.repeat(3)
+  const s = createServer((q, r) => {
+    if (q.url === '/rest') { setTimeout(() => r.end('The harbour master feeds two herons every morning.'), 300); return }
+    if (q.url !== '/') { r.writeHead(404).end(); return }
+    r.setHeader('content-type', 'text/html')
+    r.end(`<!doctype html><title>Loading</title><div id="app"></div><script>
+      const app = document.querySelector('#app'), busy = Date.now() + 700
+      setTimeout(() => {
+        app.innerHTML = '<div>${some}</div>'
+        setTimeout(async () => {
+          while (Date.now() < busy) { /* a computer that takes its time */ }
+          const rest = await (await fetch('/rest')).text()
+          document.title = 'Herons'
+          app.innerHTML = '<main><h1>Herons</h1><p>' + rest + '</p></main>'
+        }, 50)
+      }, 50)</script>`)
+  })
+  await new Promise<void>(go => s.listen(0, '127.0.0.1', go))
+  try {
+    await addSite(`http://127.0.0.1:${(s.address() as AddressInfo).port}/`)
+    await until('all of it', async () => (await c.find('herons'))[0]?.item.title === 'Herons')
+    await click('More about 127.0.0.1')
+    await outWithSite('127.0.0.1', 'herons')
+    await nothingWrong()
+  } finally { s.close(); s.closeAllConnections() }
 })
 
 test('a public website gets at nothing in this computer or its network', async () => {
@@ -374,6 +447,20 @@ test('the index is tidied, and what was picked forgotten', async () => {
   await press(p, 'Forget')
   await press(p, 'Forget all of it?')
   await until('nothing opened', async () => (await c.api<{ results: { item: { opens: number } }[] }>('/v1/search', 'POST', { text: 'crane' })).results.every(h => !h.item.opens))
+  await nothingWrong()
+})
+
+test('the user says what is worth learning', async () => {
+  await go('Index and privacy')
+  const on = (name: string) => p.run<string>(`[...document.querySelectorAll('[aria-label="Learn these"] button')].find(b => b.innerText.trim() === ${JSON.stringify(name)})?.getAttribute('aria-checked') ?? 'missing'`)
+  assert.deepEqual([await on('Documents'), await on('Web pages'), await on('Code'), await on('Logs and data')], ['true', 'true', 'false', 'false'])
+  await press(p, 'Code', '[aria-label="Learn these"]')
+  await press(p, 'Web pages', '[aria-label="Learn these"]')
+  await keeps('both', k => { const l = k.indexing?.learn as Record<string, boolean> | undefined; return l?.code === true && l.page === false && l.bookmark === false })
+  assert.deepEqual([await on('Web pages'), await on('Code')], ['false', 'true'])
+  await press(p, 'Code', '[aria-label="Learn these"]')
+  await press(p, 'Web pages', '[aria-label="Learn these"]')
+  await keeps('what it was', k => { const l = k.indexing?.learn as Record<string, boolean> | undefined; return l?.code !== true && l?.page !== false })
   await nothingWrong()
 })
 

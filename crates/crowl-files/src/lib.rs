@@ -8,9 +8,11 @@
 mod apps;
 mod archive;
 mod cards;
+mod figures;
 mod helper;
 mod html;
 mod kinds;
+mod layout;
 mod mail;
 mod marks;
 mod media;
@@ -21,9 +23,11 @@ mod picture;
 mod read;
 mod sheet;
 mod shut;
+mod signs;
 mod text;
 mod tools;
 mod used;
+mod video;
 mod walk;
 
 pub use cards::{Calendar, Event, events};
@@ -34,6 +38,7 @@ pub use picture::{Line, look, looks_like_page, small, to_keep, webp, words_in};
 pub use read::{Read, read_bytes, read_file};
 pub use shut::shut_in;
 pub use tools::{Limits, Tools};
+pub use video::key_moments;
 pub use walk::FilesReader;
 
 /// `with_context` and friends print paths; a message for people never holds what is in a file.

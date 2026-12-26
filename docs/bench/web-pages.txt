@@ -1,0 +1,25 @@
+How cleanly web pages become text: cargo run --release -p crowl-page --example clean -- FOLDER OUT
+WCXB (github.com/Murrough-Foley/web-content-extraction-benchmark, CC BY 4.0): pages of seven kinds with what is their
+main text. F1 of the words a page, the mean of all pages, as the test's own program counts it. 26 December 2026.
+
+                    1,497 pages, looked at    511 pages, seen for the
+                    while this was written    first time at the end
+Crowl                               0.863                      0.893
+Crowl 0.1.0                         0.796
+rs-trafilatura                      0.859                      0.893
+MinerU-HTML                         0.827
+Trafilatura                         0.791                      0.833
+dom-smoothie                        0.762                      0.808
+Readability                         0.675                      0.726
+The others as the makers of the test report them.
+
+By kind, of the 511        F1    pages
+  article                 0.949    257
+  documentation           0.932     42
+  service                 0.865     59
+  forum                   0.853     51
+  product                 0.799     28
+  collection              0.761     34
+  listing                 0.759     40
+
+On a Mac with an M2 Pro whose cores were all busy with other things: 5 ms a page of 90 KB, 8 ms a page of 270 KB, on one core.

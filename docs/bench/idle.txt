@@ -12,11 +12,21 @@ Mac with an M2 Pro (10 cores, 16 GB), 25 December 2026, version 0.1.0. A few fil
    0.02 %     8 MB  the search window
    0.50 % of one core, 50 MB in 5 processes
 
-Memory as Activity Monitor counts it (each part once), with memory plentiful
-   open, nothing asked                          135 MB
-   after three searches by words and meaning    315 MB, 108 MB of it for the model
-   put away, the model at rest                  146 MB
-The files of the model (up to 360 MB) are not in these numbers: the system keeps them in memory while there is room, and lets them go when something else needs it.
+Memory as Activity Monitor counts it (each part once), version 0.2.0 on 26 December 2026: 50 made-up files, with pictures and a film
+   right after all of them were learned          about 740 MB: 380 the model, 130 the seven helpers that open files
+   put away for 40 seconds                       about 365 MB: 115 the model
+   two minutes after the last question           about 170 MB: the model and the helpers are gone
+   called again                                  the model starts 0.2 seconds later, and a question by its meaning is answered within 1 second
+While it looks at pictures, the model takes up to about 800 MB for moments. The files of the model (up to 360 MB) are not in these numbers: the system keeps them in memory while there is room, and lets them go when something else needs it.
+
+The model's process alone, on the processor, the same work before and after what was changed for 0.2.0. The vectors are the same.
+                                       0.1.0     0.2.0
+   loaded                             114 MB     80 MB
+   after 32 passages                 1141 MB    157 MB
+   after a picture                   1373 MB    395 MB
+   half a minute later               1373 MB    112 MB
+   two minutes later                 1373 MB    gone (0.1.0 kept it for 20 minutes)
+Most of it was a table of 128,256 words for each of 2,048 places that llama.cpp sets aside and this model never fills.
 
 With something moving in the window, as while Crowl still learns: 15 seconds each
    open                 0.27 % Crowl, 7.40 % graphics, 0.07 % network, 0.07 % engine, 4.80 % window

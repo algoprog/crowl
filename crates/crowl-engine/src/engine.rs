@@ -20,6 +20,8 @@ use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::broadcast;
 
+use crate::assistants::Asks;
+use crate::connect;
 use crate::guests::{Guest, Guests, Model};
 use crate::host::{Around, Ending, Host, Windows};
 use crate::llm::Llm;
@@ -137,6 +139,8 @@ pub struct Engine {
     recent: Mutex<Recent>,
     /// Other apps that search with Crowl.
     pub guests: Guests,
+    /// What AI assistants asked for.
+    pub assistants: Asks,
     pub around: Mutex<Around>,
     asked_at: AtomicI64,
     paused_until: AtomicI64,
@@ -177,7 +181,12 @@ impl Engine {
         let config = Config::load(&settings)?;
         let ix = Index::open(&dir.join("index"), config.clone())?;
         let anew = ix.anew();
-        let beside = std::env::current_exe()?.parent().map(Path::to_path_buf).unwrap_or_default();
+        let mut own = std::env::current_exe()?;
+        // started by a link to it, as assistants and the command line do
+        if cfg!(unix) && let Ok(real) = own.canonicalize() {
+            own = real;
+        }
+        let beside = own.parent().map(Path::to_path_buf).unwrap_or_default();
         let tools = Arc::new(crowl_files::Tools::find(&[&dir.join("tools"), &beside, &beside.join("tools")]));
         let e = Arc::new(Engine {
             dir: dir.to_path_buf(),
@@ -199,6 +208,7 @@ impl Engine {
             meaning: RwLock::default(),
             recent: Mutex::default(),
             guests: Guests::new(dir.join("apps"), config),
+            assistants: Asks::default(),
             around: Mutex::default(),
             asked_at: AtomicI64::new(0),
             paused_until: AtomicI64::new(if waiting { Millis::MAX } else { 0 }),
@@ -232,7 +242,9 @@ impl Engine {
             Ok(())
         };
         run("files", |e| work::lane(e, Lane::Files))?;
-        run("apps", |e| work::lane(e, Lane::Apps))?;
+        // two, so that looking through a library of films does not keep all others waiting
+        run("apps 1", |e| work::lane(e, Lane::Apps))?;
+        run("apps 2", |e| work::lane(e, Lane::Apps))?;
         run("web 1", |e| work::lane(e, Lane::Web))?;
         run("web 2", |e| work::lane(e, Lane::Web))?;
         for n in 1..=4 {
@@ -278,6 +290,9 @@ impl Engine {
         self.guests.set_config(&new)?;
         if old.meaning != new.meaning {
             self.set_meaning();
+        }
+        if new.assistants.on && !old.assistants.on {
+            connect::keep(&self.dir, true);
         }
         self.plan();
         self.bell.ring();
@@ -721,6 +736,7 @@ impl Engine {
             "items": self.ix.items(),
             "kinds": kinds.iter().map(|(k, n)| (k.id().to_string(), *n)).collect::<std::collections::BTreeMap<String, u32>>(),
             "passages": passages,
+            "learned": self.ix.vectors().map_or(0, |v| v.len()),
             "waiting": {"vectors": vectors, "words": words},
             "reading": self.board.reading(),
             "hold": self.hold().filter(|h| *h != "searching"),

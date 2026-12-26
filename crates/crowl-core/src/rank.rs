@@ -12,6 +12,7 @@ use serde::Serialize;
 
 use crate::config::Ranking;
 use crate::lexical::Meant;
+use crate::md;
 use crate::model::{Item, Kind, Millis};
 use crate::query::{HintKind, Query, is_of};
 use crate::store::{Brief, PINNED, STARRED};
@@ -314,14 +315,20 @@ pub fn in_one_line(s: &str) -> String {
 /// A text without the signs Markdown puts before its lines (hashes, the dots and boxes of a list), each such line a
 /// part of its own.
 pub fn plain(text: &str) -> Cow<'_, str> {
-    fn bare(line: &str) -> Option<&str> {
+    fn bare(line: &str) -> Option<Cow<'_, str>> {
         let l = line.trim_start();
         let head = l.trim_start_matches('#');
         if head.len() < l.len() {
-            return head.strip_prefix(' ').map(str::trim);
+            return head.strip_prefix(' ').map(|h| h.trim().into());
+        }
+        if md::is_rule(l) || md::fence(l).is_some() {
+            return Some("".into());
+        }
+        if md::is_row(l) {
+            return Some(md::cells(l).into_iter().filter(|c| !c.is_empty()).collect::<Vec<_>>().join(", ").into());
         }
         let l = ["- ", "* ", "+ ", "> "].iter().find_map(|s| l.strip_prefix(s))?.trim_start();
-        Some(["[ ] ", "[x] ", "[X] "].iter().find_map(|s| l.strip_prefix(s)).unwrap_or(l).trim())
+        Some(["[ ] ", "[x] ", "[X] "].iter().find_map(|s| l.strip_prefix(s)).unwrap_or(l).trim().into())
     }
     if text.lines().all(|l| bare(l).is_none()) {
         return text.into();
@@ -336,7 +343,7 @@ pub fn plain(text: &str) -> Cow<'_, str> {
         match bare(l) {
             Some(b) => {
                 part(&mut out);
-                out.push_str(b);
+                out.push_str(&b);
                 part(&mut out);
             }
             None if l.trim().is_empty() => part(&mut out),
@@ -395,10 +402,10 @@ fn closeness(at: &[(u32, usize)]) -> f32 {
 /// how far something stands out from everything else, and that among many something always stands out a little.
 pub fn sure(score: f32, s: &Spread) -> f32 {
     // with few things kept there is little to stand out from: lean on what is usual
-    let n = s.count as f32;
+    let n = s.others as f32;
     let (mean, deviation) = ((s.mean * n + 0.15 * 40.0) / (n + 40.0), ((s.deviation * n + 0.08 * 40.0) / (n + 40.0)).max(1e-3));
     let z = (score - mean) / deviation;
-    let by_chance = (2.0 * n.max(8.0).ln()).sqrt();
+    let by_chance = (2.0 * (s.count as f32).max(8.0).ln()).sqrt();
     1.0 / (1.0 + (-1.3 * (z - by_chance - 0.9)).exp())
 }
 
@@ -525,13 +532,14 @@ mod tests {
     fn signs_of_markdown_are_not_shown() {
         assert_eq!(in_one_line(&plain("# Kitchen plan\n\n- [x] Ask Marta\n- [ ] Order *80* tiles\n\nIt costs 1,220 euros.\nIn all.")), "Kitchen plan · Ask Marta · Order *80* tiles · It costs 1,220 euros. In all.");
         assert!(matches!(plain("#ferry-app is a channel\n-5 degrees"), Cow::Borrowed(_)));
+        assert_eq!(in_one_line(&plain("Our ships:\n| Ship | Metres |\n| --- | --- |\n| Alcyone | 31 |\n| Belle Poule | |\n\n```sh\nmake fast\n```")), "Our ships: · Ship, Metres · Alcyone, 31 · Belle Poule · make fast");
     }
 
     #[test]
     fn standing_out_counts_more_than_the_score() {
-        let s = Spread { count: 10_000, mean: 0.17, deviation: 0.08 };
+        let s = Spread { count: 10_000, others: 10_000, mean: 0.17, deviation: 0.08 };
         assert!(sure(0.17, &s) < 0.01 && sure(0.45, &s) < 0.3 && sure(0.70, &s) > 0.8);
-        let pictures = Spread { count: 10_000, mean: 0.05, deviation: 0.03 };
+        let pictures = Spread { count: 10_000, others: 10_000, mean: 0.05, deviation: 0.03 };
         assert!(sure(0.25, &pictures) > 0.7 && sure(0.25, &s) < 0.05);
     }
 

@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 /** Runs the app and works its windows as a person does: types, presses keys, looks. For tests and pictures. */
@@ -11,11 +11,15 @@ export class Driven {
   #p: ChildProcess
   said = ''
   readonly data: string
-  constructor(data: string, env: Record<string, string> = {}, args: string[] = []) {
+  constructor(data: string, more: Record<string, string> = {}, args: string[] = []) {
     this.data = data
+    // a home of its own beside its data: what the user has on this computer is neither read nor changed
+    const home = join(data, '../home'), env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: join(home, 'AppData/Roaming'), LOCALAPPDATA: join(home, 'AppData/Local'), XDG_CONFIG_HOME: join(home, '.config'), XDG_DATA_HOME: join(home, '.local/share') }
+    for (const k of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'COPILOT_HOME']) delete env[k]
+    for (const k of ['APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) mkdirSync(env[k]!, { recursive: true })
     // the packed app, when one is named, or the one being written
     const packed = process.env.CROWL_APP, bin = packed ?? (process.platform === 'darwin' ? join(root, 'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron') : join(root, 'node_modules/electron/dist/electron'))
-    this.#p = spawn(bin, [...(packed ? [] : ['-r', join(import.meta.dirname, 'still.cjs'), root]), '--remote-debugging-port=0', '--remote-allow-origins=*', ...args], { env: { ...process.env, CROWL_DATA: data, CROWL_QUIET: '1', CROWL_KEYS: 'here', ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
+    this.#p = spawn(bin, [...(packed ? [] : ['-r', join(import.meta.dirname, 'still.cjs'), root]), '--remote-debugging-port=0', '--remote-allow-origins=*', ...args], { env: { ...env, CROWL_DATA: data, CROWL_QUIET: '1', CROWL_KEYS: 'here', ...more }, stdio: ['ignore', 'pipe', 'pipe'] })
     for (const o of [this.#p.stdout, this.#p.stderr]) o?.on('data', d => { this.said += d })
   }
 

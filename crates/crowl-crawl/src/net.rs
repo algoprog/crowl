@@ -15,7 +15,7 @@ use reqwest::header::{self, HeaderMap, HeaderValue};
 use url::{Host, Url};
 
 use crate::robots::Robots;
-use crate::{Cookies, Limits, address, dates};
+use crate::{Cookies, Limits, address};
 
 /// Why something was not read. `Display` says it to people.
 #[derive(Clone, Debug, PartialEq)]
@@ -476,7 +476,7 @@ impl Net {
         }
         if status == 429 || (status == 503 && (r.headers().contains_key(header::RETRY_AFTER) || want == Want::Page)) {
             let after = text(header::RETRY_AFTER);
-            let wait = after.trim().parse::<u64>().ok().map(Duration::from_secs).or_else(|| dates::read(&after).map(|t| Duration::from_millis((t - now()).max(0) as u64)));
+            let wait = after.trim().parse::<u64>().ok().map(Duration::from_secs).or_else(|| crowl_page::read_date(&after).map(|t| Duration::from_millis((t - now()).max(0) as u64)));
             return Ok(Got::Busy(wait));
         }
         let kind = text(header::CONTENT_TYPE).to_lowercase();

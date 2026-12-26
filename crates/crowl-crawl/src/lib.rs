@@ -3,10 +3,8 @@
 
 mod address;
 mod crawl;
-mod dates;
 mod lists;
 mod net;
-mod page;
 mod pictures;
 mod render;
 mod robots;

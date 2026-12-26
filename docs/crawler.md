@@ -28,7 +28,7 @@ Start at the home page for the whole website. Start further in, as with `https:/
 
 ## What is kept
 
-The main text of each page without menus, footers, cookie notices and adverts, with its headings, code and tables; its title, author and dates; and up to 12 pictures of about 200 × 200 or larger, with their captions. PDF and Office files that a page links to are read as well.
+The main text of each page as clean Markdown: without menus, footers, cookie notices and adverts, with its headings, lists, code and tables. Its title, author and dates. And up to 12 pictures of about 200 × 200 or larger, with their captions. PDF and Office files that a page links to are read as well.
 
 The same page under several addresses is kept once.
 
@@ -54,7 +54,9 @@ Many websites mark their signed-in pages “not to be indexed”. Crowl honours 
 
 ## Pages that need JavaScript
 
-Some pages are empty until their own code has run. Crowl runs it in a hidden window of its own, or with [Obscura](https://github.com/h4ckf0r0day/obscura), a small browser it fetches when you press Download under Websites in the settings (68 MB, Apache-2.0). Obscura takes less than half the memory, and is only used for pages read as a visitor: it never gets a sign-in. What it cannot open, the window still does.
+Some pages are empty until their own code has run. Crowl runs it in a hidden window of its own, or with [Obscura](https://github.com/h4ckf0r0day/obscura), a small browser it fetches when you press Download under Websites in the settings (68 MB, Apache-2.0). Obscura opens such a page about three times as fast as the window and takes less than half the memory. It is only used for pages read as a visitor: it never gets a sign-in. What it cannot open, the window still does.
+
+It is worth having if you add websites that build themselves in the browser. For all others it changes nothing: their pages are read without a browser, which is faster than any.
 
 ## When something is missing
 

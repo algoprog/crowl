@@ -21,7 +21,7 @@ test('the packed app finds words in a text, a PDF and a picture', { skip: !proce
     await until('the text and the PDF', async () => (await c.find('crane')).length === 1 && (await c.find('harbour office'))[0]?.item.title === 'letter.pdf')
     const sign = await c.search.run<string>(`(() => { const c = document.createElement('canvas'); c.width = 900; c.height = 260; const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, 900, 260); x.fillStyle = '#111'; x.font = '64px sans-serif'; x.fillText('Lighthouse closed', 60, 150); return c.toDataURL('image/png').split(',')[1] })()`)
     writeFileSync(join(c.at, 'files/sign.png'), Buffer.from(sign, 'base64'))
-    if (process.platform === 'darwin') await until('the words in the picture', async () => (await c.find('lighthouse'))[0]?.item.title === 'sign.png', 40_000)
+    await until('the words in the picture', async () => (await c.find('lighthouse'))[0]?.item.title === 'sign.png', 40_000)
     await c.type('west pier', 'document.querySelector(".left .row b")?.innerText === "plan.txt"')
     assert.deepEqual(await c.search.run('window.crowl.ask("about").then(a => a.packaged)'), true)
   } finally { await c.end() }

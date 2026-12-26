@@ -78,9 +78,10 @@ A web page cannot connect, only a program on the computer.
 }
 ```
 
-An item needs an `id`, and a `title` or a `text`. All the rest is up to you: `kind`, `url`, `place`, `author`, `people`, `created`, `modified`, long things in `parts`, pictures and documents in `keep`. They are the same as [in scripts](scripts.md#hand-crowl-things-to-find). Three things are worth knowing:
+An item needs an `id`, and a `title` or a `text`. All the rest is up to you: `kind`, `url`, `place`, `author`, `people`, `created`, `modified`, long things in `parts`, pictures and documents in `keep`. They are the same as [in scripts](scripts.md#hand-crowl-things-to-find). Four things are worth knowing:
 
 - **`extra`** holds anything you want to have back or to filter by.
+- **`"learn": false`** leaves an item to its words. Learning what a text means takes far longer than reading it, so say it for what comes in great numbers and says little, such as lines of a log. Of everything else an app hands in, Crowl learns the meaning, code too.
 - **`done`**: `"whole"` says these are all there are in this collection, and takes out the others. `"part"` leaves the others.
 - **Only what changed**: `POST /v1/known` with `{"source": "entries", "ids": ["7", "8"]}` gives back the `version` of each that is there. Hand in the others, and name the unchanged ones under `same` if you say `"whole"`.
 

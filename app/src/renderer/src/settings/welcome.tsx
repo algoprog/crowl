@@ -5,7 +5,7 @@ import { keys } from '../lib/say'
 import { Icon } from '../parts/bits'
 import { Eyes, Glyph } from '../parts/glyphs'
 import { Group, Keys, Row, Toggle } from './fields'
-import { Allow, turn, useSources } from './sources'
+import { AddFolders, Allow, named, turn, useSources } from './sources'
 
 const STEPS = ['Hello', 'What to search', 'Your key'] as const
 
@@ -58,8 +58,8 @@ function Places() {
     <>
       <h1>What should Crowl search?</h1>
       <p>Click what you want found. All of it can be changed later, and accounts such as Slack, Gmail or GitHub are added in the settings.</p>
-      <Group title="Folders" end={<button type="button" className="btn" onClick={() => void app.folders().then(f => { if (f.length) void set({ files: { folders: [...new Set([...c.files.folders, ...f])] } }) })}><Glyph of="plus" size={14} />Add a folder</button>}>
-        <div className="words still">{c.files.folders.map(f => <span key={f} className="wd"><Glyph of="folder" size={14} />{f}<button type="button" aria-label={`Take out ${f}`} onClick={() => void set({ files: { folders: c.files.folders.filter(x => x !== f) } })}><Glyph of="close" size={11} bold /></button></span>)}</div>
+      <Group title="Folders" end={<AddFolders now={c.files.folders} set={folders => void set({ files: { folders } })} />}>
+        <div className="words still">{c.files.folders.map(f => <span key={f} className="wd" title={f}><Glyph of="folder" size={14} />{f === '~' ? named(f) : f}<button type="button" aria-label={`Take out ${f}`} onClick={() => void set({ files: { folders: c.files.folders.filter(x => x !== f) } })}><Glyph of="close" size={11} bold /></button></span>)}</div>
       </Group>
       {apps.length > 0 && <Group title="Apps">{tiles(apps)}</Group>}
       {browsers.length > 0 && <Group title="Browsers: history and bookmarks">{tiles(browsers)}</Group>}

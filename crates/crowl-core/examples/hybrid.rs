@@ -1,6 +1,7 @@
 //! Puts a BEIR-style test set through the whole index and scores what comes back: by words, by meaning, and both.
 //! cargo run --release -p crowl-core --example hybrid -- SET_DIR VECTORS_DIR [settings as JSON]...
 //! VECTORS_DIR is made by `corpus` of crowl-embed. Each further argument is one more way to rank, tried after the usual three.
+//! With LEFT=0.5, half of the texts are left to their words, and what was asked for among these is also scored by itself.
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -28,11 +29,14 @@ fn main() -> anyhow::Result<()> {
     let ix = Index::open(&dir, plain.clone())?;
     ix.set_model("test", 768)?;
     let src = ix.source("files", "Files")?;
+    let part: f32 = std::env::var("LEFT").ok().and_then(|p| p.parse().ok()).unwrap_or(0.0);
+    let left = |id: &str| (crowl_core::model::hash64(&[id]) % 1000) as f32 / 1000.0 < part;
     let t = Instant::now();
     for d in read("corpus.jsonl")? {
         let s = |k: &str| d[k].as_str().unwrap_or_default().to_string();
         let mut f = Found::new(Kind::Document, s("_id"), s("title"));
         f.parts = vec![Part::text(s("text"))];
+        f.words_only = left(&f.ext);
         ix.put(src, 1, f)?;
     }
     let kept = t.elapsed();
@@ -67,6 +71,7 @@ fn main() -> anyhow::Result<()> {
     for (name, patch) in ways {
         ix.set_config(plain.patched(&patch)?)?;
         let (mut ndcg, mut first, mut in_ten, mut took, mut steps) = (0.0, 0.0, 0.0, vec![], [0f32; 3]);
+        let mut of_left = vec![];
         for (id, v) in &asked {
             let want = &right[id];
             let t = Instant::now();
@@ -79,6 +84,9 @@ fn main() -> anyhow::Result<()> {
             best.sort_by(|a, b| b.total_cmp(a));
             let ideal: f32 = best.iter().take(10).enumerate().map(|(i, r)| gain(*r, i)).sum();
             ndcg += got / ideal;
+            if want.keys().all(|k| left(k)) {
+                of_left.push(got / ideal);
+            }
             let good = |h: &crowl_core::index::Hit| want.get(&h.item.ext).is_some_and(|r| *r > 0.0);
             first += r.results.first().is_some_and(good) as u32 as f32;
             in_ten += r.results.iter().filter(|h| good(h)).count() as f32 / want.values().filter(|r| **r > 0.0).count().min(10) as f32;
@@ -86,6 +94,9 @@ fn main() -> anyhow::Result<()> {
         took.sort_by(f32::total_cmp);
         let n = asked.len() as f32;
         println!("{name:<10} nDCG@10 {:.4} · right first {:.1}% · recall@10 {:.1}% · {:.1} ms (slowest twentieth {:.1}; words {:.1}, meaning {:.1}, ordering {:.1})", ndcg / n, first / n * 100.0, in_ten / n * 100.0, took[took.len() / 2], took[took.len() * 95 / 100], steps[0], steps[1], steps[2]);
+        if !of_left.is_empty() {
+            println!("{:<10} nDCG@10 {:.4} of the {} questions for texts left to their words, {:.4} of the others", "", of_left.iter().sum::<f32>() / of_left.len() as f32, of_left.len(), (ndcg - of_left.iter().sum::<f32>()) / (n - of_left.len() as f32).max(1.0));
+        }
     }
     drop(ix);
     if std::env::var_os("KEEP").is_some() {

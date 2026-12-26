@@ -5,6 +5,7 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read as _, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::time::{Duration, Instant};
@@ -19,11 +20,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::Res;
+use crate::picture::Line;
 use crate::read::{Ctx, Read, Src, Trouble};
 use crate::tools::{Limits, Tools};
+use crate::video::Film;
 
 /// The argument that makes this program a helper.
 pub(crate) const ASKED: &str = "--crowl-reads-files";
+/// The one after it, of a helper that gives up nothing of what it may do.
+const OPEN: &str = "open";
 
 /// A helper with nothing to do ends itself after this long.
 const IDLE: Duration = Duration::from_secs(60);
@@ -48,6 +53,13 @@ struct Ask {
     page: Option<(u32, u32)>,
     /// Where words stand on a page: its number, and the words.
     marks: Option<(u32, Vec<String>)>,
+    /// The words in a picture of this size, which comes along, and the folder of the reader for them.
+    words: Option<(u32, u32)>,
+    letters: Option<PathBuf>,
+    /// The key moments of a film: how many at most.
+    film: Option<usize>,
+    /// What a film shows at a time, in milliseconds, and the most pixels.
+    frame: Option<(u32, u32)>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -62,9 +74,11 @@ struct Told {
     extra: Map<String, Value>,
     keep: Vec<(String, usize)>,
     warning: Option<String>,
-    scans: Vec<u32>,
+    scans: Vec<(u32, Vec<[f32; 4]>)>,
     size: Option<(u32, u32)>,
     marks: Option<(Vec<[f32; 4]>, bool)>,
+    words: Option<Vec<Line>>,
+    film: Option<Film>,
     failed: Option<String>,
     /// The helper may not open the file.
     refused: bool,
@@ -108,27 +122,29 @@ fn receive<T: DeserializeOwned>(r: &mut impl std::io::Read) -> Res<(T, Vec<u8>)>
 }
 
 struct Worker {
-    child: Child,
+    child: Arc<Mutex<Child>>,
     to: BufWriter<ChildStdin>,
     from: Receiver<(Told, Vec<u8>)>,
     /// What it works at. One that has stepped back for other programs cannot hurry again.
     pace: String,
+    open: bool,
     used: u32,
     since: Instant,
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let mut c = self.child.lock();
+        let _ = c.kill();
+        let _ = c.wait();
     }
 }
 
 impl Worker {
-    fn start(pace: &str, tools: &Tools) -> Res<Worker> {
+    fn start(pace: &str, open: bool, tools: &Tools) -> Res<Worker> {
         let [program, args @ ..] = tools.helper.as_deref().context("no helper is set")? else { bail!("no helper is set") };
         let mut c = Command::new(program);
-        c.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        c.args(args).args(open.then_some(OPEN)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -139,14 +155,18 @@ impl Worker {
         let to = BufWriter::new(child.stdin.take().context("no way in")?);
         let mut out = BufReader::with_capacity(256 << 10, child.stdout.take().context("no way out")?);
         let (tell, from) = sync_channel(1);
+        let child = Arc::new(Mutex::new(child));
+        let own = child.clone();
         std::thread::Builder::new().name("crowl-reads".into()).spawn(move || {
             while let Ok(m) = receive::<Told>(&mut out) {
                 if tell.send(m).is_err() {
-                    break;
+                    return;
                 }
             }
+            // it ended by itself: the system keeps it in its list until somebody asks how
+            let _ = own.lock().wait();
         })?;
-        Ok(Worker { child, to, from, pace: pace.into(), used: 0, since: Instant::now() })
+        Ok(Worker { child, to, from, pace: pace.into(), open, used: 0, since: Instant::now() })
     }
 }
 
@@ -164,11 +184,11 @@ pub(crate) struct Pool {
 
 impl Pool {
     /// The one of this pace that worked last.
-    fn waiting(&self, pace: &str) -> Option<Worker> {
+    fn waiting(&self, pace: &str, open: bool) -> Option<Worker> {
         let mut all = self.idle.lock();
         // those that waited long may be ending themselves just now
         let late: Vec<Worker> = all.extract_if(.., |w| w.since.elapsed() > IDLE / 2).collect();
-        let one = all.iter().rposition(|w| w.pace == pace).map(|i| all.remove(i));
+        let one = all.iter().rposition(|w| w.pace == pace && w.open == open).map(|i| all.remove(i));
         drop(all);
         drop(late);
         one
@@ -192,12 +212,16 @@ impl Pool {
     }
 
     fn ask(&self, ask: &Ask, body: &[u8], tools: &Tools) -> Res<(Told, Vec<u8>)> {
+        self.ask_one(false, ask, body, tools)
+    }
+
+    fn ask_one(&self, open: bool, ask: &Ask, body: &[u8], tools: &Tools) -> Res<(Told, Vec<u8>)> {
         for again in [false, true] {
-            let old = if again { None } else { self.waiting(&ask.ix.speed) };
+            let old = if again { None } else { self.waiting(&ask.ix.speed, open) };
             let fresh = old.is_none();
             let mut w = match old {
                 Some(w) => w,
-                None => Worker::start(&ask.ix.speed, tools)?,
+                None => Worker::start(&ask.ix.speed, open, tools)?,
             };
             let wait = tools.patience() + Duration::from_secs(5);
             let told = std::thread::scope(|s| {
@@ -210,7 +234,7 @@ impl Pool {
                 }
                 let told = from.recv_timeout(wait);
                 if told.is_err() {
-                    let _ = child.kill();
+                    let _ = child.lock().kill();
                 }
                 told
             });
@@ -233,7 +257,7 @@ impl Pool {
 
     fn about(src: &Src, name: &str, mime: &str, tools: &Tools, ix: &Indexing, depth: u32) -> Ask {
         let path = src.path().and_then(Path::to_str).map(String::from);
-        Ask { name: name.into(), mime: mime.into(), path, held: false, ix: ix.clone(), limits: tools.limits.clone(), pdfium: tools.pdfium.clone(), depth, picture: None, page: None, marks: None }
+        Ask { name: name.into(), mime: mime.into(), path, held: false, ix: ix.clone(), limits: tools.limits.clone(), pdfium: tools.pdfium.clone(), depth, picture: None, page: None, marks: None, words: None, letters: None, film: None, frame: None }
     }
 
     /// Asks about a file. The helper opens it itself, unless it is only in memory or the system does not let it: what
@@ -249,8 +273,20 @@ impl Pool {
         self.ask(&ask, &src.all(1 << 30)?, tools)
     }
 
+    /// Asks about a film or a sound, which may be too large to hand over: one that may not be opened by a helper that
+    /// has given up its rights is opened by one that has not.
+    fn ask_of_film(&self, src: &Src, ask: Ask, tools: &Tools) -> Res<(Told, Vec<u8>)> {
+        if ask.path.is_none() {
+            return self.ask_of(src, ask, tools);
+        }
+        let told = self.ask(&ask, &[], tools)?;
+        if told.0.refused { self.ask_one(true, &ask, &[], tools) } else { Ok(told) }
+    }
+
     pub fn read(&self, src: &Src, name: &str, mime: &str, tools: &Tools, ix: &Indexing, depth: u32) -> Read {
-        match self.ask_of(src, Pool::about(src, name, mime, tools, ix, depth), tools) {
+        let ask = Pool::about(src, name, mime, tools, ix, depth);
+        let film = crate::kinds::by_name(name).is_some_and(|t| t.form.only_tags());
+        match if film { self.ask_of_film(src, ask, tools) } else { self.ask_of(src, ask, tools) } {
             Ok((t, body)) => t.into_read(body),
             Err(e) => Read { warning: Some(e.downcast_ref::<Trouble>().unwrap_or(&Trouble::Crashed).to_string()), ..Default::default() },
         }
@@ -264,7 +300,7 @@ impl Pool {
     /// What the helper draws or opens, as pixels.
     fn drawn(&self, src: &Src, ask: Ask, tools: &Tools) -> Res<RgbImage> {
         let _turn = (ask.ix.speed == NOW).then(|| self.turn());
-        let (t, body) = self.ask_of(src, ask, tools)?;
+        let (t, body) = if ask.frame.is_some() { self.ask_of_film(src, ask, tools)? } else { self.ask_of(src, ask, tools)? };
         match (t.size, t.failed) {
             (Some((w, h)), None) => RgbImage::from_raw(w, h, body).context("no picture"),
             (_, why) => bail!("{}", why.unwrap_or_else(|| "no picture".into())),
@@ -277,6 +313,27 @@ impl Pool {
 
     pub fn picture(&self, src: &Src, most: u32, pace: &str, tools: &Tools) -> Res<RgbImage> {
         self.drawn(src, Ask { picture: Some(most), ..Pool::part(src, "", pace, tools) }, tools)
+    }
+
+    pub fn frame(&self, src: &Src, at: u32, most: u32, pace: &str, tools: &Tools) -> Res<RgbImage> {
+        self.drawn(src, Ask { frame: Some((at, most)), ..Pool::part(src, "", pace, tools) }, tools)
+    }
+
+    pub fn film(&self, src: &Src, most: usize, pace: &str, tools: &Tools) -> Res<Film> {
+        let (t, _) = self.ask_of_film(src, Ask { film: Some(most), ..Pool::part(src, "", pace, tools) }, tools)?;
+        match (t.film, t.failed) {
+            (Some(f), None) => Ok(f),
+            (_, why) => bail!("{}", why.unwrap_or_else(|| "the film could not be opened".into())),
+        }
+    }
+
+    pub fn words(&self, img: &RgbImage, pace: &str, tools: &Tools) -> Res<Vec<Line>> {
+        let ask = Ask { words: Some(img.dimensions()), letters: tools.letters.clone(), ..Pool::part(&Src::Bytes(&[]), "", pace, tools) };
+        let (t, _) = self.ask(&ask, img.as_raw(), tools)?;
+        match (t.words, t.failed) {
+            (Some(w), None) => Ok(w),
+            (_, why) => bail!("{}", why.unwrap_or_else(|| "the picture could not be read".into())),
+        }
     }
 
     pub fn marks(&self, src: &Src, n: u32, words: &[String], tools: &Tools) -> Res<(Vec<[f32; 4]>, bool)> {
@@ -341,7 +398,9 @@ pub fn serve_if_asked() {
     }
     // what is in a file does not belong in a log
     std::panic::set_hook(Box::new(|_| {}));
-    crate::shut_in();
+    if std::env::args_os().nth(2).is_none_or(|a| a != OPEN) {
+        crate::shut_in();
+    }
     no_downloads(true);
     let start = Instant::now();
     std::thread::spawn(move || {
@@ -379,7 +438,13 @@ pub fn serve_if_asked() {
 }
 
 fn answer(ask: &Ask, body: &[u8]) -> (Told, Vec<Vec<u8>>) {
-    let tools = Tools { pdfium: ask.pdfium.clone(), limits: ask.limits.clone(), ..Default::default() };
+    let tools = Tools { pdfium: ask.pdfium.clone(), letters: ask.letters.clone(), limits: ask.limits.clone(), ..Default::default() };
+    if let Some((w, h)) = ask.words {
+        return match crate::picture::from_raw(w, h, body.to_vec()).and_then(|i| crate::picture::words_here(&i, &tools)) {
+            Ok(l) => (Told { words: Some(l), ..Default::default() }, vec![]),
+            Err(e) => (Told { failed: Some(e.to_string()), ..Default::default() }, vec![]),
+        };
+    }
     let src = match &ask.path {
         Some(p) if ask.held => Src::Held(p.into(), body),
         Some(p) => match File::open(p).and_then(|f| f.metadata()) {
@@ -388,9 +453,17 @@ fn answer(ask: &Ask, body: &[u8]) -> (Told, Vec<Vec<u8>>) {
         },
         None => Src::Bytes(body),
     };
-    let picture = match (ask.page, ask.picture) {
-        (Some((n, most)), _) => Some(crate::pdf::draw(&src, n, most, &tools)),
-        (_, Some(most)) => Some(crate::picture::open_here(&src, most)),
+    let film = |src: &Src| src.path().map(Path::to_path_buf).context("no film");
+    if let Some(most) = ask.film {
+        return match film(&src).and_then(|p| crate::video::film_here(&p, most, crate::video::enough(&tools))) {
+            Ok(f) => (Told { film: Some(f), ..Default::default() }, vec![]),
+            Err(e) => (Told { failed: Some(e.to_string()), ..Default::default() }, vec![]),
+        };
+    }
+    let picture = match (ask.page, ask.picture, ask.frame) {
+        (Some((n, most)), _, _) => Some(crate::pdf::draw(&src, n, most, &tools)),
+        (_, Some(most), _) => Some(crate::picture::open_here(&src, most)),
+        (_, _, Some((at, most))) => Some(film(&src).and_then(|p| crate::video::frame_here(&p, at, most))),
         _ => None,
     };
     if let Some(p) = picture {

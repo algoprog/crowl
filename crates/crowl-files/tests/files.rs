@@ -41,16 +41,16 @@ fn markdown_and_notebooks() {
     let r = read(format!("---\ntitle: \"Tile notes\"\nauthor: Ann\ndate: 2024-03-01\n---\n# Walls\n{body}\n```\n# not a heading\n```\n## Colours\nblue").as_bytes(), "n.md");
     assert_eq!((r.title.as_str(), r.author.as_str()), ("Tile notes", "Ann"));
     let t = text(&r);
-    assert!(t.contains("[Walls] Walls") && t.contains("[Colours] Colours\nblue") && t.contains("# not a heading"), "{t}");
+    assert!(t.contains("[Walls] # Walls\n\nwords") && t.contains("[Colours] ## Colours\n\nblue") && t.contains("```\n# not a heading\n```"), "{t}");
     let r = read(br##"{"cells":[{"cell_type":"markdown","source":["# Tides\n","How high"]},{"cell_type":"code","source":"print(1)","outputs":[{"text":["42 cm\n"]},{"data":{"image/png":"AAAA"}}]}],"metadata":{"language_info":{"name":"python"}}}"##, "t.ipynb");
     assert_eq!((r.kind, r.title.as_str(), r.extra["language"].as_str()), (Some(Kind::Code), "Tides", Some("python")));
-    assert!(text(&r).contains("print(1)") && text(&r).contains("42 cm") && !text(&r).contains("AAAA"));
+    assert_eq!(text(&r), "[Tides] # Tides\n\nHow high\n\n```python\nprint(1)\n```\n42 cm\n");
 }
 
 #[test]
 fn web_pages_and_drawings() {
     let r = read(b"<html><head><title>Tide table</title></head><body><h1>Tides</h1><p>High at <b>six</b>.</p><script>x()</script></body></html>", "t.html");
-    assert_eq!((r.kind, r.title.as_str(), text(&r).as_str()), (Some(Kind::Document), "Tide table", "[Tides] Tides\nHigh at six.\n"));
+    assert_eq!((r.kind, r.title.as_str(), text(&r).as_str()), (Some(Kind::Document), "Tide table", "[Tides] # Tides\n\nHigh at six.\n"));
     let r = read(br#"<svg viewBox="0 0 120 80"><title>Plan</title><style>x</style><g><text x="1">Kitchen</text></g></svg>"#, "p.svg");
     assert_eq!((r.kind, text(&r).as_str(), r.extra["width"].as_i64()), (Some(Kind::Image), "[] Plan\nKitchen\n", Some(120)));
 }
@@ -92,7 +92,7 @@ fn word() {
     let r = read(&docx("Restoring the wall", &body, &[("word/media/a.jpg", &photo), ("word/media/b.png", &icon), ("word/media/c.jpg", &photo)]), "wall.docx");
     let t = text(&r);
     assert_eq!((r.title.as_str(), r.author.as_str(), r.created, r.warning.as_deref()), ("Restoring the wall", "Ann Example", Some(DAY), None));
-    assert!(t.contains("[The north wall] The north wall\nplain words") && t.contains("[Costs] Costs\nTiles\n4€ & up\n") && t.contains("[footnotes] A note at the foot"), "{t}");
+    assert!(t.contains("[The north wall] # The north wall\n\nplain words") && t.contains("[Costs] # Costs\n\n| Tiles | 4€ & up |\n| --- | --- |\n\nbox") && t.contains("[footnotes] A note at the foot"), "{t}");
     assert!(!t.contains("gone") && t.matches("box").count() == 1);
     // the photo once, not the icon
     assert_eq!(r.keep.len(), 1);
@@ -105,12 +105,38 @@ fn word() {
 }
 
 #[test]
+fn lists_charts_and_captions_in_word() {
+    let item = |list: u8, deep: u8, s: &str| format!(r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="{deep}"/><w:numId w:val="{list}"/></w:numPr></w:pPr><w:r><w:t>{s}</w:t></w:r></w:p>"#);
+    let cell = |more: &str, s: &str| format!("<w:tc><w:tcPr>{more}</w:tcPr>{}</w:tc>", para(s));
+    let body = [
+        r#"<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>What we need</w:t></w:r></w:p>"#.to_string(),
+        item(1, 0, "Tiles"),
+        item(1, 1, "blue"),
+        item(2, 0, "Clean"),
+        item(2, 0, "Glue"),
+        r#"<w:p><w:r><w:drawing><wp:docPr name="Picture 1" descr="A wall of blue tiles"/><a:blip r:embed="r0"/></w:drawing></w:r></w:p>"#.into(),
+        para("Figure 1: The north wall"),
+        format!("<w:tbl><w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl>", cell(r#"<w:vMerge w:val="restart"/>"#, "North"), cell("", "40"), cell("<w:vMerge/>", ""), cell("", "50")),
+        r#"<w:p><w:r><w:drawing><c:chart r:id="r1"/></w:drawing></w:r></w:p><w:p><w:r><w:drawing><dgm:relIds r:dm="r2" r:lo="r9"/></w:drawing></w:r></w:p>"#.into(),
+    ]
+    .concat();
+    let points = |v: &[&str]| v.iter().enumerate().map(|(i, v)| format!(r#"<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>"#)).collect::<String>();
+    let chart = format!("<c:chart><c:title><c:tx><a:t>Paid</a:t></c:tx></c:title><c:plotArea><c:ser><c:tx>{}</c:tx><c:cat>{}</c:cat><c:val>{}</c:val></c:ser></c:plotArea></c:chart>", points(&["2026"]), points(&["March", "April"]), points(&["0.30000000000000004", "12"]));
+    let drawn = "<d:pt><a:p><a:t>Survey</a:t></a:p></d:pt><d:pt><a:p><a:t> </a:t></a:p></d:pt><d:pt><a:p><a:t>Repair</a:t></a:p></d:pt>";
+    let numbers = r#"<w:abstractNum w:abstractNumId="7"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:abstractNum w:abstractNumId="8"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="8"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="7"/></w:num>"#;
+    let r = read(&docx("", &body, &[("word/media/a.jpg", &jpeg(&photo(640, 480))), ("word/charts/c.xml", chart.as_bytes()), ("word/diagrams/d.xml", drawn.as_bytes()), ("word/numbering.xml", format!("<w:numbering>{numbers}</w:numbering>").as_bytes())]), "a.docx");
+    let whole = "#### What we need\n\n- Tiles\n  - blue\n1. Clean\n2. Glue\n\nFigure 1: The north wall\n\n| North | 40 |\n| --- | --- |\n| North | 50 |\n\nPaid\n\n|  | 2026 |\n| --- | --- |\n| March | 0.3 |\n| April | 12 |\n\n- Survey\n- Repair";
+    assert!(matches!(&r.parts[0], Part::Text { text, .. } if text == whole), "{}", text(&r));
+    assert!(r.parts.iter().any(|p| matches!(p, Part::Picture { place, words, .. } if place == "What we need" && words == "Figure 1: The north wall\nA wall of blue tiles")), "{}", text(&r));
+}
+
+#[test]
 fn slides() {
     let r = read(&pptx(&[("Harbour plan", "Three steps", "Say hello first"), ("Costs", "4,250 euros", "")], &png(&photo(640, 360))), "plan.pptx");
     assert_eq!((r.kind, r.title.as_str(), r.extra["slides"].as_i64()), (Some(Kind::Slides), "Harbour plan", Some(2)));
     let t = text(&r);
-    assert!(t.contains("[slide 1] Harbour plan\nThree steps\n\nNotes: Say hello first") && t.contains("[slide 2] Costs\n4,250 euros") && !t.contains("77") && !t.contains("78"), "{t}");
-    assert!(matches!(&r.parts[1], Part::Picture { place, words, .. } if place == "slide 1" && words.starts_with("Harbour plan")));
+    assert!(t.contains("[slide 1] ## Harbour plan\n\nThree steps\n\nNotes: Say hello first") && t.contains("[slide 2] ## Costs\n\n4,250 euros") && !t.contains("77") && !t.contains("78"), "{t}");
+    assert!(matches!(&r.parts[1], Part::Picture { place, words, .. } if place == "slide 1" && words.starts_with("Harbour plan Three steps")));
     let r = read(&open_document("presentation", r#"<draw:page draw:name="p1"><draw:frame><draw:text-box><text:p>Welcome <text:span>all</text:span></text:p></draw:text-box></draw:frame></draw:page><draw:page><text:p>Bye</text:p></draw:page>"#, &[]), "a.odp");
     assert_eq!(text(&r), "[slide 1] Welcome all\n[slide 2] Bye\n");
     let r = read(&ppt(), "old.ppt");
@@ -120,10 +146,10 @@ fn slides() {
 #[test]
 fn open_text_and_books() {
     let r = read(&open_document("text", r#"<text:h text:outline-level="1">Blue <text:span>tiles</text:span></text:h><text:p>One<text:s text:c="2"/>two<text:line-break/>three</text:p><text:tracked-changes><text:p>gone</text:p></text:tracked-changes>"#, &[]), "a.odt");
-    assert_eq!((r.title.as_str(), r.author.as_str(), r.created, text(&r).as_str()), ("The open plan", "Bo Example", Some(DAY), "[Blue tiles] Blue tiles\nOne  two\nthree\n"));
+    assert_eq!((r.title.as_str(), r.author.as_str(), r.created, text(&r).as_str()), ("The open plan", "Bo Example", Some(DAY), "[Blue tiles] # Blue tiles\n\nOne  two\nthree\n"));
     let r = read(&epub(), "book.epub");
     assert_eq!((r.title.as_str(), r.author.as_str(), r.warning.as_deref()), ("The Lighthouse Year", "Mira Example", None));
-    assert_eq!(text(&r), "[The storm] Waves broke over the gallery.\n[The calm] In the morning the sea was glass.\n");
+    assert_eq!(text(&r), "[The storm] Waves broke over the gallery.\n[The calm] In the morning the sea was glass.\n<The calm> The lamp room at dawn\n");
 }
 
 #[test]
@@ -144,7 +170,7 @@ fn mails() {
     assert_eq!((r.kind, r.title.as_str(), r.author.as_str(), r.created), (Some(Kind::Mail), "Καλημέρα", "Ann Example", Some(DAY)));
     assert_eq!(r.people, ["Ann Example", "Bo", "cy@example.org"]);
     let t = text(&r);
-    assert!(t.contains("The tiles came.") && t.contains("40  boxes") && t.contains("Attached: list.csv") && t.contains("[list.csv] ") && t.contains("cobalt"), "{t}");
+    assert!(t.contains("The tiles came.") && t.contains("40 boxes") && t.contains("Attached: list.csv") && t.contains("[list.csv] ") && t.contains("cobalt"), "{t}");
     let r = read(&msg(), "m.msg");
     assert_eq!((r.kind, r.title.as_str(), r.author.as_str(), r.created), (Some(Kind::Mail), "The tiles arrived", "Ann Example", Some(DAY)));
     assert!(text(&r).contains("two of them broken. Καλημέρα.") && text(&r).contains("[boxes.txt] box one: cobalt border"));

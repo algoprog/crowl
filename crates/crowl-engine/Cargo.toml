@@ -32,6 +32,7 @@ plist = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "gzip", "brotli", "zstd", "http2", "json", "stream"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "fs", "io-util"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
+toml_edit = "0.25"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter"] }
 
 [target.'cfg(unix)'.dependencies]

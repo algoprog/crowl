@@ -7,6 +7,7 @@ import { Eyes, Glyph } from '../parts/glyphs'
 import '../style/base.css'
 import '../style/settings.css'
 import { About } from './about'
+import { Assistants } from './assistants'
 import { Look } from './looks'
 import { Answers } from './models'
 import { Everything, Own, Storage } from './more'
@@ -15,10 +16,10 @@ import { Order } from './order'
 import { Apps, Browsers, Files, Overview } from './sources'
 import { Welcome } from './welcome'
 
-type Part = 'sources' | 'files' | 'apps' | 'browsers' | 'accounts' | 'sites' | 'look' | 'ranking' | 'answers' | 'own' | 'index' | 'all' | 'about'
+type Part = 'sources' | 'files' | 'apps' | 'browsers' | 'accounts' | 'sites' | 'look' | 'ranking' | 'answers' | 'assistants' | 'own' | 'index' | 'all' | 'about'
 const PARTS: [Part, Glyph, string][] = [
   ['sources', 'search', 'What is searched'], ['files', 'folder', 'Files'], ['apps', 'app', 'Apps'], ['browsers', 'page', 'Browsers'], ['accounts', 'contact', 'Accounts'], ['sites', 'bookmark', 'Websites'],
-  ['look', 'look', 'Look and keys'], ['ranking', 'sliders', 'Order of results'], ['answers', 'ask', 'Answers'], ['own', 'star', 'Own actions'],
+  ['look', 'look', 'Look and keys'], ['ranking', 'sliders', 'Order of results'], ['answers', 'ask', 'Answers'], ['assistants', 'session', 'AI assistants'], ['own', 'star', 'Own actions'],
   ['index', 'list', 'Index and privacy'], ['all', 'gear', 'All settings'], ['about', 'again', 'About and updates'],
 ]
 /** Where a new group of parts begins. */
@@ -36,7 +37,7 @@ function Settings() {
   const ready = config.use() !== null, bad = troubles.use().at(-1), e = engine.use()
   if (name === 'welcome') return ready ? <Welcome at={Number(place) || 0} to={n => go(`welcome/${n}`)} done={then => { if (then === 'settings') go('sources'); else void app.search() }} /> : <Wait error={e.error} />
   const now = PARTS.find(p => p[0] === name) ?? PARTS[0]!
-  const PAGES: Record<Part, () => ReactNode> = { sources: () => <Overview go={go} />, files: () => <Files />, apps: () => <Apps place={place} />, browsers: () => <Browsers />, accounts: () => <Accounts go={go} />, sites: () => <Sites />, look: () => <Look />, ranking: () => <Order />, answers: () => <Answers />, own: () => <Own />, index: () => <Storage />, all: () => <Everything />, about: () => <About /> }
+  const PAGES: Record<Part, () => ReactNode> = { sources: () => <Overview go={go} />, files: () => <Files />, apps: () => <Apps place={place} />, browsers: () => <Browsers />, accounts: () => <Accounts go={go} />, sites: () => <Sites />, look: () => <Look />, ranking: () => <Order />, answers: () => <Answers />, assistants: () => <Assistants />, own: () => <Own />, index: () => <Storage />, all: () => <Everything />, about: () => <About /> }
   return (
     <div className="prefs">
       <nav>

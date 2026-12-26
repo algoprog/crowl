@@ -2,6 +2,22 @@
 
 Each version of Crowl, newest first. A release takes its notes from the first part.
 
+## 0.2.0 · 26 December 2026
+
+Crowl reads your documents far better, finds moments in your videos, and lets AI assistants search for you.
+
+- **For AI assistants.** Connect Claude, Codex, Copilot and others with a click, under "AI assistants" in the settings. They can search, read and look at things, and change nothing. Mail and messages stay closed to them until you open them.
+- **Videos by what they show.** Crowl looks through a video in seconds and keeps up to 100 key moments of it. A result says at what time it is. On Linux this needs ffmpeg.
+- **Documents as one reads them.** PDFs, Word, PowerPoint, e-books and older formats keep their headings, lists, tables and columns, also in the preview.
+- **Scans on every system.** On Windows and Linux Crowl now brings along what reads scanned pages and the words in pictures.
+- **Pages with a figure,** a chart or a drawing are found by how they look, and the words in it are read.
+- **Websites** become cleaner text, and pages that build themselves in the browser open in less than half the time.
+- **Room for far more files.** Crowl learns the meaning of documents, mail, notes, pages and pictures. Code, logs and long tables are found by their words, which costs next to nothing. You choose under Index and privacy, and one click adds your whole home folder.
+- **Less memory.** The models on your computer leave the memory two minutes after they were last used.
+- After this update Crowl reads your documents, web pages and videos once more.
+
+[Which file is for your computer](https://github.com/algoprog/crowl#get-it). The Mac app is signed, and Apple has checked it. The Windows installer is not signed, so Windows warns of it the first time: choose "More info", then "Run anyway".
+
 ## 0.1.0 · 26 December 2026
 
 The first Crowl: press a key, type, and find what is on your computer and in your online accounts.
@@ -14,5 +30,3 @@ The first Crowl: press a key, type, and find what is on your computer and in you
 - **Always there, always new.** Crowl starts when you log in, and updates itself while nobody uses it. You can switch off both.
 - **Yours to change.** What is read, how results are ordered, the look and the keys are all in Settings.
 - Everything stays on your computer, and nothing is read before you switch it on.
-
-[Which file is for your computer](https://github.com/algoprog/crowl#get-it). The Mac app is signed, and Apple has checked it. The Windows installer is not signed, so Windows warns of it the first time: choose "More info", then "Run anyway".

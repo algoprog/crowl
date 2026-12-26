@@ -15,7 +15,7 @@ use parking_lot::Mutex;
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
-use crate::{dates, text};
+use crate::text;
 
 /// A file of another form is begun anew: the site is read once more, and the index says what of it is known.
 const FORM: i64 = 2;
@@ -184,7 +184,7 @@ fn packed_date(s: &str) -> Value {
     if s.is_empty() {
         return Value::Null;
     }
-    let t = dates::read(s).map(seconds);
+    let t = crowl_page::read_date(s).map(seconds);
     t.filter(|t| server_date(*t).as_deref() == Some(s)).map_or_else(|| Value::Text(s.into()), Value::Integer)
 }
 

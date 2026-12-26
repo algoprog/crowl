@@ -31,7 +31,7 @@ pub fn marks(media: &Media, kept_dir: &Path, words: &[String], tools: &Tools) ->
     }
     // as large as when its words were read for the index
     let img = look(media, kept_dir, FINE, tools)?;
-    let read = in_lines(&words_in(&img)?, (img.width() as f32, img.height() as f32), &wanted);
+    let read = in_lines(&words_in(&img, tools)?, (img.width() as f32, img.height() as f32), &wanted);
     Ok(if read.is_empty() { own } else { read })
 }
 
@@ -237,7 +237,7 @@ mod tests {
     }
 
     fn line(text: &str, x: f32, y: f32, w: f32, h: f32) -> Line {
-        Line { text: text.into(), x, y, w, h, sure: 1.0 }
+        Line { text: text.into(), x, y, w, h, sure: 1.0, ..Default::default() }
     }
 
     #[test]

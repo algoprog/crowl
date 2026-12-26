@@ -3,18 +3,22 @@
 
 mod answer;
 mod api;
+mod assistants;
 mod background;
 mod batch;
 mod cli;
+mod connect;
 mod engine;
 mod frames;
 mod guests;
 mod host;
 mod intake;
+mod jsonc;
 mod keys;
 mod labels;
 mod llm;
 mod mail;
+mod mcp;
 mod meaning;
 mod models;
 mod pages;
@@ -50,6 +54,7 @@ fn main() -> ExitCode {
             serve(&dir, a.iter().any(|x| x == "--with-parent"), a.iter().any(|x| x == "--waiting"), app)
         }
         Some("swap") => swap::run(),
+        Some("mcp") => mcp::run(&dir),
         _ => cli::run(&dir, a),
     };
     match r {
@@ -100,6 +105,7 @@ fn serve(dir: &Path, with_parent: bool, waiting: bool, app: Option<String>) -> R
     }
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(3).max_blocking_threads(24).enable_all().build()?;
     let e = engine::Engine::start(dir, rt.handle().clone(), waiting, app)?;
+    connect::keep(dir, e.ix.config().assistants.on);
     let (token, word) = (secret()?, secret()?);
     let door = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))?;
     let port = door.local_addr()?.port();

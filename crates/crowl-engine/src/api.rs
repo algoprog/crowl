@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 use tokio_stream::wrappers::{BroadcastStream, UnboundedReceiverStream};
 
 use crate::answer::{self, Ask};
+use crate::assistants::{self, Call};
 use crate::batch::{Batch, Unfit};
 use crate::engine::{Engine, Place, Whose};
 use crate::guests::{Guests, Unknown, Wishes};
@@ -146,7 +147,11 @@ fn for_all() -> Router<Arc<Engine>> {
         .route("/v1/embeddings", post(embeddings))
         .route("/v1/wake", post(async |State(e): E| -> Got {
             if let Some(m) = e.meaning() {
-                std::thread::spawn(move || m.wake());
+                std::thread::spawn(move || {
+                    m.wake();
+                    // what waited for it
+                    e.bell.ring();
+                });
             }
             Ok(Json(json!({})))
         }))
@@ -167,6 +172,9 @@ fn for_the_user() -> Router<Arc<Engine>> {
         .route("/v1/source/{id}", patch(source_do))
         .route("/v1/site/{id}", get(async |State(e): E, Path(id): Path<String>| -> Got { Ok(Json(json!(apart(move || e.crawler()?.status(&id)).await?))) }))
         .route("/v1/connect", post(connect))
+        .route("/v1/assistants", get(async |State(e): E| -> Got { Ok(Json(apart(move || Ok(assistants::state(&e))).await?)) }))
+        .route("/v1/assistants/{id}", post(hook))
+        .route("/v1/assistants/ask", post(async |State(e): E, Json(c): Json<Call>| -> Got { Ok(Json(apart(move || Ok(assistants::answer(&e, c))).await?)) }))
         .route("/v1/obscura", post(obscura))
         .route("/v1/update", get(async |State(e): E| -> Got { Ok(Json(e.update())) }).post(update))
         .route("/v1/llm/models", post(llm_models))
@@ -362,7 +370,7 @@ async fn item(a: Asks, Path(id): Path<u32>, Query(w): Query<Which>) -> Got {
 }
 
 async fn similar(a: Asks, Path(id): Path<u32>) -> Got {
-    Ok(Json(json!(a.apart(move |_, p| p.ix().similar(id, 30)).await?)))
+    Ok(Json(json!(a.apart(move |_, p| p.ix().similar(id, &Filter::default(), 30)).await?)))
 }
 
 #[derive(Default, Deserialize)]
@@ -402,8 +410,12 @@ async fn picture(a: Asks, Path(chunk): Path<u64>, Query(w): Query<Which>) -> Res
     let got = a.apart(move |e, p| {
         let ix = p.ix();
         let Some(c) = ix.store.chunks(&[chunk])?.pop() else { return Ok(None) };
-        let (Some(m), Some(i)) = (c.media, ix.store.item(c.item)?) else { return Ok(None) };
-        p.thumbs().get(&i, &m, &ix.kept(), most, &e.tools).map(Some)
+        let Some(i) = ix.store.item(c.item)? else { return Ok(None) };
+        let m = match c.media {
+            None if i.kind == Kind::Video => ix.store.media_beside(&c)?.or(ix.store.media_of(i.id)?),
+            m => m,
+        };
+        m.map(|m| p.thumbs().get(&i, &m, &ix.kept(), most, &e.tools)).transpose()
     })
     .await?;
     got.map(shown).ok_or_else(|| none("picture"))
@@ -547,6 +559,18 @@ struct Connect {
     with: serde_json::Map<String, Value>,
     secret: String,
 }
+/// Puts Crowl among the tools of an assistant, or takes it out again. The first one connected opens the door for them.
+async fn hook(State(e): E, Path(id): Path<String>, Json(d): Json<Do>) -> Got {
+    if !matches!(d.what.as_str(), "connect" | "disconnect") {
+        return Err(bad("“connect” or “disconnect”"));
+    }
+    let all = apart(move || {
+        assistants::hook(&e, &id, d.what == "connect")?;
+        Ok(assistants::state(&e))
+    });
+    Ok(Json(all.await?))
+}
+
 /// Tries a password or an address before the account is kept.
 async fn connect(State(e): E, Json(c): Json<Connect>) -> Got {
     let name = apart(move || {

@@ -85,8 +85,8 @@ impl ByMeaning {
                 sum.iter_mut().zip(x).for_each(|(a, b)| *a += b);
                 some += 1;
             }
-            // its vectors are still to come
-            if some == 0 && !chunks.is_empty() {
+            // its vectors are still to come; without any, its words say what it is
+            if some == 0 && e.ix.store.waits(i.id)? {
                 continue;
             }
             let long = dot(&sum, &sum).sqrt().max(1e-6);

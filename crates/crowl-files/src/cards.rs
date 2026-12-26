@@ -276,7 +276,7 @@ fn event(ev: &[Line], alone: bool, out: &mut crate::text::Sections, r: &mut Read
     }
     let about = words("DESCRIPTION");
     if !about.is_empty() {
-        out.line(&crate::html::to_line(&about));
+        out.line(&crowl_page::line(&about));
     }
 }
 

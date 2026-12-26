@@ -114,6 +114,15 @@ export function Some<T extends string>({ of, now, set, label }: { of: readonly (
   )
 }
 
+/** Several things, each switched on or off by itself. */
+export function Each({ of, on, turn, label }: { of: readonly string[]; on: (name: string) => boolean; turn: (name: string, on: boolean) => void; label: string }) {
+  return (
+    <div className="some" role="group" aria-label={label}>
+      {of.map(name => { const is = on(name); return <button type="button" role="switch" key={name} aria-checked={is} onClick={() => turn(name, !is)}>{is && <Glyph of="check" size={12} bold />}{name}</button> })}
+    </div>
+  )
+}
+
 const HOLD = ['Meta', 'Control', 'Alt', 'Shift', 'CapsLock', 'Fn', 'Dead', 'Process']
 /** Hears the keys pressed next and takes them. `everywhere`: they work in every app, so one key to hold is needed. */
 export function Keys({ now, set, plain, label, everywhere }: { now: string; set: (k: string) => void; plain: string; label: string; everywhere?: boolean }) {

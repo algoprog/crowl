@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import type { Chunk, Cited, Hit, Item, Whole } from '@shared/types'
 import { get } from '../lib/app'
+import { pieces } from '../lib/md'
 import { KINDS, about, bytes, day, long, many, moment, pageOf, tidy, used, where, why } from '../lib/say'
 import { Face, Guard, Icon, Marked, dragged, markWords } from '../parts/bits'
 import { Glyph } from '../parts/glyphs'
@@ -15,7 +16,7 @@ export function Preview({ hit, words, small, children }: { hit: Shown; words: st
   const i = w?.item ?? hit.item
   return (
     <div className={`prev ${small ? 'small' : ''}`}>
-      <Guard of={i.id} none={<div className="view empty"><Glyph of="warn" size={30} /><span>This cannot be shown here.</span></div>}><Body key={i.id} hit={hit} w={w} words={words} /></Guard>
+      <Guard of={i.id} none={<div className="view empty"><Glyph of="warn" size={30} /><span>This cannot be shown here.</span></div>}><Body key={i.id} hit={hit} w={w} words={words} small={small} /></Guard>
       {!small && <Facts hit={hit} i={i} />}
       {children}
     </div>
@@ -27,7 +28,7 @@ function Facts({ hit, i }: { hit: Shown; i: Item }) {
   const has = (k: string) => i.extra[k]
   const more = [
     has('width') && has('height') ? `${String(has('width'))} × ${String(has('height'))}` : '',
-    typeof has('duration') === 'number' ? long(has('duration') as number) : '',
+    typeof has('length') === 'string' ? String(has('length')) : typeof has('duration') === 'number' ? long(has('duration') as number) : '',
     typeof has('camera') === 'string' ? String(has('camera')) : '',
     i.size > 0 && i.kind !== 'message' ? bytes(i.size) : '',
   ].filter(Boolean).join(' · ')
@@ -44,11 +45,11 @@ function Facts({ hit, i }: { hit: Shown; i: Item }) {
   )
 }
 
-function Body({ hit, w, words }: { hit: Shown; w: Whole | null; words: string[] }) {
+function Body({ hit, w, words, small }: { hit: Shown; w: Whole | null; words: string[]; small?: boolean | undefined }) {
   const i = w?.item ?? hit.item
   const [noPage, setNoPage] = useState(false)
   if (i.kind === 'image') return <Picture i={i} most={1400} />
-  if (i.kind === 'video') return <Picture i={i} most={1000} none={<Plain i={i} hit={hit} />} />
+  if (i.kind === 'video') return w ? <Film w={w} hit={hit} strip={!small} /> : <div className="view" />
   if (i.kind === 'app' || i.kind === 'folder' || i.kind === 'file' && w && !w.chunks.some(c => c.text)) return <Plain i={i} hit={hit} />
   if (/\.pdf$/i.test(i.open) && !noPage) return <Page i={i} start={pageOf(hit.place as string) ?? 1} words={words} none={() => setNoPage(true)} />
   if (!w) return <div className="view" />
@@ -63,6 +64,39 @@ function Picture({ i, most, none }: { i: Item; most: number; none?: ReactNode })
   const [bad, setBad] = useState(false)
   if (bad) return <>{none ?? <div className="view empty"><Glyph of="image" size={30} /><span>This picture cannot be shown.</span></div>}</>
   return <div className="view flat"><img src={`/v1/item/${i.id}/picture?most=${most}`} alt={i.title} onError={() => setBad(true)} {...dragged(i)} /></div>
+}
+
+/** What a film shows at its key moments, from the one that was found on. */
+function Film({ w, hit, strip }: { w: Whole; hit: Shown; strip: boolean }) {
+  const { item: i } = w
+  const all = useMemo(() => w.chunks.filter(c => c.picture), [w])
+  // the words on a slide come after its picture
+  const found = all.findIndex(c => c.id === hit.chunk), start = found >= 0 ? found : Math.max(0, all.findLastIndex(c => c.ord <= (hit.ord ?? 0)))
+  const [n, setN] = useState(start)
+  const [bad, setBad] = useState(false)
+  const row = useRef<HTMLDivElement>(null)
+  useEffect(() => { setN(start) }, [start])
+  useEffect(() => { row.current?.children[n]?.scrollIntoView({ inline: 'center', block: 'nearest' }) }, [n])
+  const now = all[n]
+  if (!now || bad) return <Plain i={i} hit={hit} />
+  const time = (c: Chunk) => c.place.replace(/^at /, ''), shape = Number(i.extra.width) / Number(i.extra.height) || 16 / 9
+  return (
+    <div className="view film">
+      <img src={`/v1/picture/${now.id}?most=1000`} alt={[i.title, now.place].filter(Boolean).join(', ')} onError={() => setBad(true)} {...dragged(i)} />
+      {all.length > 1 && strip && (
+        <div className="strip" ref={row} role="listbox" aria-label="Moments of the video">
+          {all.map((c, k) => <button type="button" role="option" key={c.id} aria-selected={k === n} title={time(c)} style={{ aspectRatio: Math.min(2.4, Math.max(0.5, shape)) }} onClick={() => setN(k)}><img src={`/v1/picture/${c.id}?most=160`} alt={time(c)} loading="lazy" draggable={false} /></button>)}
+        </div>
+      )}
+      {all.length > 1 && (
+        <div className="pager">
+          <button type="button" aria-label="Moment before" disabled={n <= 0} onClick={() => setN(n - 1)}><Glyph of="left" size={15} /></button>
+          <span>{time(now)}{typeof i.extra.length === 'string' && ` of ${i.extra.length}`}</span>
+          <button type="button" aria-label="Next moment" disabled={n >= all.length - 1} onClick={() => setN(n + 1)}><Glyph of="right" size={15} /></button>
+        </div>
+      )}
+    </div>
+  )
 }
 
 /** A page of a document as it looks, with the words that were found marked on it. */
@@ -134,13 +168,12 @@ function Text({ w, ord, words }: { w: Whole; ord: number; words: string[] }) {
   const { item: i } = w
   const box = useToPlace(w)
   const code = i.kind === 'code' || /\.(csv|tsv|json|ya?ml|toml|log|xml|ini)$/i.test(i.open)
+  // many a text begins with its own title, which stands above it already
+  const titled = (s = '') => [i.title, i.title.replace(/\.\w+$/, '')].some(t => t.toLowerCase() === s.trim().toLowerCase())
   const parts = useMemo(() => {
-    const all = joined(w.chunks)
-    if (code) return all
-    const read = all.map(p => ({ ...p, text: tidy(p.text) })), first = read[0]
-    // many a text begins with its own title, which stands above it already
-    if (first && first.text.startsWith(`${i.title}\n`)) first.text = first.text.slice(i.title.length).trim()
-    return read
+    const all = joined(w.chunks), first = all[0], name = first && !code && /^(?:#+ )?(.+)\n/.exec(first.text)
+    if (name && titled(name[1])) all[0] = { ...first, text: first.text.slice(name[0].length) }
+    return all
   }, [w, code, i.title])
   const mail = i.kind === 'mail'
   return (
@@ -150,7 +183,7 @@ function Text({ w, ord, words }: { w: Whole; ord: number; words: string[] }) {
       {i.summary && !mail && <p className="short">{i.summary}</p>}
       {parts.map((p, n) => (
         <div key={p.ord} className={p.ord === ord ? 'here' : undefined}>
-          {p.place && p.place !== parts[n - 1]?.place && !code && !p.text.slice(0, 300).includes(p.place.split(' › ').pop()!) && <h5>{p.place}</h5>}
+          {p.place && p.place !== parts[n - 1]?.place && !code && !titled(p.place) && !p.text.slice(0, 300).includes(p.place.split(' › ').pop()!) && <h5>{p.place}</h5>}
           {p.picture !== null ? <img src={`/v1/picture/${p.picture}?most=900`} alt={p.text} loading="lazy" /> : <Paragraphs text={p.text} words={words} code={code} />}
         </div>
       ))}
@@ -159,11 +192,33 @@ function Text({ w, ord, words }: { w: Whole; ord: number; words: string[] }) {
   )
 }
 function Paragraphs({ text, words, code }: { text: string; words: string[]; code: boolean }) {
-  if (code) return <pre><Marked p={markWords(text, words)} /></pre>
-  const all = text.split(/\n{2,}/)
-  // a short line without a full stop, with more under it, is a heading
-  const head = (p: string, i: number) => i < all.length - 1 && p.length < 70 && !p.includes('\n') && /[\p{L}\p{N})]$/u.test(p)
-  return <>{all.map((p, i) => <p key={i} className={head(p, i) ? 'head' : undefined}><Marked p={markWords(p, words)} /></p>)}</>
+  const mark = (s: string) => <Marked p={markWords(s, words)} />
+  if (code) return <pre>{mark(text)}</pre>
+  const parts = pieces(text)
+  return (
+    <>
+      {parts.map((p, n) => {
+        if (p.is === 'code') return <pre key={n}>{mark(p.text)}</pre>
+        if (p.is === 'table') return <Table key={n} head={p.head} rows={p.rows} cell={mark} />
+        const all = tidy(p.text).split(/\n{2,}/)
+        // a short line without a full stop, with more under it, is a heading
+        const head = (s: string, i: number) => (i < all.length - 1 || n < parts.length - 1) && s.length < 70 && !s.includes('\n') && /[\p{L}\p{N})]$/u.test(s)
+        return all.map((s, i) => <p key={`${n} ${i}`} className={head(s, i) ? 'head' : undefined}>{mark(s)}</p>)
+      })}
+    </>
+  )
+}
+
+const number = (s: string) => /^[-+]?[\d.,\s]*\d%?$/.test(s)
+function Table({ head, rows, cell, here }: { head: string[]; rows: string[][]; cell: (s: string) => ReactNode; here?: (row: number) => boolean }) {
+  return (
+    <div className="wide">
+      <table>
+        {head.length > 0 && <thead><tr>{head.map((h, k) => <th key={k} className={rows.every(r => !r[k] || number(r[k])) ? 'n' : ''}>{cell(h)}</th>)}</tr></thead>}
+        <tbody>{rows.map((r, k) => <tr key={k} className={here?.(k) ? 'here' : undefined}>{r.map((c, j) => <td key={j} className={number(c) ? 'n' : ''}>{cell(c)}</td>)}</tr>)}</tbody>
+      </table>
+    </div>
+  )
 }
 
 /** A talk, as bubbles: "Name: text", line by line. */
@@ -229,19 +284,14 @@ export function tables(chunks: Chunk[]): { place: string; head: string[]; rows: 
 function Sheet({ w, ord, words }: { w: Whole; ord: number; words: string[] }) {
   const all = useMemo(() => tables(w.chunks), [w])
   const box = useToPlace(w)
-  const number = (s: string) => /^[-+]?[\d.,\s]*\d%?$/.test(s)
+  const mark = (s: string) => <Marked p={markWords(s, words)} />
   return (
     <div className="view grid" ref={box}>
       {all.map((t, n) => (
         <div key={n}>
           {t.place && all.length > 1 && <h5>{t.place}</h5>}
-          {t.loose.map((l, k) => <p key={k}><Marked p={markWords(l, words)} /></p>)}
-          {t.rows.length > 0 && (
-            <table>
-              <thead><tr>{t.head.map((h, k) => <th key={k} className={t.rows.every(r => !r.cells[k] || number(r.cells[k]!)) ? 'n' : ''}>{h}</th>)}</tr></thead>
-              <tbody>{t.rows.map((r, k) => <tr key={k} className={r.ord === ord && r.cells.some(c => markWords(c, words).length > 1) ? 'here' : undefined}>{r.cells.map((c, j) => <td key={j} className={number(c) ? 'n' : ''}><Marked p={markWords(c, words)} /></td>)}</tr>)}</tbody>
-            </table>
-          )}
+          {t.loose.map((l, k) => <p key={k}>{mark(l)}</p>)}
+          {t.rows.length > 0 && <Table head={t.head} rows={t.rows.map(r => r.cells)} cell={mark} here={k => t.rows[k]!.ord === ord && t.rows[k]!.cells.some(c => markWords(c, words).length > 1)} />}
         </div>
       ))}
     </div>

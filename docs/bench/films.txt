@@ -1,0 +1,24 @@
+Finding the key moments of films: cargo run --release -p crowl-files --example moments -- FOLDER FILM...
+Mac with an M2 Pro (10 cores), 26 December 2026, with macOS' own decoder, through the helper that opens files apart from Crowl.
+Other programs kept most of the cores busy meanwhile. Three runs each, the files in memory; two of the last two.
+
+Night of the Living Dead, 1:35:52, 320 x 240      100 moments in 2.2, 2.8 and 3.0 s (6.2 s when first read from the disk)
+a lecture (MIT 6.100L), 32:11, 640 x 360           74 moments in 1.0, 1.0 and 1.1 s
+Elephants Dream, 10:53, 426 x 240                  73 moments in 0.7, 0.8 and 1.1 s
+Big Buck Bunny, 9:56, 640 x 360                    67 moments in 0.35, 0.37 and 0.45 s
+5:00 of it in Full HD, H.264, 12 Mbit/s            38 moments in 2.2 and 2.8 s
+2:00 of it in 4K, HEVC, 30 Mbit/s                  20 moments in 0.9 and 1.0 s
+Opening the picture of one moment again takes 10 to 60 ms.
+Reading the words in them as well, on one core: 31 s for the lecture, 6 s for Big Buck Bunny.
+
+How finely the moments are looked at: 314 moments of the first four films, 20 questions such as "a man driving a car" and
+"a teacher writing on a blackboard". The first five moments for each question were looked at by eye.
+
+squares   the same among the first five as with 384   likeness to 384   40 moments of the lecture
+     64                                 2.9 of 5            0.88                2 s
+    128                                 3.8 of 5            0.95                3 s
+    192                                 3.5 of 5            0.96
+    384 (at most 220 here)                                                      6 s
+
+By eye, what comes first fits the questions as well with 64 or 128 as with 384: the order changes among scenes that fit alike.
+Moments are looked at with a third of the squares of a photo (`indexing.photo_tokens`), 128 as set.

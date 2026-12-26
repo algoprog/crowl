@@ -20,8 +20,28 @@ pub fn pdfium() -> Option<PathBuf> {
     p
 }
 
+/// The folder of Crowl's own reader of words in pictures. `node app/parts.ts` brings it here, and pdfium too.
+pub fn letters() -> Option<PathBuf> {
+    let p = std::env::var_os("CROWL_LETTERS").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.dev/letters"));
+    let p = p.canonicalize().ok();
+    if p.is_none() {
+        eprintln!("Crowl's own reader of words in pictures is not here: its tests are left out");
+    }
+    p
+}
+
+/// Whether words in pictures are read here: a Mac has a reader of its own.
+pub fn reads() -> bool {
+    cfg!(target_os = "macos") || letters().is_some()
+}
+
+/// With what Crowl brings along on this system. On a Mac CROWL_OWN=1 reads pictures as on the other two.
 pub fn tools() -> Arc<Tools> {
-    Arc::new(Tools::new(pdfium(), None))
+    let mut t = Tools::new(pdfium(), None);
+    if cfg!(not(target_os = "macos")) || std::env::var_os("CROWL_OWN").is_some() {
+        t.letters = letters();
+    }
+    Arc::new(t)
 }
 
 pub fn read(bytes: &[u8], name: &str) -> Read {
@@ -56,7 +76,8 @@ const CORE: &str = r#"<cp:coreProperties xmlns:cp="c" xmlns:dc="d" xmlns:dcterms
 
 pub fn docx(title: &str, body: &str, media: &[(&str, &[u8])]) -> Vec<u8> {
     let doc = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="w"><w:body>{body}</w:body></w:document>"#);
-    let rels: String = media.iter().enumerate().map(|(i, m)| format!(r#"<Relationship Id="r{i}" Type="http://x/image" Target="{}"/>"#, m.0.trim_start_matches("word/"))).collect();
+    let kind = |n: &str| if n.contains("charts/") { "chart" } else if n.contains("diagrams/") { "diagramData" } else { "image" };
+    let rels: String = media.iter().enumerate().map(|(i, m)| format!(r#"<Relationship Id="r{i}" Type="http://x/{}" Target="{}"/>"#, kind(m.0), m.0.trim_start_matches("word/"))).collect();
     let rels = format!("<Relationships>{rels}</Relationships>");
     let core = CORE.replace("TITLE", title);
     let mut parts: Vec<(&str, &[u8])> = vec![
@@ -171,7 +192,8 @@ pub fn epub() -> Vec<u8> {
         ("OEBPS/book.opf", br#"<package xmlns:dc="d"><metadata><dc:title>The Lighthouse Year</dc:title><dc:creator>Mira Example</dc:creator><dc:language>en</dc:language><dc:date>2019-05-01</dc:date></metadata><manifest><item id="c1" href="one%20a.xhtml"/><item id="c2" href="two.xhtml"/><item id="toc" href="toc.ncx" media-type="application/x-dtbncx+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>"#),
         ("OEBPS/toc.ncx", br#"<ncx><navMap><navPoint><navLabel><text>The storm</text></navLabel><content src="one%20a.xhtml"/></navPoint><navPoint><navLabel><text>The calm</text></navLabel><content src="two.xhtml#x"/></navPoint></navMap></ncx>"#),
         ("OEBPS/one a.xhtml", b"<html><head><title>x</title></head><body><p>Waves broke over the gallery.</p></body></html>"),
-        ("OEBPS/two.xhtml", b"<html><body><p>In the morning the sea was glass.</p></body></html>"),
+        ("OEBPS/two.xhtml", b"<html><body><p>In the morning the sea was glass.</p><img src=\"img/lamp.jpg\" alt=\"The lamp room at dawn\"></body></html>"),
+        ("OEBPS/img/lamp.jpg", &jpeg(&photo(400, 300))),
     ])
 }
 
@@ -468,4 +490,49 @@ pub fn webm() -> Vec<u8> {
     let video = e(&[0xE0], &[e(&[0xB0], &640u16.to_be_bytes()), e(&[0xBA], &360u16.to_be_bytes())].concat());
     let tracks = e(&[0x16, 0x54, 0xAE, 0x6B], &e(&[0xAE], &video));
     [e(&[0x1A, 0x45, 0xDF, 0xA3], &e(&[0x42, 0x82], b"webm")), e(&[0x18, 0x53, 0x80, 0x67], &[info, tracks].concat())].concat()
+}
+
+/// A film in the oldest way of QuickTime, where each picture is a JPEG: every scene is shown for so many seconds, as
+/// one picture a second.
+pub fn film(scenes: &[(RgbImage, u32)]) -> Vec<u8> {
+    let part = |kind: &str, b: &[&[u8]]| {
+        let b = b.concat();
+        [&(b.len() as u32 + 8).to_be_bytes()[..], kind.as_bytes(), &b].concat()
+    };
+    let n = |v: &[u32]| v.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>();
+    let (w, h) = scenes[0].0.dimensions();
+    let level = n(&[0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000]);
+    let head = part("ftyp", &[b"qt  ", &n(&[0]), b"qt  "]);
+    let (mut data, mut sizes, mut places) = (vec![], vec![], vec![]);
+    for (i, seconds) in scenes {
+        let b = jpeg(i);
+        // each second of a scene is the same picture in the file
+        sizes.extend(vec![b.len() as u32; *seconds as usize]);
+        places.extend(vec![(head.len() + 8 + data.len()) as u32; *seconds as usize]);
+        data.extend(b);
+    }
+    let long = sizes.len() as u32;
+    let how = part("jpeg", &[&[0; 6], &[0, 1], &n(&[0, 0, 0, 512]), &(w as u16).to_be_bytes(), &(h as u16).to_be_bytes(), &n(&[0x48_0000, 0x48_0000, 0]), &[0, 1], &[0; 32], &[0, 24, 255, 255]]);
+    let table = part(
+        "stbl",
+        &[
+            &part("stsd", &[&n(&[0, 1]), &how]),
+            &part("stts", &[&n(&[0, 1, long, 600])]),
+            &part("stsc", &[&n(&[0, 1, 1, 1, 1])]),
+            &part("stsz", &[&n(&[0, 0, long]), &n(&sizes)]),
+            &part("stco", &[&n(&[0, long]), &n(&places)]),
+        ],
+    );
+    let there = part("dinf", &[&part("dref", &[&n(&[0, 1]), &part("url ", &[&n(&[1])])])]);
+    let media = part(
+        "mdia",
+        &[
+            &part("mdhd", &[&n(&[0, 0, 0, 600, long * 600, 0])]),
+            &part("hdlr", &[&n(&[0]), b"mhlrvide", &[0; 13]]),
+            &part("minf", &[&part("vmhd", &[&n(&[1, 0, 0])]), &there, &table]),
+        ],
+    );
+    let track = part("trak", &[&part("tkhd", &[&n(&[15, 0, 0, 1, 0, long * 600, 0, 0, 0, 0]), &level, &n(&[w << 16, h << 16])]), &media]);
+    let about = part("mvhd", &[&n(&[0, 0, 0, 600, long * 600, 0x10000, 0x100_0000, 0, 0]), &level, &[0; 24], &n(&[2])]);
+    [head, part("mdat", &[&data]), part("moov", &[&about, &track])].concat()
 }

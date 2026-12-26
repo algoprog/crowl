@@ -237,8 +237,8 @@ fn main() {
             ink.push(Ink::Words(12.0, 40.0 + col as f32 * 700.0, 40.0 + row as f32 * 22.0, l.to_string()));
         }
         if let Some(img) = page_picture((1440.0, 900.0), ink, 2880) {
-            let n: usize = words_in(&img).unwrap().iter().map(|l| l.text.split_whitespace().count()).sum();
-            time(&format!("the words of a full screenshot, {} by {}, {n} words", img.width(), img.height()), 5, || drop(words_in(&img).unwrap()));
+            let n: usize = words_in(&img, &tools()).unwrap().iter().map(|l| l.text.split_whitespace().count()).sum();
+            time(&format!("the words of a full screenshot, {} by {}, {n} words", img.width(), img.height()), 5, || drop(words_in(&img, &tools()).unwrap()));
         }
     }
     if let Some(n) = args.iter().position(|a| a == "walk").map(|i| args.get(i + 1).and_then(|n| n.parse().ok()).unwrap_or(100_000usize)) {

@@ -17,6 +17,11 @@ const SECOND: Duration = Duration::from_secs(1);
 /// Passages given to the model at once, and pictures between two such rounds.
 const TEXTS: u32 = 32;
 const PICTURES: u32 = 4;
+/// Items gone over at once, when it changed what is learned.
+const OVER: u32 = 500;
+/// The model is not loaded for each thing that comes in: a few of them wait this long for others. Until then they are
+/// found by their words, and when it is loaded for something else, they are learned with it.
+const TOGETHER: Duration = Duration::from_secs(5 * 60);
 
 /// Puts new and changed items into the word index, moments after they come in.
 pub fn words(e: Arc<Engine>) {
@@ -53,6 +58,7 @@ pub fn words(e: Arc<Engine>) {
 pub fn vectors(e: Arc<Engine>) {
     in_background();
     let (mut seen, mut round) = (0, 0usize);
+    let mut few: Option<Instant> = None;
     while !e.ending.is() {
         // the turns are asked before the model, so that vectors made by the one of before are noticed when they come in
         let guests = e.guests.open();
@@ -71,6 +77,26 @@ pub fn vectors(e: Arc<Engine>) {
         round = round.wrapping_add(1);
         let n = all.len();
         all.rotate_left(round % n);
+        // first what no longer is to be learned is taken out, or it would be learned meanwhile
+        match all.iter().try_fold(false, |more, (ix, _)| ix.go_over(OVER).map(|m| more | m)) {
+            Ok(false) => {}
+            Ok(true) => {
+                e.tell_status();
+                std::thread::sleep(e.breath(t.elapsed()));
+                continue;
+            }
+            Err(err) => tracing::warn!("what is kept could not be gone over: {err:#}"),
+        }
+        if m.rests() {
+            let n: usize = all.iter().filter(|x| x.0.vectors().is_some()).map(|x| x.0.to_embed(TEXTS, None).map_or(0, |t| t.len())).sum();
+            if n > 0 && n < TEXTS as usize && few.get_or_insert_with(Instant::now).elapsed() < TOGETHER {
+                drop(all);
+                drop(guests);
+                e.bell.wait(&mut seen, 10 * SECOND);
+                continue;
+            }
+        }
+        few = None;
         let mut done = Ok(0);
         let mut whose = &e.ix;
         for (ix, turn) in all.into_iter().filter(|x| x.0.vectors().is_some()) {
@@ -141,7 +167,12 @@ fn look(e: &Engine, m: &Meaning, ix: &Index, turn: u64, todo: Vec<Todo>) -> anyh
             .collect();
         let mut made = vec![];
         for (t, p) in todo.iter().zip(open) {
-            let squares = if t.chunk.page { c.indexing.page_tokens } else { c.indexing.photo_tokens };
+            let squares = match (t.chunk.page, &t.chunk.media) {
+                // a film has many, and they are found as well with a third of the detail (docs/bench/films.txt)
+                (_, Some(Media::Moment(..))) => c.indexing.photo_tokens / 3,
+                (true, _) => c.indexing.page_tokens,
+                _ => c.indexing.photo_tokens,
+            };
             let v = match p.join().ok().flatten() {
                 // it is gone, or cannot be opened
                 None => None,
@@ -179,6 +210,8 @@ pub fn labels(e: Arc<Engine>) {
         } else {
             match &by_meaning {
                 Some(b) if b.fits(&e, &c) => {}
+                // the categories have to be put to the model once: when it is there for something else
+                _ if e.meaning().is_some_and(|m| m.rests()) => {}
                 _ => by_meaning = crate::labels::ByMeaning::new(&e, &c),
             }
             by_meaning.as_ref().map_or(Ok(0), |b| b.some(&e, &c))
@@ -239,9 +272,7 @@ pub fn minutes(e: Arc<Engine>) {
         if let Err(err) = e.guests.look_after(now()) {
             tracing::warn!("looking after the apps did not work: {err:#}");
         }
-        if let Some(m) = e.meaning()
-            && !e.around.lock().open
-        {
+        if let Some(m) = e.meaning() {
             m.rest(e.ix.config().meaning.rest_minutes);
         }
         if now() - last_lifts > 1_800_000 {

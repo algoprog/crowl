@@ -1,6 +1,7 @@
 //! Walks the folders a person chose and hands in what is in them.
 
 use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
@@ -23,11 +24,21 @@ use crate::tools::Tools;
 use crate::used::{self, Uses};
 use crate::{Res, apps};
 
-/// Raised only when the text or the pictures that come out of a file change, since every file is then read again.
-const READER: u32 = 2;
+/// Raised only when the text or the pictures that come out of such files change, since all of them are then read again.
+fn reader(form: Form) -> u32 {
+    match form {
+        Form::Text(_) | Form::Csv | Form::Svg | Form::Calendar | Form::Contacts | Form::Xlsx | Form::Xlsb | Form::Xls | Form::Ods | Form::Zip | Form::Tar | Form::TarGz | Form::Sound | Form::Picture | Form::Name => 2,
+        // documents became Markdown, and films are looked at
+        _ => 3,
+    }
+}
 
 /// Folders in folders deeper than this are somebody's mistake.
 const DEEP: usize = 200;
+
+/// Where one of these is, a program keeps what it can get again: a cache (see bford.info/cachedir), or packages for
+/// Python. They are hundreds of thousands of files that nobody looks for.
+const MADE: &[&str] = &["CACHEDIR.TAG", "pyvenv.cfg", "conda-meta"];
 
 /// Folders that people see as one thing.
 const BUNDLES: &[&str] = &[
@@ -48,6 +59,8 @@ pub struct FilesReader {
     ix: Indexing,
     tools: Arc<Tools>,
     roots: Vec<PathBuf>,
+    /// Of each of these folders, what the user leaves out by name, or by the whole path.
+    left_out: Vec<Arc<Rules>>,
     apps: Vec<PathBuf>,
     /// Said already that PDFs cannot be read.
     no_pdf: AtomicBool,
@@ -147,7 +160,8 @@ struct Walk<'a> {
 
 impl Walk<'_> {
     fn folder<'s>(&'s self, s: &rayon::Scope<'s>, dir: Arc<Path>, rules: Arc<Rules>, depth: usize) {
-        if depth > DEEP || self.stop.load(Ordering::Relaxed) {
+        // (a folder that the user chose is read whatever it is)
+        if depth > DEEP || self.stop.load(Ordering::Relaxed) || depth > 0 && self.me.made(&dir) {
             return;
         }
         let list = match std::fs::read_dir(&dir) {
@@ -236,8 +250,16 @@ impl FilesReader {
         roots.dedup();
         let all = roots.clone();
         roots.retain(|r| !all.iter().any(|o| o != r && r.starts_with(o)));
+        let left_out = roots.iter().map(|root| {
+            let mut b = GitignoreBuilder::new(root);
+            for s in &cfg.skip {
+                // a pattern that cannot be read leaves nothing out
+                let _ = b.add_line(None, &within(root, s));
+            }
+            Arc::new(Rules { up: None, here: b.build().unwrap_or_else(|_| Gitignore::empty()) })
+        }).collect();
         let apps = if cfg.apps { apps::folders() } else { vec![] };
-        FilesReader { cfg, ix, tools, roots, apps, no_pdf: AtomicBool::new(false) }
+        FilesReader { cfg, ix, tools, roots, left_out, apps, no_pdf: AtomicBool::new(false) }
     }
 
     /// Programs are looked for in these folders instead of the system's own.
@@ -247,14 +269,18 @@ impl FilesReader {
         self
     }
 
-    /// What the user leaves out by name, or by the whole path.
-    fn rules_of(&self, root: &Path) -> Arc<Rules> {
-        let mut b = GitignoreBuilder::new(root);
-        for s in &self.cfg.skip {
-            // a pattern that cannot be read leaves nothing out
-            let _ = b.add_line(None, &within(root, s));
+    /// Whether a change there can matter. It is asked of everything that changes below the folders, which in a home
+    /// folder is much and all the time, so it goes by the path alone.
+    pub fn hears(&self, path: &Path) -> bool {
+        // the programs may be in the home folder, where they are left out as files
+        if self.apps.iter().any(|a| path.starts_with(a)) {
+            return true;
         }
-        Arc::new(Rules { up: None, here: b.build().unwrap_or_else(|_| Gitignore::empty()) })
+        let Some((root, rules)) = self.roots.iter().zip(&self.left_out).find(|(r, _)| path.starts_with(r)) else { return true };
+        // what a .gitignore says holds for the folder it is in
+        let at = if path.file_name().is_some_and(|n| n == ".gitignore") { path.parent().unwrap_or(path) } else { path };
+        let secret = |p: &Path| p.components().any(|c| c.as_os_str().as_encoded_bytes().starts_with(b"."));
+        (self.cfg.hidden || !at.strip_prefix(root).is_ok_and(secret)) && !rules.here.matched_path_or_any_parents(at, false).is_ignore()
     }
 
     fn rules_in(&self, dir: &Path, up: Arc<Rules>) -> Arc<Rules> {
@@ -273,6 +299,11 @@ impl FilesReader {
             Ok(here) if !here.is_empty() => Arc::new(Rules { up: Some(up), here }),
             _ => up,
         }
+    }
+
+    /// Whether what is in a folder can be made or fetched again, and so is left out.
+    fn made(&self, dir: &Path) -> bool {
+        self.cfg.gitignore && MADE.iter().any(|m| dir.join(m).symlink_metadata().is_ok())
     }
 
     fn wanted(&self, path: &Path, name: &str, m: &Metadata, folder: bool, rules: &Rules) -> bool {
@@ -296,9 +327,11 @@ impl FilesReader {
         let how = match t.form {
             Form::Picture => format!("-{}", self.ix.read_pictures as u8),
             Form::Pdf | Form::Docx | Form::Pptx | Form::Odt | Form::Odp | Form::Epub | Form::Iwork => format!("-{}{}{}", self.ix.read_pictures as u8, &self.ix.pages_as_pictures.get(..1).unwrap_or(""), self.ix.page_pictures),
+            // one that could not be opened is tried again once there is a program for it
+            Form::Video => format!("-{}{}{}", self.ix.read_pictures as u8, self.ix.video_pictures, if self.tools.ffmpeg.is_some() { "f" } else { "" }),
             _ => String::new(),
         };
-        format!("{at}-{}-{READER}{how}", s.size)
+        format!("{at}-{}-{}{how}", s.size, reader(t.form))
     }
 
     /// Whether what is in it is read too, or only its name.
@@ -314,6 +347,7 @@ impl FilesReader {
         }
         match kinds::kind_of(&s.name.to_string_lossy()) {
             Kind::Image => 2,
+            Kind::Video => 3,
             _ => 1,
         }
     }
@@ -421,6 +455,8 @@ impl FilesReader {
             return true;
         }
         no_downloads(false);
+        // what is left out in each folder on the way; None: all of it
+        let mut on_the_way: HashMap<PathBuf, Option<Arc<Rules>>> = HashMap::new();
         let (mut sure, mut programs) = (true, false);
         let mut paths: Vec<&PathBuf> = paths.iter().collect();
         paths.sort();
@@ -443,7 +479,7 @@ impl FilesReader {
             }
             // a watcher may name a folder by another way to it ("/var" and "/private/var" on a Mac)
             let p = if self.roots.iter().any(|r| p.starts_with(r)) { p.clone() } else { p.parent().and_then(real).zip(p.file_name()).map_or(p.clone(), |(d, n)| d.join(n)) };
-            let Some(root) = self.roots.iter().find(|r| p.starts_with(r)) else { continue };
+            let Some((root, left_out)) = self.roots.iter().zip(&self.left_out).find(|(r, _)| p.starts_with(r)) else { continue };
             if p == *root {
                 sure &= root.is_dir();
                 continue;
@@ -451,7 +487,7 @@ impl FilesReader {
             // other files are left out now
             sure &= !(self.cfg.gitignore && p.file_name().is_some_and(|n| n == ".gitignore"));
             // rules from the root down, each part of the way
-            let mut rules = self.rules_in(root, self.rules_of(root));
+            let mut rules = on_the_way.entry(root.clone()).or_insert_with(|| Some(self.rules_in(root, left_out.clone()))).clone().unwrap_or_else(|| left_out.clone());
             let mut at = root.clone();
             let steps: Vec<_> = p.strip_prefix(root).map(|r| r.components().map(|c| c.as_os_str().to_owned()).collect()).unwrap_or_default();
             let (mut item, mut left_out) = (None, false);
@@ -468,8 +504,11 @@ impl FilesReader {
                     item = Some((Seen::new(at.as_path().into(), name.clone(), &m, m.is_dir() && !whole), rules.clone()));
                     break;
                 }
-                rules = self.rules_in(&next, rules);
-                at = next;
+                let Some(here) = on_the_way.entry(next.clone()).or_insert_with(|| (!self.made(&next)).then(|| self.rules_in(&next, rules))) else {
+                    left_out = true;
+                    break;
+                };
+                (rules, at) = (here.clone(), next);
             }
             let Some((s, rules)) = item else {
                 let ext = p.to_string_lossy();
@@ -485,7 +524,7 @@ impl FilesReader {
             let folder = s.folder;
             let path = s.path();
             self.renew(&s, out);
-            if folder {
+            if folder && !self.made(&path) {
                 // new here, or moved here with all that is in it
                 let mut more = vec![];
                 self.below(&path, rules, &mut more);
@@ -637,8 +676,8 @@ impl Reader for FilesReader {
                 if let Ok(pool) = walkers(n) {
                     let w = &w;
                     pool.scope(|s| {
-                        for r in &roots {
-                            let (dir, rules): (Arc<Path>, _) = (r.as_path().into(), self.rules_of(r));
+                        for (r, rules) in self.roots.iter().zip(&self.left_out).filter(|(r, _)| roots.contains(r)) {
+                            let (dir, rules): (Arc<Path>, _) = (r.as_path().into(), rules.clone());
                             s.spawn(move |s| w.folder(s, dir, rules, 0));
                         }
                     });

@@ -179,36 +179,49 @@ function Places({ now, set: put, none }: { now: string[]; set: (all: string[]) =
   const [over, setOver] = useState(false)
   return (
     <div className={`drop ${over ? 'over' : ''}`} onDragOver={e => { e.preventDefault(); setOver(true) }} onDragLeave={() => setOver(false)} onDrop={e => { e.preventDefault(); setOver(false); put(both(now, [...e.dataTransfer.files].map(x => window.crowl.pathOf(x)).filter(Boolean))) }}>
-      {now.map(p => <Row key={p} name={p.split(/[/\\]/).filter(Boolean).at(-1) ?? p} hint={p} face={<span className="face drawn" style={{ width: 26, height: 26 }}><Glyph of={/\.zip$/i.test(p) ? 'file' : 'folder'} size={16} /></span>}><button type="button" className="icbtn" aria-label={`Take out ${p}`} title="Take out" onClick={() => put(now.filter(x => x !== p))}><Glyph of="close" size={15} /></button></Row>)}
+      {now.map(p => <Row key={p} name={named(p)} hint={p === '~' ? 'All folders in it but what is left out below: programs’ own files, caches, hidden files' : p} face={<span className="face drawn" style={{ width: 26, height: 26 }}><Glyph of={/\.zip$/i.test(p) ? 'file' : 'folder'} size={16} /></span>}><button type="button" className="icbtn" aria-label={`Take out ${p}`} title="Take out" onClick={() => put(now.filter(x => x !== p))}><Glyph of="close" size={15} /></button></Row>)}
       {!now.length && <p className="none">{none}</p>}
     </div>
   )
 }
 const both = (a: string[], b: string[]) => [...new Set([...a, ...b])]
+/** What a folder is called. "~" is all of the user's own. */
+export const named = (folder: string) => (folder === '~' ? 'My home folder' : folder.split(/[/\\]/).filter(Boolean).at(-1) ?? folder)
+
+/** Adds folders to those that are read, or all of the user's own at once. */
+export function AddFolders({ now, set: put }: { now: string[]; set: (all: string[]) => void }) {
+  return (
+    <span className="ctl">
+      {!now.includes('~') && <button type="button" className="btn" title="Everything of yours on this computer. Code, logs and the like are found by their words, which takes little time and room" onClick={() => put([...now.filter(f => !f.startsWith('~')), '~'])}><Glyph of="folder" size={14} />My whole home folder</button>}
+      <button type="button" className="btn" onClick={() => void app.folders().then(more => { if (more.length) put(both(now, more)) })}><Glyph of="plus" size={14} />Add a folder</button>
+    </span>
+  )
+}
 
 export function Files() {
   const c = config.use(), s = useSources()?.find(x => x.id === 'files')
   if (!c) return null
   const f = c.files
   const folders = (folders: string[]) => void set({ files: { folders } })
-  const ix = c.indexing as { read_pictures: boolean; pages_as_pictures: string }
+  const ix = c.indexing
   return (
     <>
       {s && <Group><SourceRow s={s} /></Group>}
-      <Group title="Folders" end={<button type="button" className="btn" onClick={() => void app.folders().then(more => folders(both(f.folders, more)))}><Glyph of="plus" size={14} />Add a folder</button>} hint="Everything in them, in all folders below too. You can also drop folders here.">
+      <Group title="Folders" end={<AddFolders now={f.folders} set={folders} />} hint="Everything in them, in all folders below too. You can also drop folders here.">
         <Places now={f.folders} set={folders} none="No folder yet. Add one, or drop it here." />
       </Group>
       <Group title="What is read">
         <Row name="Kinds of files" under={<Some label="Kinds of files" now={f.kinds as Kind[]} set={kinds => void set({ files: { kinds } })} of={(['document', 'sheet', 'slides', 'code', 'image', 'video', 'audio', 'mail', 'file'] as const).map(k => [k, KINDS[k][1]] as const)} />} />
         <Row name="Programs" hint="So that you can open an app by typing its name"><Toggle on={f.apps} set={apps => void set({ files: { apps } })} label="Programs" /></Row>
         <Row name="Words in pictures and scans" hint="Screenshots, photos of letters, scanned documents. Read on this computer"><Toggle on={ix.read_pictures} set={read_pictures => void set({ indexing: { read_pictures } })} label="Words in pictures and scans" /></Row>
+        <Row name="Key moments of videos" hint="Finds a video by a scene in it. At most this many of each; 0 for none"><Count now={ix.video_pictures} set={video_pictures => void set({ indexing: { video_pictures: Math.round(video_pictures) } })} label="Key moments of videos" max={100} unit="pictures" /></Row>
         <Row name="Look at pages as pictures" hint="Finds drawings, charts and forms by what they look like">
           <Pick label="Look at pages as pictures" now={ix.pages_as_pictures} set={pages_as_pictures => void set({ indexing: { pages_as_pictures } })} of={[['none', 'Never'], ['auto', 'Where it helps'], ['all', 'Every page']]} />
         </Row>
       </Group>
       <Group title="Left out">
         <Row name="Files and folders" hint={<>By name. A <code>*</code> stands for anything: <code>*.tmp</code></>} under={<Words now={f.skip} set={skip => void set({ files: { skip } })} label="Files and folders left out" hint="node_modules, *.tmp" />} />
-        <Row name="What .gitignore leaves out" hint="Built files and downloads in code projects"><Toggle on={f.gitignore} set={gitignore => void set({ files: { gitignore } })} label="What .gitignore leaves out" /></Row>
+        <Row name="What can be made again" hint={<>What <code>.gitignore</code> names in code projects, caches, and packages installed for Python</>}><Toggle on={f.gitignore} set={gitignore => void set({ files: { gitignore } })} label="Leave out what can be made again" /></Row>
         <Row name="Hidden files" hint="Those whose name begins with a dot"><Toggle on={!f.hidden} set={v => void set({ files: { hidden: !v } })} label="Leave out hidden files" /></Row>
         <Row name="Large files" hint="Found by name only from this size on"><Count now={f.most_mb} set={most_mb => void set({ files: { most_mb } })} label="Large files" min={1} unit="MB" /></Row>
       </Group>

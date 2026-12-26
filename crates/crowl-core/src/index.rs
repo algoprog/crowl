@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use anyhow::Result;
@@ -13,7 +13,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::chunk::{self, Sizes};
+use crate::chunk::{self, Form, OVERVIEW, Sizes};
 use crate::config::{About, Config};
 use crate::lexical::{LexHit, Lexical, Lift, Meant};
 use crate::model::{Chunk, Found, Group, Item, Kind, Media, Millis, now};
@@ -21,6 +21,7 @@ use crate::query::{self, Filter, HintKind, Known, QWord, Query};
 use crate::rank::{self, Lifts, Lookup, Why};
 use crate::store::{Brief, LOOKS, PINNED, Put, STARRED, Store, Todo, damaged};
 use crate::vectors::{Found as Near, New, Shape, Vectors};
+use crate::worth::{self, Passage};
 
 const PAGE: usize = 2048;
 
@@ -71,6 +72,8 @@ impl Lift for Allowed {
 
 /// A file that says: something read from this index was damaged.
 const DAMAGED: &str = "damaged";
+/// The name under which the store keeps how far things were gone over, and by which rule.
+const GONE_OVER: &str = "gone over";
 
 pub struct Index {
     dir: PathBuf,
@@ -90,6 +93,8 @@ pub struct Index {
     names: RwLock<HashMap<String, String>>,
     /// Sources that are switched off: what is kept of them is not found.
     hidden: RwLock<HashSet<String>>,
+    /// All that is kept was gone over by the rule there is now for what is learned.
+    gone_over: AtomicBool,
     /// Goes up with every change, so that others know when to look again.
     changes: AtomicU64,
 }
@@ -278,6 +283,7 @@ impl Index {
             sources: RwLock::new(sources),
             names: RwLock::new(HashMap::new()),
             hidden: RwLock::default(),
+            gone_over: AtomicBool::new(false),
             changes: AtomicU64::new(1),
         };
         i.load_briefs()?;
@@ -322,6 +328,9 @@ impl Index {
             self.store.words_again()?;
             self.next_turn(|_| {});
             self.store.embed_again()?;
+        }
+        if old.indexing.learn != new.indexing.learn {
+            self.gone_over.store(false, Ordering::Relaxed);
         }
         self.changed();
         Ok(())
@@ -425,8 +434,9 @@ impl Index {
         let c = self.config();
         let sizes = Sizes { most: c.indexing.passage, overlap: c.indexing.overlap, built: c.indexing.passages != "length", ..Sizes::default() };
         let kind = found.kind.unwrap_or(Kind::File);
-        let pieces = chunk::pieces(found.parts.clone(), kind, sizes);
-        let done = self.store.put(src, scan, &found, kind, &pieces)?;
+        let pieces = chunk::pieces(found.parts.clone(), Form::of(kind, &found.mime), sizes);
+        let all: Vec<Passage> = pieces.iter().map(|p| Passage { text: &p.text, place: &p.place, picture: p.media.is_some() }).collect();
+        let done = self.store.put(src, scan, &found, kind, &pieces, &worth::learned(kind, &found.title, &found.mime, &all, &c.indexing.learn))?;
         if let Some(v) = &*self.vectors.read() {
             v.remove(&done.gone);
         }
@@ -517,7 +527,7 @@ impl Index {
         let have: HashSet<u64> = v.chunks().into_iter().collect();
         v.remove(&have.difference(&said).copied().collect::<Vec<_>>());
         for part in said.difference(&have).copied().collect::<Vec<_>>().chunks(10_000) {
-            self.store.embedded(part, 0)?;
+            self.store.learn_these(part)?;
         }
         self.next_turn(|now| *now = Some(Arc::new(v)));
         self.changed();
@@ -543,6 +553,42 @@ impl Index {
     pub fn to_embed(&self, most: u32, pictures: Option<bool>) -> Result<Vec<Todo>> {
         self.store.to_embed(most, pictures)
     }
+    /// Goes over some of what is kept, when the settings (or another Crowl) now say otherwise what is worth learning.
+    /// Vectors that are no longer wanted go, and what is wanted now waits for one. False when all of it is done.
+    pub fn go_over(&self, most: u32) -> Result<bool> {
+        if self.gone_over.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        let c = self.config();
+        let rule = worth::rule(&c.indexing.learn);
+        let at = match self.store.get(GONE_OVER)? {
+            Some(s) if s == rule => {
+                self.gone_over.store(true, Ordering::Relaxed);
+                return Ok(false);
+            }
+            s => s.and_then(|s| s.strip_prefix(&rule)?.trim().parse().ok()).unwrap_or(0),
+        };
+        let some = self.store.gone_over(at, most)?;
+        let (mut learn, mut leave) = (vec![], vec![]);
+        for (item, chunks) in &some {
+            let all: Vec<Passage> = chunks.iter().map(|(c, _)| Passage { text: &c.text, place: &c.place, picture: c.media.is_some() }).collect();
+            for (want, (c, is)) in worth::learned(item.kind, &item.title, &item.mime, &all, &c.indexing.learn).into_iter().zip(chunks) {
+                match is {
+                    Some(true) if !want => leave.push(c.id),
+                    Some(false) if want => learn.push(c.id),
+                    _ => {}
+                }
+            }
+        }
+        self.store.leave_these(&leave)?;
+        self.store.learn_these(&learn)?;
+        if let Some(v) = self.vectors() {
+            v.remove(&leave);
+        }
+        // the settings may have changed meanwhile: it then begins again by itself, since the rule is another
+        self.store.set(GONE_OVER, &some.last().map_or(rule.clone(), |(i, _)| format!("{rule} {}", i.id)))?;
+        Ok(true)
+    }
     /// What the meaning model is given for a passage: what it is part of, then its text.
     pub fn passage(&self, t: &Todo) -> String {
         let c = self.config();
@@ -566,9 +612,9 @@ impl Index {
         let Some(v) = now.as_ref().filter(|_| self.turn() == turn) else { return Ok(()) };
         let new: Vec<New> = made.iter().filter_map(|(c, i, p, x)| x.as_ref().map(|x| New { chunk: *c, item: *i, picture: *p, vector: x })).collect();
         v.put(&new)?;
-        // passages that changed while the model looked at them
-        v.remove(&self.store.embedded(&new.iter().map(|n| n.chunk).collect::<Vec<_>>(), 1)?);
-        self.store.embedded(&made.iter().filter(|m| m.3.is_none()).map(|m| m.0).collect::<Vec<_>>(), 2)?;
+        // passages that changed while the model looked at them, or are left out now
+        v.remove(&self.store.embedded(&new.iter().map(|n| n.chunk).collect::<Vec<_>>(), true)?);
+        self.store.embedded(&made.iter().filter(|m| m.3.is_none()).map(|m| m.0).collect::<Vec<_>>(), false)?;
         self.changed();
         Ok(())
     }
@@ -606,7 +652,13 @@ impl Index {
         for k in f.kinds.iter().copied().chain(f.groups.iter().flat_map(|g| Kind::ALL.iter().copied().filter(move |k| k.group() == *g))) {
             kinds |= 1 << k as u8;
         }
-        // "pdf" with "documents": both must hold, so an ending alone lets all kinds through
+        if kinds == 0 {
+            // "pdf" with "documents": both must hold, so an ending alone lets all kinds through
+            kinds = u32::MAX;
+        }
+        for k in Kind::ALL.iter().filter(|k| f.without.contains(&k.group())) {
+            kinds &= !(1 << *k as u8);
+        }
         let sources = self.searched(&f.sources);
         let (mut sql, mut args): (Vec<String>, Vec<String>) = (vec![], vec![]);
         let mut any = |list: &[String], test: &dyn Fn(usize) -> String, arg: &dyn Fn(&str) -> String| {
@@ -638,7 +690,7 @@ impl Index {
             sql.push(if ways.is_empty() { format!("?{at} IS NULL") } else { format!("EXISTS (SELECT 1 FROM json_each(i.extra, ?{at}) x WHERE {})", ways.join(" OR ")) });
         }
         let only = if sql.is_empty() { None } else { Some(self.store.matching(&sql.join(" AND "), &args)?.into_iter().collect()) };
-        Ok(Allowed { pages: self.pages.read().clone(), kinds: if kinds == 0 { u32::MAX } else { kinds }, sources, after: f.after.unwrap_or(Millis::MIN), before: f.before.unwrap_or(Millis::MAX), pinned: f.pinned, looks: f.looks, only })
+        Ok(Allowed { pages: self.pages.read().clone(), kinds, sources, after: f.after.unwrap_or(Millis::MIN), before: f.before.unwrap_or(Millis::MAX), pinned: f.pinned, looks: f.looks, only })
     }
 
     fn read(&self, r: &Request) -> Query {
@@ -690,14 +742,14 @@ impl Index {
         }
         let near_took = t.elapsed();
 
-        let mut a = self.order(&q, &meant, by_words, near, &allowed, limit, &c)?;
+        let mut a = self.order(&q, &meant, by_words, near, question, &allowed, limit, &c)?;
         a.understood = understood(&q, &meant, filter);
         a.took = [words_took.as_secs_f32() * 1e3, (near_took - words_took).as_secs_f32() * 1e3, (t.elapsed() - near_took).as_secs_f32() * 1e3];
         Ok(a)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn order(&self, q: &Query, meant: &[Meant], by_words: Vec<LexHit>, near: Near, allowed: &Arc<Allowed>, limit: usize, c: &Config) -> Result<Answer> {
+    fn order(&self, q: &Query, meant: &[Meant], by_words: Vec<LexHit>, near: Near, question: Option<&[f32]>, allowed: &Arc<Allowed>, limit: usize, c: &Config) -> Result<Answer> {
         /// Why an item is considered.
         #[derive(Default, Clone, Copy)]
         struct Cand {
@@ -710,11 +762,11 @@ impl Index {
         for h in &by_words {
             cands.entry(h.item).or_default().words = Some(*h);
         }
-        for (list, spread, picture) in [(&near.texts, &near.text_spread, false), (&near.pictures, &near.picture_spread, true)] {
+        for (list, picture) in [(&near.texts, false), (&near.pictures, true)] {
             for h in list {
-                let s = rank::sure(h.score, spread);
+                let s = rank::sure(h.score, &near.spread(picture, h.item));
                 if s < 0.02 {
-                    break;
+                    continue;
                 }
                 let e = cands.entry(h.item).or_default();
                 let e = if picture { &mut e.picture } else { &mut e.text };
@@ -739,11 +791,15 @@ impl Index {
         let ids: Vec<u32> = rough.iter().map(|r| r.0).collect();
         let items: Vec<Item> = self.store.items(&ids)?;
         let want: Vec<u64> = ids.iter().flat_map(|i| { let x = &cands[i]; [x.words.map(|w| w.chunk), x.text.map(|t| t.0), x.picture.map(|t| t.0)] }).flatten().filter(|c| *c > 0).collect::<HashSet<_>>().into_iter().collect();
-        let chunks: HashMap<u64, Chunk> = self.store.chunks(&want)?.into_iter().map(|c| (c.id, c)).collect();
+        let mut chunks: HashMap<u64, Chunk> = self.store.chunks(&want)?.into_iter().map(|c| (c.id, c)).collect();
         let look = Lookup::new(q, meant);
         let typed = typed_key(&q.plain);
         let picked = rank::picked(&typed, &self.store.picks(&typed)?, now());
         let (all, tz, t) = (self.about(), jiff::tz::TimeZone::system(), now());
+        // what the model was not shown is not unlike the question: nobody knows, so its meaning counts as much as its
+        // words do. Less puts it too far down, more puts it before better answers (docs/bench/words-only.txt)
+        let vectors = self.vectors().filter(|_| near.any());
+        let unseen = |chunk: u64| chunk > 0 && vectors.as_ref().is_some_and(|v| !v.has(chunk));
 
         let mut hits: Vec<Hit> = items
             .into_par_iter()
@@ -766,7 +822,7 @@ impl Index {
                     // one passage or picture can be found in several ways, and each counts
                     let sure = [x.text, x.picture].into_iter().flatten().filter(|t| t.0 == id).map(|t| t.1).fold(0.0, f32::max);
                     let fit = look.fit(&item, &about, piece.map_or("", |p| &p.text), &fits);
-                    let s = rank::together(&c.ranking, q, fit.score, sure);
+                    let s = rank::together(&c.ranking, q, fit.score, if unseen(id) { fit.score } else { sure });
                     if best.as_ref().is_none_or(|b| s > b.0) {
                         best = Some((s, fit, piece, sure));
                     }
@@ -807,6 +863,23 @@ impl Index {
             }
         }
         hits.truncate(limit);
+        // the overview of a long document says which one it is, not where in it to look: that the passage does that
+        // fits best, of those that come nearest. One that is asked for by its name alone is meant as a whole
+        let named = |title: &str| {
+            let by: HashSet<usize> = crate::words::Words::of(title).iter().flat_map(|w| look.hits(w.text)).map(|x| x.0).collect();
+            !q.words.is_empty() && q.words.iter().enumerate().all(|(i, w)| w.common || by.contains(&i))
+        };
+        for h in hits.iter_mut().filter(|h| h.place == OVERVIEW && !named(&h.item.title)) {
+            let others: Vec<u64> = self.store.passages_of(h.item.id)?.into_iter().filter(|c| *c != h.chunk).collect();
+            let alike: HashMap<u64, f32> = question.zip(vectors.as_ref()).map_or(vec![], |(q, v)| v.nearest(q, 8, &others)).into_iter().map(|n| (n.chunk, n.score)).collect();
+            let by_words = cands[&h.item.id].words.map(|w| w.chunk).filter(|c| others.contains(c) && !alike.contains_key(c));
+            let (fits, spread) = (rank::fits(q, &h.item), near.spread(false, h.item.id));
+            let fit = |p: &Chunk| rank::together(&c.ranking, q, look.fit(&h.item, "", &p.text, &fits).score, alike.get(&p.id).map_or(0.0, |s| rank::sure(*s, &spread)));
+            let these = self.store.chunks(&alike.keys().copied().chain(by_words).collect::<Vec<_>>())?;
+            let Some(p) = these.into_iter().map(|p| (fit(&p), p)).max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.ord.cmp(&a.1.ord))).map(|x| x.1) else { continue };
+            (h.chunk, h.ord, h.place, h.picture) = (p.id, p.ord, p.place.clone(), p.media.is_some());
+            chunks.insert(p.id, p);
+        }
         // what is shown is only made for those that are
         hits.par_iter_mut().with_min_len(8).for_each(|h| {
             if h.text.is_empty() {
@@ -934,10 +1007,17 @@ impl Index {
         Ok(Answer { results: hits, of, understood: understood(q, &[], filter), ..Default::default() })
     }
 
-    /// Items most like this one: by meaning, or by the words they share while its meaning is not known.
-    pub fn similar(&self, item: u32, limit: usize) -> Result<Vec<Hit>> {
+    /// Whether a search with this filter may find an item.
+    pub fn finds(&self, item: u32, f: &Filter) -> Result<bool> {
+        let a = self.allowed(f)?;
+        Ok(a.brief(item).is_some_and(|(b, _)| a.passes(item, b)))
+    }
+
+    /// Items most like this one, of those that pass a filter: by meaning, or by the words they share while its meaning
+    /// is not known.
+    pub fn similar(&self, item: u32, f: &Filter, limit: usize) -> Result<Vec<Hit>> {
         let chunks = self.store.chunks_of(item, 0, 12)?;
-        let allowed = Arc::new(self.allowed(&Filter::default())?);
+        let allowed = Arc::new(self.allowed(f)?);
         let c = Config { ranking: crate::config::Ranking { used: 0.0, fresh: 0.0, ..Default::default() }, ..(*self.config()).clone() };
         let most = limit * 6 + 20;
         if let Some(v) = self.vectors() {
@@ -948,7 +1028,7 @@ impl Index {
             }
             if !sum.is_empty() {
                 let near = v.search(&sum, most, v.len() >= c.meaning.quick_from, &|i| i != item && allowed.brief(i).is_some_and(|(b, _)| allowed.passes(i, b)));
-                return Ok(self.order(&Query::default(), &[], vec![], near, &allowed, limit, &c)?.results);
+                return Ok(self.order(&Query::default(), &[], vec![], near, Some(&sum), &allowed, limit, &c)?.results);
             }
         }
         let Some(i) = self.store.item(item)? else { return Ok(vec![]) };
@@ -969,7 +1049,7 @@ impl Index {
         let meant = self.words.meant(&q);
         let mut by_words = self.words.find(&q, &meant, most, allowed.clone())?;
         by_words.retain(|h| h.item != item);
-        Ok(self.order(&q, &meant, by_words, Near::default(), &allowed, limit, &c)?.results)
+        Ok(self.order(&q, &meant, by_words, Near::default(), None, &allowed, limit, &c)?.results)
     }
 
     /// What answers a question best: the passages, with what stands around them, item by item. For a language
@@ -977,10 +1057,10 @@ impl Index {
     pub fn evidence(&self, r: &Request, question: Option<&[f32]>, most: usize) -> Result<Vec<Evidence>> {
         let hits: Vec<Hit> = self.search(&Request { limit: (most * 2).max(20), typing: false, ..r.clone() }, question)?.results.into_iter().take(most).collect();
         // of each item the passage shown, then the others in these items that come nearest
-        let mut ords: HashMap<u32, Vec<u32>> = hits.iter().map(|h| (h.item.id, vec![h.ord])).collect();
+        let mut ords: HashMap<u32, Vec<(u32, bool)>> = hits.iter().map(|h| (h.item.id, vec![(h.ord, h.place == OVERVIEW)])).collect();
         if let (Some(q), Some(v)) = (question, self.vectors()) {
-            let near = v.search(q, most * 3, false, &|i| ords.contains_key(&i));
-            let chunks: HashMap<u64, u32> = self.store.chunks(&near.texts.iter().map(|h| h.chunk).collect::<Vec<_>>())?.into_iter().map(|c| (c.id, c.ord)).collect();
+            let near = v.within(q, most * 3, &|i| ords.contains_key(&i));
+            let chunks: HashMap<u64, (u32, bool)> = self.store.chunks(&near.texts.iter().map(|h| h.chunk).collect::<Vec<_>>())?.into_iter().map(|c| (c.id, (c.ord, c.place == OVERVIEW))).collect();
             let mut room = most;
             for h in &near.texts {
                 let (Some(o), Some(all)) = (chunks.get(&h.chunk), ords.get_mut(&h.item)) else { continue };
@@ -992,13 +1072,16 @@ impl Index {
         }
         hits.into_iter()
             .map(|h| {
-                // each with its neighbours: what it means is often said just before or after
-                let mut want: Vec<u32> = ords.remove(&h.item.id).unwrap_or_default().into_iter().flat_map(|o| o.saturating_sub(1)..=o + 1).collect();
+                // each with its neighbours: what it means is often said just before or after. An overview has none, and
+                // is none, though it stands behind the last passage
+                let own = ords.remove(&h.item.id).unwrap_or_default();
+                let overview = own.iter().any(|o| o.1);
+                let mut want: Vec<u32> = own.into_iter().flat_map(|(o, alone)| if alone { o..=o } else { o.saturating_sub(1)..=o + 1 }).collect();
                 want.sort_unstable();
                 want.dedup();
                 let mut passages: Vec<Chunk> = vec![];
                 for run in want.chunk_by(|a, b| a + 1 == *b) {
-                    passages.extend(self.store.chunks_of(h.item.id, run[0], run.len() as u32)?.into_iter().filter(|c| !c.text.is_empty()));
+                    passages.extend(self.store.chunks_of(h.item.id, run[0], run.len() as u32)?.into_iter().filter(|c| !c.text.is_empty() && (overview || c.place != OVERVIEW)));
                 }
                 Ok(Evidence { hit: h, passages })
             })
@@ -1266,6 +1349,79 @@ mod tests {
     }
 
     #[test]
+    fn a_long_document_is_shown_where_it_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let ix = Index::open(d.path(), Config::default()).unwrap();
+        ix.set_model("test", 64).unwrap();
+        let src = ix.source("files", "Files").unwrap();
+        let parts: String = ["Ferry", "Lamps", "Pasta", "Flags", "Invoice", "Kitten", "Engines", "Paint", "Lease", "Charts"].iter().map(|n| format!("## {n}\n\n{}\n\n", format!("What the keeper of the {} has to know before he begins his day. ", n.to_lowercase()).repeat(14))).collect();
+        ix.put(src, 1, item(Kind::Document, "/d/handbook.md", "Handbook.md", &parts)).unwrap();
+        let find = |text: &str| ix.search(&Request { text: text.into(), ..Default::default() }, Some(&meaning(text))).unwrap().results.remove(0);
+        while ix.write_words(100).unwrap() > 0 {}
+        // its overview alone has all three, and stands for it while nothing else is known
+        assert_eq!(find("ferry pasta invoice").place, OVERVIEW);
+        settle(&ix);
+        let h = find("ferry pasta invoice");
+        assert!(h.place != OVERVIEW && ["Ferry", "Pasta", "Invoice"].iter().any(|n| h.text.concat().starts_with(n)), "{} {:?}", h.place, h.text);
+        let e = ix.evidence(&Request { text: "ferry pasta invoice".into(), ..Default::default() }, Some(&meaning("ferry pasta invoice")), 3).unwrap();
+        assert!(e[0].passages.iter().any(|p| p.ord == h.ord) && e[0].passages.iter().all(|p| !p.text.starts_with("Charts") && !p.text.starts_with("## Charts")));
+        assert_ne!(find("ferry pasta invoice handbook").place, OVERVIEW);
+    }
+
+    #[test]
+    fn what_is_worth_it_is_learned_in_its_turn_and_the_rest_left_to_its_words() {
+        let d = tempfile::tempdir().unwrap();
+        let open = |c: &Config| { let ix = Index::open(d.path(), c.clone()).unwrap(); ix.set_model("test", 64).unwrap(); ix };
+        let mut c = Config::default();
+        let ix = open(&c);
+        let src = ix.source("files", "Files").unwrap();
+        let long = |what: &str| (0..80).map(|i| format!("The {what} number {i} leaves the old harbour at nine and is back before dark.")).collect::<Vec<_>>().join(" ");
+        let of = |day: i64, f: Found| ix.put(src, 1, Found { modified: Some(day * 86_400_000), ..f }).unwrap();
+        of(9, item(Kind::Document, "/new", "New.txt", &long("boat")));
+        of(1, item(Kind::Document, "/old", "Old.txt", &long("ferry")));
+        of(5, item(Kind::Code, "/code", "moor.rs", "fn moor(boat: &Boat) { boat.stop(); }"));
+        of(6, Found { words_only: true, ..item(Kind::Note, "/said", "Shopping", "Bread, milk and a rope for the boat.") });
+        let turns = |ix: &Index| {
+            let mut all: Vec<(String, bool)> = ix.to_embed(100, None).unwrap().into_iter().map(|t| (t.item.title, t.chunk.ord == 0 || t.chunk.place == chunk::OVERVIEW)).collect();
+            all.dedup();
+            all
+        };
+        let s = |t: &str, first| (t.to_string(), first);
+        // of each the beginning, from the newest on, and then the rest
+        assert_eq!(turns(&ix), [s("New.txt", true), s("Old.txt", true), s("New.txt", false), s("Old.txt", false)]);
+        settle(&ix);
+        let n = ix.vectors().unwrap().len();
+        assert!(titles(&ix, "moor")[0] == "moor.rs" && titles(&ix, "rope")[0] == "Shopping");
+
+        // code too from now on; but not what its source left to its words
+        c.indexing.learn.insert("code".into(), true);
+        ix.set_config(c.clone()).unwrap();
+        while ix.go_over(1).unwrap() {}
+        assert_eq!(turns(&ix), [s("moor.rs", true)]);
+        settle(&ix);
+        assert_eq!(ix.vectors().unwrap().len(), n + 1);
+        // and no longer
+        c.indexing.learn.insert("code".into(), false);
+        ix.set_config(c.clone()).unwrap();
+        while ix.go_over(1).unwrap() {}
+        assert!(ix.vectors().unwrap().len() == n && turns(&ix).is_empty() && titles(&ix, "moor")[0] == "moor.rs");
+
+        // an index of a Crowl that learned everything
+        let all: Vec<u64> = (1..=4).flat_map(|i| ix.store.chunks_of(i, 0, 99).unwrap()).map(|c| c.id).collect();
+        ix.store.learn_these(&all).unwrap();
+        ix.store.set(GONE_OVER, "").unwrap();
+        drop(ix);
+        let ix = open(&c);
+        assert_eq!(turns(&ix).iter().filter(|t| t.0 == "moor.rs").count(), 1);
+        assert!(ix.go_over(3).unwrap() && ix.go_over(3).unwrap());
+        while ix.go_over(3).unwrap() {}
+        assert_eq!(turns(&ix).iter().filter(|t| t.0 == "moor.rs").count(), 0);
+        // what is done is not done again
+        drop(ix);
+        assert!(!open(&c).go_over(3).unwrap());
+    }
+
+    #[test]
     fn filters_typed_and_set() {
         let (_d, ix) = filled();
         assert_eq!(titles(&ix, "in:slack invoice"), ["Anna Rossi in #general"]);
@@ -1485,18 +1641,45 @@ mod tests {
     }
 
     #[test]
+    fn what_is_closed_is_never_found() {
+        let (_d, ix) = filled();
+        let src = ix.source("mail", "Mail").unwrap();
+        ix.put(src, 1, item(Kind::Mail, "/m/1", "The flat", "The landlord writes about the lease and the rent.")).unwrap();
+        settle(&ix);
+        let mail = ix.store.by_ext(src, &["/m/1".into()]).unwrap()[0];
+        let lease = ix.store.by_ext(ix.source("files", "Files").unwrap(), &["/d/lease.pdf".into()]).unwrap()[0];
+        let closed = Filter { without: vec![Group::Mail], ..Default::default() };
+        let found = |text: &str, filter: &Filter| {
+            let r = Request { text: text.into(), filter: filter.clone(), ..Default::default() };
+            let q = ix.question(&r).map(|q| meaning(&q));
+            ix.search(&r, q.as_deref()).unwrap().results.into_iter().map(|h| h.item.id).collect::<Vec<_>>()
+        };
+        assert!(found("lease", &Filter::default()).contains(&mail) && found("lease", &closed).contains(&lease));
+        // not by asking for it by its tab or its kind either, in the words or beside them, nor with nothing to look for
+        for (text, filter) in [("lease", &closed), ("lease type:mail", &closed), ("type:mail", &closed), ("", &closed), ("lease", &Filter { kinds: vec![Kind::Mail], groups: vec![Group::Mail], ..closed.clone() })] {
+            assert!(!found(text, filter).contains(&mail), "{text}");
+        }
+        assert!(ix.similar(lease, &Filter::default(), 9).unwrap().iter().any(|h| h.item.id == mail));
+        assert!(!ix.similar(lease, &closed, 9).unwrap().iter().any(|h| h.item.id == mail));
+        assert!(ix.finds(mail, &Filter::default()).unwrap() && !ix.finds(mail, &closed).unwrap() && ix.finds(lease, &closed).unwrap());
+        // nor is a source that was switched off
+        ix.hide(["mail".to_string()].into());
+        assert!(!ix.finds(mail, &Filter::default()).unwrap() && !ix.finds(9999, &Filter::default()).unwrap());
+    }
+
+    #[test]
     fn like_this_one_and_evidence() {
         let (_d, ix) = filled();
         let src = ix.source("files", "Files").unwrap();
         ix.put(src, 1, item(Kind::Document, "/d/flat.txt", "Viewing.txt", "The flat has two rooms, the landlord asks for a high rent.")).unwrap();
         settle(&ix);
         let lease = ix.store.by_ext(src, &["/d/lease.pdf".into()]).unwrap()[0];
-        assert_eq!(ix.similar(lease, 5).unwrap()[0].item.title, "Viewing.txt");
+        assert_eq!(ix.similar(lease, &Filter::default(), 5).unwrap()[0].item.title, "Viewing.txt");
         // one that was not compared by meaning yet: by the words it shares, not by the ending of its name
         ix.put(src, 1, item(Kind::Note, "/d/island.txt", "A day out.txt", "We take the boat from the harbour, and walk around the island until the evening.")).unwrap();
         while ix.write_words(100).unwrap() > 0 {}
         let day = ix.store.by_ext(src, &["/d/island.txt".into()]).unwrap()[0];
-        let like: Vec<String> = ix.similar(day, 5).unwrap().into_iter().map(|h| h.item.title).collect();
+        let like: Vec<String> = ix.similar(day, &Filter::default(), 5).unwrap().into_iter().map(|h| h.item.title).collect();
         assert_eq!(like, ["Ferry times.md"]);
         let e = ix.evidence(&Request { text: "how long is the notice of the lease?".into(), ..Default::default() }, None, 3).unwrap();
         assert!(e[0].hit.item.title == "Lease 2024.pdf" && e[0].passages[0].text.contains("three months"));

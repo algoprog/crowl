@@ -1,12 +1,13 @@
 //! Pictures: opened upright and small enough, told apart (photo or page), and read for the words in them.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
 use crowl_core::{Media, Part};
 use image::RgbImage;
 use image::codecs::jpeg::JpegEncoder;
+use serde::{Deserialize, Serialize};
 
 use crate::Res;
 use crate::helper::NOW;
@@ -18,11 +19,15 @@ use crate::tools::Tools;
 mod mac;
 #[cfg(target_os = "macos")]
 use mac as here;
+#[cfg(target_os = "macos")]
+pub(crate) use mac::draw as drawn;
 
 #[cfg(any(not(target_os = "macos"), test))]
 mod other;
 #[cfg(not(target_os = "macos"))]
 use other as here;
+
+mod own;
 
 /// Long side, in pixels, at which the words in a picture are read: an A4 page at 210 dots to the inch.
 pub(crate) const FINE: u32 = 2400;
@@ -35,7 +40,7 @@ const HUGE: u64 = 400_000_000;
 pub(crate) const APART: bool = cfg!(target_os = "macos");
 
 /// A line of text in a picture. Positions are parts of its width and height, 0 to 1, from the top left.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Line {
     pub text: String,
     pub x: f32,
@@ -44,6 +49,10 @@ pub struct Line {
     pub h: f32,
     /// How sure the reader is, 0 to 1.
     pub sure: f32,
+    /// How far it is turned from level, clockwise, in radians. On its side the box is as wide as the line is high.
+    pub tilt: f32,
+    /// Where each word begins and ends, as parts of the line, when the reader knows.
+    pub words: Vec<[f32; 2]>,
 }
 
 /// What a picture says of itself.
@@ -61,6 +70,7 @@ pub(crate) struct Facts {
 pub fn look(media: &Media, kept_dir: &Path, most: u32, tools: &Tools) -> Res<RgbImage> {
     match media {
         Media::PdfPage(p, n) => crate::pdf::page(&Src::file(p.as_ref())?, *n, most, NOW, tools),
+        Media::Moment(p, at) => crate::video::frame(&Src::file(p.as_ref())?, *at, most, NOW, tools),
         Media::File(p) => open(&Src::file(p.as_ref())?, most, NOW, tools),
         Media::Kept(name) => open(&Src::file(&kept(kept_dir, name)?)?, most, NOW, tools),
     }
@@ -113,13 +123,31 @@ pub fn webp(img: &RgbImage, quality: f32) -> Vec<u8> {
 /// against the usual 4 it is 5% smaller for twice the time (14 instead of 7 ms at 360 pixels).
 const EFFORT: i32 = 6;
 
-/// The words in a picture, in reading order: with macOS's and Windows' own readers, elsewhere with Tesseract when
-/// it is installed. No lines when there is no reader.
-pub fn words_in(img: &RgbImage) -> Res<Vec<Line>> {
+/// The words in a picture, in reading order, read in the helper when there is one. No lines when there is no reader.
+pub fn words_in(img: &RgbImage, tools: &Tools) -> Res<Vec<Line>> {
+    Ok(in_order(lines_in(img, NOW, tools)?))
+}
+
+/// The same as they were found, at the speed set for reading.
+pub(crate) fn lines_in(img: &RgbImage, pace: &str, tools: &Tools) -> Res<Vec<Line>> {
     if img.width() < 12 || img.height() < 12 {
         return Ok(vec![]);
     }
-    Ok(in_order(here::words(img)?))
+    if tools.helper.is_some() { tools.pool.words(img, pace, tools) } else { words_here(img, tools) }
+}
+
+/// Where Crowl's own reader of words is, when it is the one to use. It knows Latin letters and simplified Chinese ones.
+pub(crate) fn own_reader(folders: &[&Path]) -> Option<PathBuf> {
+    let folder = folders.iter().map(|f| f.join("letters")).find(|f| own::FILES.iter().all(|n| f.join(n).is_file()))?;
+    (!here::other_letters()).then_some(folder)
+}
+
+/// With Crowl's own reader where it is set, else with that of macOS or Windows, or with Tesseract when it is installed.
+pub(crate) fn words_here(img: &RgbImage, tools: &Tools) -> Res<Vec<Line>> {
+    match &tools.letters {
+        Some(folder) => own::words(folder, img, tools.limits.threads as usize),
+        None => here::words(img),
+    }
 }
 
 fn kept(dir: &Path, name: &str) -> Res<std::path::PathBuf> {
@@ -247,7 +275,7 @@ fn mid(l: &Line) -> f32 {
 }
 
 /// Lines as a person reads them: columns of text one after the other, the cells of a table row by row.
-fn in_order(mut lines: Vec<Line>) -> Vec<Line> {
+pub(crate) fn in_order(mut lines: Vec<Line>) -> Vec<Line> {
     lines.retain(|l| !l.text.trim().is_empty());
     let mut out = Vec::with_capacity(lines.len());
     order(lines, 0, &mut out);
@@ -457,7 +485,7 @@ mod tests {
     use super::*;
 
     fn line(text: &str, x: f32, y: f32, w: f32) -> Line {
-        Line { text: text.into(), x, y, w, h: 0.02, sure: 1.0 }
+        Line { text: text.into(), x, y, w, h: 0.02, sure: 1.0, ..Default::default() }
     }
 
     #[test]

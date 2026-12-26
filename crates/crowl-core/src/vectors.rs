@@ -7,7 +7,7 @@
 //! reads the other layers for the likely ones. There is nothing to build, changes and removals count at once, and
 //! any filter works. A million passages of 768 numbers take 396 MB with 4 bits, 204 MB with 2.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
@@ -68,7 +68,7 @@ struct Row {
 const ROW: usize = std::mem::size_of::<Row>();
 const PICTURE: u32 = 1 << 31;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Hit {
     pub chunk: u64,
     pub item: u32,
@@ -78,17 +78,64 @@ pub struct Hit {
 /// How alike the question and everything else are: what "alike" means differs by model, and between text and pictures.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Spread {
+    /// All texts, or all pictures.
     pub count: usize,
+    /// Those that `mean` and `deviation` are of.
+    pub others: usize,
     pub mean: f32,
     pub deviation: f32,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct Sums {
+    count: usize,
+    sum: f64,
+    squares: f64,
+}
+impl Sums {
+    #[inline]
+    fn see(&mut self, score: f32) {
+        self.count += 1;
+        self.sum += score as f64;
+        self.squares += (score * score) as f64;
+    }
+    fn add(&mut self, o: &Sums) {
+        self.count += o.count;
+        self.sum += o.sum;
+        self.squares += o.squares;
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Found {
+    /// The nearest first.
     pub texts: Vec<Hit>,
     pub pictures: Vec<Hit>,
-    pub text_spread: Spread,
-    pub picture_spread: Spread,
+    /// Of all texts, and of all pictures.
+    all: [Sums; 2],
+    /// Of items with many of them, by number, with PICTURE for their pictures.
+    own: HashMap<u32, Sums>,
+    /// How far a first look is off on average, and the square of how much that varies.
+    off: (f64, f64),
+}
+
+impl Found {
+    /// How alike the question and everything but one item are. The moments of a film and the passages of a book are much
+    /// alike: measured by each other, none of them would stand out.
+    pub fn spread(&self, picture: bool, item: u32) -> Spread {
+        let all = &self.all[picture as usize];
+        let own = self.own.get(&(item | if picture { PICTURE } else { 0 })).copied().unwrap_or_default();
+        let others = all.count.saturating_sub(own.count);
+        let n = others.max(1) as f64;
+        let mean = (all.sum - own.sum) / n;
+        let varies = (all.squares - own.squares) / n - mean * mean;
+        Spread { count: all.count, others, mean: (mean + self.off.0) as f32, deviation: (varies - self.off.1).max(0.0).sqrt() as f32 }
+    }
+
+    /// Whether anything was compared.
+    pub fn any(&self) -> bool {
+        self.all.iter().any(|s| s.count > 0)
+    }
 }
 
 struct Files {
@@ -267,85 +314,67 @@ impl Vectors {
         Ok(())
     }
 
-    /// The `k` most alike texts and pictures among the items `allow` lets through. `quick`: with a first look at the
-    /// first layer; else all layers of every row are read.
+    /// The `k` items most alike by a text of theirs, and by a picture, among those `allow` lets through, each with its
+    /// best one. `quick`: with a first look at the first layer; else all layers of every row are read.
     pub fn search(&self, question: &[f32], k: usize, quick: bool, allow: &(dyn Fn(u32) -> bool + Sync)) -> Found {
         let f = self.inner.read();
-        if f.rows == 0 || k == 0 || question.len() < f.shape.dims {
-            return Found::default();
-        }
-        let q = self.turn.unit(&question[..f.shape.dims]);
-        let (ask, ask_first) = (Asked::new(&q, ASK_WHOLE), Asked::new(&q, ASK_FIRST));
-        let count = counter();
-        let bits = f.shape.bits;
-        let worth: Vec<f32> = (0..bits).map(|l| (1u32 << (bits - 1 - l)) as f32).collect();
-        let middle = ((1u32 << bits) - 1) as f32 / 2.0 * ask.sum;
-        let whole = |row: usize, r: &Row| {
-            let s: f32 = worth.iter().enumerate().map(|(l, w)| w * ask.over(f.layer(row, l), count)).sum();
-            Hit { chunk: r.chunk as u64, item: r.item & !PICTURE, score: (s - middle) * f16::from_bits(r.whole).to_f32() }
-        };
-        let blocks = f.rows.div_ceil(BLOCK);
-        let part = |b: usize| (b * BLOCK, ((b + 1) * BLOCK).min(f.rows));
-
-        if !quick || bits == 1 && f.rows < 4096 {
-            return (0..blocks)
-                .into_par_iter()
-                .fold(|| Best::new(k), |mut best, b| {
-                    let (from, to) = part(b);
-                    for (i, r) in f.metas()[from..to].iter().enumerate() {
-                        if r.chunk != 0 && allow(r.item & !PICTURE) {
-                            best.see(r.item & PICTURE != 0, whole(from + i, r));
-                        }
-                    }
-                    best
-                })
-                .reduce(|| Best::new(k), Best::join)
-                .done();
+        let Some(a) = self.asked(&f, question, k) else { return Found::default() };
+        if !quick || f.shape.bits == 1 && f.rows < 4096 {
+            let mut found = f.scan::<1>(k, allow, &|row, r| a.whole(&f, row, r));
+            [&mut found.texts, &mut found.pictures].into_iter().for_each(|l| one_each(l, k));
+            return found;
         }
 
-        // first look: the first layer of every row. The row's number stands in for the passage's.
-        let most = (k * SHORTLIST).max(SHORTEST);
-        let near = (0..blocks)
-            .into_par_iter()
-            .fold(|| Best::new(most), |mut near, b| {
-                let (from, to) = part(b);
-                let layer = f.firsts(from, to);
-                for (i, r) in f.metas()[from..to].iter().enumerate() {
-                    if r.chunk != 0 && allow(r.item & !PICTURE) {
-                        let s = (ask_first.over(&layer[i * f.wide..(i + 1) * f.wide], count) - ask_first.sum / 2.0) * f16::from_bits(r.first).to_f32();
-                        near.see(r.item & PICTURE != 0, Hit { chunk: (from + i) as u64, item: 0, score: s });
-                    }
-                }
-                near
-            })
-            .reduce(|| Best::new(most), Best::join)
-            .done();
-        let mut found = near
-            .texts
-            .par_iter()
-            .chain(near.pictures.par_iter())
-            .fold(|| Best::new(k), |mut best, h| {
-                let r = f.metas()[h.chunk as usize];
-                best.see(r.item & PICTURE != 0, whole(h.chunk as usize, &r));
-                best
-            })
-            .reduce(|| Best::new(k), Best::join)
-            .done();
-        // the shortlist is all alike, so how alike the rest is comes from rows taken here and there
-        let mut rest = Best::new(1);
-        for i in 0..f.rows.min(4000) {
-            let row = if f.rows <= 4000 { i } else { (i as u64 * 0x9e37_79b9 % f.rows as u64) as usize };
-            let r = f.metas()[row];
+        // first look: the first layer of every row
+        let first = |row: usize, r: &Row| Hit { chunk: row as u64, item: r.item & !PICTURE, score: a.first(&f, row, r) };
+        let mut found = f.scan::<8>((k * SHORTLIST).max(SHORTEST), allow, &first);
+        for l in [&mut found.texts, &mut found.pictures] {
+            l.par_iter_mut().with_min_len(64).for_each(|h| *h = a.whole(&f, h.chunk as usize, &f.metas()[h.chunk as usize]));
+            one_each(l, k);
+        }
+        // how far off that look is comes from rows taken here and there
+        let mut off = Sums::default();
+        for i in 0..f.rows.min(1000) {
+            let row = if f.rows <= 1000 { i } else { (i as u64 * 0x9e37_79b9 % f.rows as u64) as usize };
+            let r = &f.metas()[row];
             if r.chunk != 0 {
-                rest.see(r.item & PICTURE != 0, whole(row, &r));
+                off.see(a.whole(&f, row, r).score - a.first(&f, row, r));
             }
         }
-        let rest = rest.done();
-        (found.text_spread, found.picture_spread) = (Spread { count: near.text_spread.count, ..rest.text_spread }, Spread { count: near.picture_spread.count, ..rest.picture_spread });
+        let n = off.count.max(1) as f64;
+        found.off = (off.sum / n, off.squares / n - (off.sum / n).powi(2));
         found
     }
 
-    /// Gives the room made ahead back to the disk, and first closes the gaps removals left, when they are worth it.
+    /// The `k` most alike texts and pictures of a few items, also several of one.
+    pub fn within(&self, question: &[f32], k: usize, allow: &(dyn Fn(u32) -> bool + Sync)) -> Found {
+        let f = self.inner.read();
+        let Some(a) = self.asked(&f, question, k) else { return Found::default() };
+        f.scan::<8>(k, allow, &|row, r| a.whole(&f, row, r))
+    }
+
+    /// The `k` most alike of these passages.
+    pub fn nearest(&self, question: &[f32], k: usize, chunks: &[u64]) -> Vec<Hit> {
+        let f = self.inner.read();
+        let Some(a) = self.asked(&f, question, k) else { return vec![] };
+        let rows = chunks.iter().filter_map(|c| f.of_chunk.get(&(*c as u32)));
+        let mut all: Vec<Hit> = rows.map(|r| a.whole(&f, *r as usize, &f.metas()[*r as usize])).collect();
+        all.sort_by(|x, y| y.score.total_cmp(&x.score));
+        all.truncate(k);
+        all
+    }
+
+    fn asked(&self, f: &Files, question: &[f32], k: usize) -> Option<Question> {
+        if f.rows == 0 || k == 0 || question.len() < f.shape.dims {
+            return None;
+        }
+        let q = self.turn.unit(&question[..f.shape.dims]);
+        let bits = f.shape.bits;
+        let (whole, first) = (Asked::new(&q, ASK_WHOLE), Asked::new(&q, ASK_FIRST));
+        Some(Question { middle: ((1u32 << bits) - 1) as f32 / 2.0 * whole.sum, worth: (0..bits).map(|l| (1u32 << (bits - 1 - l)) as f32).collect(), whole, first, count: counter() })
+    }
+
+        /// Gives the room made ahead back to the disk, and first closes the gaps removals left, when they are worth it.
     /// Says whether it did.
     pub fn tidy(&self) -> Result<bool> {
         let mut f = self.inner.write();
@@ -379,7 +408,69 @@ impl Vectors {
     }
 }
 
+/// A question, ready to be compared with rows.
+struct Question {
+    whole: Asked,
+    first: Asked,
+    /// What a bit in each layer is worth.
+    worth: Vec<f32>,
+    middle: f32,
+    count: Count,
+}
+impl Question {
+    #[inline]
+    fn whole(&self, f: &Files, row: usize, r: &Row) -> Hit {
+        let s: f32 = self.worth.iter().enumerate().map(|(l, w)| w * self.whole.over(f.layer(row, l), self.count)).sum();
+        Hit { chunk: r.chunk as u64, item: r.item & !PICTURE, score: (s - self.middle) * f16::from_bits(r.whole).to_f32() }
+    }
+    #[inline]
+    fn first(&self, f: &Files, row: usize, r: &Row) -> f32 {
+        (self.first.over(f.firsts(row, row + 1), self.count) - self.first.sum / 2.0) * f16::from_bits(r.first).to_f32()
+    }
+}
+
 impl Files {
+    /// All rows that `allow` lets through, compared by `like`. Of rows of one item that lie side by side the best `N`.
+    fn scan<const N: usize>(&self, k: usize, allow: &(dyn Fn(u32) -> bool + Sync), like: &(dyn Fn(usize, &Row) -> Hit + Sync)) -> Found {
+        let blocks = self.rows.div_ceil(BLOCK);
+        let [texts, pictures] = (0..blocks)
+            .into_par_iter()
+            .fold(
+                || [Top::new(k), Top::new(k)],
+                |mut best, b| {
+                    let from = b * BLOCK;
+                    let (mut item, mut may) = (u32::MAX, false);
+                    let mut runs = [Run::<N>::new(), Run::<N>::new()];
+                    for (i, r) in self.metas()[from..(from + BLOCK).min(self.rows)].iter().enumerate() {
+                        if r.chunk == 0 {
+                            continue;
+                        }
+                        if r.item & !PICTURE != item {
+                            item = r.item & !PICTURE;
+                            may = allow(item);
+                        }
+                        if may {
+                            let kind = (r.item & PICTURE != 0) as usize;
+                            if runs[kind].item != r.item {
+                                best[kind].take(&runs[kind]);
+                                runs[kind].begin(r.item);
+                            }
+                            runs[kind].see(like(from + i, r));
+                        }
+                    }
+                    best.iter_mut().zip(&runs).for_each(|(b, r)| b.take(r));
+                    best
+                },
+            )
+            .reduce(|| [Top::new(k), Top::new(k)], |[a, b], [c, d]| [a.join(c), b.join(d)]);
+        let mut found = Found { all: [texts.all, pictures.all], ..Default::default() };
+        for (item, s) in texts.own.iter().chain(&pictures.own) {
+            found.own.entry(*item).or_default().add(s);
+        }
+        (found.texts, found.pictures) = (texts.done(), pictures.done());
+        found
+    }
+
     fn map(&mut self) -> Result<()> {
         (self.first, self.rest, self.meta) = (None, None, None);
         if self.room > 0 {
@@ -702,26 +793,64 @@ fn hadamard(x: &mut [f32]) {
     x.iter_mut().for_each(|x| *x *= s);
 }
 
+/// Rows of one item that lie side by side, as those of a book or a film do: how alike they all are, and the best `N`.
+struct Run<const N: usize> {
+    item: u32,
+    all: Sums,
+    best: [Hit; N],
+    kept: usize,
+    /// The least of those kept, once there are `N`.
+    least: usize,
+}
+impl<const N: usize> Run<N> {
+    fn new() -> Run<N> {
+        Run { item: u32::MAX, all: Sums::default(), best: [Hit::default(); N], kept: 0, least: 0 }
+    }
+    #[inline]
+    fn begin(&mut self, item: u32) {
+        (self.item, self.all, self.kept) = (item, Sums::default(), 0);
+    }
+    #[inline]
+    fn see(&mut self, h: Hit) {
+        self.all.see(h.score);
+        if self.kept < N {
+            self.best[self.kept] = h;
+            self.kept += 1;
+        } else if h.score > self.best[self.least].score {
+            self.best[self.least] = h;
+        } else {
+            return;
+        }
+        if self.kept == N {
+            self.least = (0..N).min_by(|a, b| self.best[*a].score.total_cmp(&self.best[*b].score)).unwrap_or(0);
+        }
+    }
+}
+
+/// From so many texts or pictures on, an item's own ones are left out where it is held against the others.
+const MANY: usize = 8;
+
 /// The best few so far, and how alike all were.
 struct Top {
     k: usize,
     hits: Vec<Hit>,
     floor: f32,
-    count: usize,
-    sum: f64,
-    squares: f64,
+    all: Sums,
+    own: Vec<(u32, Sums)>,
 }
 impl Top {
     fn new(k: usize) -> Top {
-        Top { k, hits: vec![], floor: f32::MIN, count: 0, sum: 0.0, squares: 0.0 }
+        Top { k, hits: vec![], floor: f32::MIN, all: Sums::default(), own: vec![] }
     }
     #[inline]
-    fn see(&mut self, h: Hit) {
-        self.count += 1;
-        self.sum += h.score as f64;
-        self.squares += (h.score * h.score) as f64;
-        if h.score > self.floor {
-            self.hits.push(h);
+    fn take<const N: usize>(&mut self, r: &Run<N>) {
+        self.all.add(&r.all);
+        let from = self.hits.len();
+        self.hits.extend(r.best[..r.kept].iter().filter(|h| h.score > self.floor));
+        if self.hits.len() > from {
+            if r.all.count >= MANY {
+                self.own.push((r.item, r.all));
+            }
             if self.hits.len() >= self.k * 2 + 64 {
                 self.cut();
             }
@@ -736,40 +865,24 @@ impl Top {
     }
     fn join(mut self, other: Top) -> Top {
         self.hits.extend(other.hits);
-        self.count += other.count;
-        self.sum += other.sum;
-        self.squares += other.squares;
+        self.own.extend(other.own);
+        self.all.add(&other.all);
         self.cut();
         self
     }
-    fn done(mut self) -> (Vec<Hit>, Spread) {
+    fn done(mut self) -> Vec<Hit> {
         self.hits.sort_unstable_by(|a, b| b.score.total_cmp(&a.score));
         self.hits.truncate(self.k);
-        let n = self.count.max(1) as f64;
-        let mean = self.sum / n;
-        (self.hits, Spread { count: self.count, mean: mean as f32, deviation: (self.squares / n - mean * mean).max(0.0).sqrt() as f32 })
+        self.hits
     }
 }
 
-struct Best {
-    texts: Top,
-    pictures: Top,
-}
-impl Best {
-    fn new(k: usize) -> Best {
-        Best { texts: Top::new(k), pictures: Top::new(k) }
-    }
-    #[inline]
-    fn see(&mut self, picture: bool, h: Hit) {
-        if picture { self.pictures.see(h) } else { self.texts.see(h) }
-    }
-    fn join(self, o: Best) -> Best {
-        Best { texts: self.texts.join(o.texts), pictures: self.pictures.join(o.pictures) }
-    }
-    fn done(self) -> Found {
-        let ((texts, text_spread), (pictures, picture_spread)) = (self.texts.done(), self.pictures.done());
-        Found { texts, pictures, text_spread, picture_spread }
-    }
+/// The best of each item, at most `k`, the nearest first.
+fn one_each(hits: &mut Vec<Hit>, k: usize) {
+    hits.sort_unstable_by(|a, b| b.score.total_cmp(&a.score).then(a.chunk.cmp(&b.chunk)));
+    let mut seen = HashSet::with_capacity(hits.len());
+    hits.retain(|h| seen.insert(h.item));
+    hits.truncate(k);
 }
 
 #[cfg(test)]
@@ -863,10 +976,41 @@ mod tests {
             let (a, b) = (v.search(&q, 10, false, &|_| true), v.search(&q, 10, true, &|_| true));
             same += a.texts.iter().filter(|h| b.texts.contains(h)).count();
             assert!(b.pictures.iter().all(|h| h.item % 5 == 0) && b.texts.iter().all(|h| h.item % 5 != 0) && a.pictures.len() == 10);
-            assert!((a.text_spread.mean - b.text_spread.mean).abs() < 0.02 && (a.text_spread.deviation - b.text_spread.deviation).abs() < 0.02);
-            assert_eq!((a.text_spread.count, b.text_spread.count), (16_000, 16_000));
+            for (picture, n) in [(false, 16_000), (true, 4000)] {
+                let (a, b) = (a.spread(picture, 1), b.spread(picture, 1));
+                assert!((a.mean - b.mean).abs() < 0.01 && (a.deviation - b.deviation).abs() < 0.01, "{a:?} {b:?}");
+                assert_eq!((a.count, a.others, b.count, b.others), (n, n, n, n));
+            }
         }
         assert!(same >= 480, "{same} of 500");
+    }
+
+    #[test]
+    fn a_film_is_held_against_everything_but_itself_and_counts_once() {
+        let d = tempfile::tempdir().unwrap();
+        let (v, _) = Vectors::open(d.path(), "m", Shape::new(256, 2)).unwrap();
+        let mut rng = StdRng::seed_from_u64(10);
+        let (rabbits, lecture) = (random(&mut rng, 256), random(&mut rng, 256));
+        // two films of 100 moments, all of each much alike, and 5000 passages between them
+        let film = |rng: &mut StdRng, of: &[f32]| (0..100).map(|_| near(rng, of, 0.7)).collect::<Vec<_>>();
+        let all = [film(&mut rng, &rabbits), (0..5000).map(|_| random(&mut rng, 256)).collect(), film(&mut rng, &lecture)].concat();
+        let of = |i: usize| if i < 100 { 1 } else if i < 5100 { 10 + i as u32 / 5 } else { 2 };
+        v.put(&all.iter().enumerate().map(|(i, x)| New { chunk: i as u64 + 1, item: of(i), picture: of(i) < 10, vector: x }).collect::<Vec<_>>()).unwrap();
+        let q = near(&mut rng, &rabbits, 0.7);
+        for quick in [false, true] {
+            let f = v.search(&q, 300, quick, &|_| true);
+            assert_eq!(f.pictures.iter().map(|h| h.item).collect::<Vec<_>>(), [1, 2], "each once");
+            assert_eq!(f.texts.len(), 300);
+            let best = (0..100).max_by(|a, b| dot(&q, &all[*a]).total_cmp(&dot(&q, &all[*b]))).unwrap();
+            assert!(f.pictures[0].score > dot(&q, &all[best]) - 0.06, "its best moment: {} of {}", f.pictures[0].score, dot(&q, &all[best]));
+            let (own, other) = (f.spread(true, 1), f.spread(true, 2));
+            assert_eq!((own.count, own.others, other.others), (200, 100, 100));
+            assert!(own.mean < 0.1 && own.deviation < 0.09 && other.mean > 0.4, "{own:?} {other:?}");
+            assert_eq!(f.spread(false, 12).others, 5000, "a few passages do not matter");
+        }
+        // several of one, when they are asked for
+        let f = v.within(&q, 5, &|i| i == 1);
+        assert!(f.pictures.len() == 5 && f.pictures.iter().all(|h| h.item == 1) && f.texts.is_empty());
     }
 
     #[test]

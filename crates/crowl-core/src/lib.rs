@@ -4,6 +4,7 @@ pub mod chunk;
 pub mod config;
 pub mod index;
 pub mod lexical;
+pub mod md;
 pub mod model;
 pub mod pack;
 pub mod query;
@@ -12,6 +13,7 @@ pub mod source;
 pub mod store;
 pub mod vectors;
 pub mod words;
+pub mod worth;
 
 pub use config::Config;
 pub use model::*;

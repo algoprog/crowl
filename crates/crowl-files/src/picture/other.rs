@@ -121,6 +121,18 @@ pub(crate) fn facts(src: &Src) -> Res<Facts> {
     Ok(f)
 }
 
+/// Whether the person reads other letters than those Crowl's own reader knows, and Windows has a reader for them.
+#[cfg(windows)]
+pub(crate) fn other_letters() -> bool {
+    let known = || {
+        let l = windows::Media::Ocr::OcrEngine::TryCreateFromUserProfileLanguages()?.RecognizerLanguage()?;
+        let (script, tag) = (l.Script()?.to_string_lossy(), l.LanguageTag()?.to_string_lossy().to_lowercase());
+        windows::core::Result::Ok(script == "Hans" || script == "Latn" && tag.split('-').next() != Some("vi"))
+    };
+    // no reader for any language of theirs
+    !known().unwrap_or(true)
+}
+
 /// Windows' own reader, in the languages the person has.
 #[cfg(windows)]
 pub(crate) fn words(img: &RgbImage) -> Res<Vec<Line>> {
@@ -146,17 +158,57 @@ pub(crate) fn words(img: &RgbImage) -> Res<Vec<Line>> {
     let Ok(engine) = OcrEngine::TryCreateFromUserProfileLanguages() else { return Ok(vec![]) };
     let found = engine.RecognizeAsync(&map)?.join()?;
     let mut out = vec![];
+    // it finds the words level, and says how far it had to turn the picture for that
+    let tilt = found.TextAngle().and_then(|a| a.Value()).unwrap_or(0.0).to_radians() as f32;
     for l in found.Lines()? {
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, 0f32, 0f32);
+        let mut words = vec![];
         for word in l.Words()? {
             let b = word.BoundingRect()?;
             (x0, y0, x1, y1) = (x0.min(b.X), y0.min(b.Y), x1.max(b.X + b.Width), y1.max(b.Y + b.Height));
+            words.push([b.X, b.X + b.Width]);
         }
+        words.iter_mut().flatten().for_each(|x| *x = (*x - x0) / (x1 - x0).max(1.0));
         let (fw, fh) = (w as f32, h as f32);
         // it does not say how sure it is
-        out.push(Line { text: l.Text()?.to_string_lossy(), x: x0 / fw, y: y0 / fh, w: (x1 - x0) / fw, h: (y1 - y0) / fh, sure: 1.0 });
+        out.push(Line { text: l.Text()?.to_string_lossy(), x: x0 / fw, y: y0 / fh, w: (x1 - x0) / fw, h: (y1 - y0) / fh, sure: 1.0, tilt, words });
     }
     Ok(out)
+}
+
+/// Languages written with letters that Crowl's own reader does not know: their names on this computer, and those that
+/// Tesseract has for them.
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+const OTHERS: &str = "ru:rus uk:ukr be:bel bg:bul mk:mkd sr:srp kk:kaz ky:kir mn:mon tg:tgk el:ell he:heb yi:yid ar:ara fa:fas ur:urd ps:pus ug:uig hi:hin mr:mar ne:nep bn:ben as:asm pa:pan gu:guj or:ori ta:tam te:tel kn:kan ml:mal si:sin th:tha lo:lao km:khm my:mya bo:bod ka:kat hy:hye am:amh ti:tir ja:jpn ko:kor vi:vie zh_tw:chi_tra zh_hk:chi_tra";
+
+/// Of the languages Tesseract has, those to read in. More than four take too long: then the person's own, and English.
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+fn few(all: Vec<String>, person: &str) -> Vec<String> {
+    if all.len() <= 4 {
+        return all;
+    }
+    let person = person.to_lowercase();
+    let person = person.split(['.', '@']).next().unwrap_or_default();
+    let own = OTHERS.split(' ').filter_map(|l| l.split_once(':')).find(|(l, _)| *l == person || Some(*l) == person.split('_').next()).map(|l| l.1);
+    all.into_iter().filter(|l| l == "eng" || Some(l.as_str()) == own).collect()
+}
+
+/// The languages in which Tesseract reads here. None when it is not installed.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn languages() -> &'static [String] {
+    use std::process::{Command, Stdio};
+    static ALL: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| {
+        let Ok(o) = Command::new("tesseract").arg("--list-langs").stdin(Stdio::null()).stderr(Stdio::null()).output() else { return vec![] };
+        let all = String::from_utf8_lossy(&o.stdout).lines().skip(1).map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && l != "osd").collect();
+        few(all, &["LC_ALL", "LC_CTYPE", "LANG"].iter().find_map(|v| std::env::var(v).ok().filter(|v| !v.is_empty())).unwrap_or_default())
+    })
+}
+
+/// Whether Tesseract is here with letters that Crowl's own reader does not know: then somebody wanted them read.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) fn other_letters() -> bool {
+    languages().iter().any(|l| OTHERS.split(' ').any(|o| o.split_once(':').is_some_and(|o| o.1 == l)))
 }
 
 /// Tesseract, when it is installed.
@@ -164,17 +216,12 @@ pub(crate) fn words(img: &RgbImage) -> Res<Vec<Line>> {
 pub(crate) fn words(img: &RgbImage) -> Res<Vec<Line>> {
     use std::io::{Read as _, Write as _};
     use std::process::{Command, Stdio};
-    use std::sync::OnceLock;
     use std::time::{Duration, Instant};
-    static LANGS: OnceLock<Option<String>> = OnceLock::new();
-    // all languages it has, but not more than it can do in good time
-    let langs = LANGS.get_or_init(|| {
-        let o = Command::new("tesseract").arg("--list-langs").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-        let all = String::from_utf8_lossy(&o.stdout).lines().skip(1).map(str::trim).filter(|l| !l.is_empty() && *l != "osd").take(4).collect::<Vec<_>>().join("+");
-        (!all.is_empty()).then_some(all)
-    });
-    let Some(langs) = langs else { return Ok(vec![]) };
-    let mut c = Command::new("tesseract").args(["stdin", "stdout", "-l", langs, "--psm", "3", "tsv"]).env("OMP_THREAD_LIMIT", "2").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let langs = languages().join("+");
+    if langs.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut c = Command::new("tesseract").args(["stdin", "stdout", "-l", &langs, "--psm", "3", "tsv"]).env("OMP_THREAD_LIMIT", "2").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     let mut to = c.stdin.take().context("no way in")?;
     let mut from = c.stdout.take().context("no way out")?;
     let mut ppm = format!("P6\n{} {}\n255\n", img.width(), img.height()).into_bytes();
@@ -220,12 +267,17 @@ pub(crate) fn from_table(s: &str, w: f32, h: f32) -> Vec<super::Line> {
             (p.w, p.h) = (x1 - p.x, y1 - p.y);
             p.text.push(' ');
             p.text.push_str(text);
+            p.words.push([x, x + ww]);
             p.sure = (p.sure * n + sure) / (n + 1.0);
             n += 1.0;
         } else {
-            out.push(super::Line { text: text.into(), x, y, w: ww, h: hh, sure });
+            out.push(super::Line { text: text.into(), x, y, w: ww, h: hh, sure, tilt: 0.0, words: vec![[x, x + ww]] });
             (last, n) = (id, 1.0);
         }
+    }
+    for l in &mut out {
+        // from places on the picture to parts of the line; a "word" with a space in it would be two
+        l.words.iter_mut().flatten().for_each(|x| *x = (*x - l.x) / l.w.max(1e-6));
     }
     out
 }
@@ -291,6 +343,17 @@ mod tests {
         assert_eq!(open(&Src::Bytes(&png), 100).unwrap().get_pixel(5, 5).0, [255, 255, 255]);
         assert!(open(&Src::Bytes(&png[..40]), 100).is_err());
         assert!(open(&Src::Bytes(b""), 100).is_err());
+    }
+
+    #[test]
+    fn languages_to_read_in() {
+        let v = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(few(v("eng rus"), "de_DE.UTF-8"), ["eng", "rus"]);
+        let all = v("afr amh chi_sim chi_tra deu eng rus");
+        assert_eq!(few(all.clone(), "ru_RU.UTF-8"), ["eng", "rus"]);
+        assert_eq!(few(all.clone(), "zh_TW.UTF-8"), ["chi_tra", "eng"]);
+        assert_eq!(few(all.clone(), "zh_CN.UTF-8"), ["eng"]);
+        assert_eq!(few(all, "C"), ["eng"]);
     }
 
     #[test]

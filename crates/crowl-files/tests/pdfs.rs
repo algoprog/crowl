@@ -45,7 +45,7 @@ fn a_report() {
     let Some(Part::Picture { media, page, .. }) = r.parts.iter().find(|p| matches!(p, Part::Picture { .. })) else { panic!() };
     assert_eq!((media, *page), (&Media::PdfPage(f.to_string_lossy().into(), 2), true));
     // the words of the scan, read from its picture
-    if cfg!(target_os = "macos") {
+    if reads() {
         let i = t.find("[page 5] ").expect("words of the scan");
         assert!(t[i..].contains("Harbourmaster") && t[i..].contains("4,250 euros"), "{}", &t[i..]);
     }
@@ -54,7 +54,8 @@ fn a_report() {
         read_file(&f, &tools(), &ix).unwrap()
     };
     assert_eq!(places(&with("all", 40, false)), ["page 1", "page 2", "page 3", "page 4", "page 5"]);
-    assert_eq!(places(&with("auto", 2, false)), ["page 2", "page 3"]);
+    // no more than two: those with the largest pictures
+    assert_eq!(places(&with("auto", 2, false)), ["page 3", "page 5"]);
     let none = with("none", 40, false);
     assert!(places(&none).is_empty() && !text(&none).contains("[page 5]"));
     // the pages as pictures
@@ -65,6 +66,53 @@ fn a_report() {
     let s = small(&Media::PdfPage(f.to_string_lossy().into(), 3), d.path(), 200, &tools()).unwrap();
     assert!(size_of_webp(&s).1 == 200 && s.len() < 20_000);
     assert!(look(&Media::PdfPage(f.to_string_lossy().into(), 99), d.path(), 100, &tools()).is_err());
+}
+
+#[test]
+fn charts_are_looked_at_and_tables_and_logos_are_not() {
+    if pdfium().is_none() {
+        return;
+    }
+    let long: Vec<&str> = LETTER.iter().cycle().take(24).copied().collect();
+    let body = lines(12.0, 60.0, &long);
+    let page = |more: &str, words: &[(f32, f32, &str)]| {
+        let words = words.iter().map(|(x, y, w)| Ink::Words(10.0, *x, *y, w.to_string()));
+        [vec![Ink::Draw(more.to_string())], body.clone(), words.collect()].concat()
+    };
+    // bars with their numbers in them, each beside its name
+    let bars: String = (0..5).map(|i| format!("0.8 0.3 0.2 rg {} 120 40 {} re f 0 g\n", 100 + i * 80, 40 + i * 30)).collect();
+    let chart = page(&bars, &[(112.0, 690.0, "41"), (192.0, 690.0, "72"), (272.0, 690.0, "98"), (110.0, 735.0, "March"), (190.0, 735.0, "April"), (270.0, 735.0, "May")]);
+    // a table with a colour behind each cell, and cells without words
+    let cells: String = (0..24).map(|i| format!("{} {} {} 16 re f\n", 60 + (i % 4) * 115, 160 + (i / 4) * 18, 112)).collect();
+    let words: Vec<(f32, f32, &str)> = (0..16).map(|i| (66.0 + (i % 4) as f32 * 115.0, 577.0 + (i / 4) as f32 * 18.0, ["Boat", "12.5", "Quay", "7"][i % 4])).collect();
+    let table = page(&format!("0.8 0.9 1 rg {cells} 0 g\n"), &words);
+    // a round sign on each page, too large to be passed over by its size
+    let logo = |n: usize| [page("", &[(60.0, 700.0, &format!("Page of boat {n}"))]), vec![Ink::Photo(jpeg(&photo(300, 200)), 300, 200, [380.0, 90.0, 180.0, 120.0])]].concat();
+    // a circle in two parts
+    let circle = "0.2 0.5 0.8 rg 200 150 m 200 205 156 250 100 250 c 45 250 0 205 0 150 c 0 95 45 50 100 50 c h f 0.9 0.4 0.2 rg 100 50 m 155 50 200 95 200 150 c 100 150 l h f 0 g\n";
+    let circle = page(&format!("q 1 0 0 1 150 80 cm {circle} Q\n"), &[]);
+    let r = read(&pdf(&[chart, table, circle, logo(1), logo(2), logo(3)]), "report.pdf");
+    assert_eq!(places(&r), ["page 1", "page 3"], "{}", text(&r));
+}
+
+#[test]
+fn words_in_a_picture_beside_text() {
+    let table = ["Ship            Metres", "Alcyone          31", "Belle Poule      44", "Santa Marta      27"];
+    let Some(table) = page_picture((400.0, 200.0), table.iter().enumerate().map(|(i, l)| Ink::Words(18.0, 24.0, 40.0 + 36.0 * i as f32, l.to_string())).collect(), 1200) else { return };
+    let long: Vec<&str> = LETTER.iter().cycle().take(24).copied().collect();
+    let beside = [lines(12.0, 60.0, &long), vec![Ink::Photo(jpeg(&table), table.width(), table.height(), [80.0, 120.0, 400.0, 200.0])]].concat();
+    // the words of a scan that has them in its text already are not read again
+    let scan = [vec![Ink::Photo(jpeg(&table), table.width(), table.height(), [0.0, 0.0, 595.0, 842.0])], lines(12.0, 60.0, &long)].concat();
+    let r = read(&pdf(&[beside, scan, lines(12.0, 60.0, &long)]), "ships.pdf");
+    assert_eq!(places(&r), ["page 1", "page 2"]);
+    if reads() {
+        let t = text(&r);
+        assert_eq!(t.matches("Belle Poule").count(), 1, "{t}");
+        assert!(t.find("Belle Poule") < t.find("[page 2]") && t.contains("Santa Marta") && t.contains("44"), "{t}");
+    }
+    let ix = Indexing { read_pictures: false, ..Default::default() };
+    let r = read_bytes(&pdf(&[lines(12.0, 60.0, &long)]), "a.pdf", "application/pdf", &tools(), &ix).unwrap();
+    assert!(!text(&r).contains("Poule"));
 }
 
 #[test]
@@ -94,13 +142,17 @@ fn three_hundred_pages() {
         return;
     }
     let long: Vec<&str> = LETTER.iter().cycle().take(45).copied().collect();
-    let pages: Vec<Vec<Ink>> = (1..=300).map(|n| [lines(11.0, 50.0, &long), vec![Ink::Words(9.0, 290.0, 820.0, format!("folio {n}"))]].concat()).collect();
+    let own: Vec<String> = (1..=300).map(|n| format!("Boat {} lies at the wall.", n * 7)).collect();
+    let page = |n: usize| [lines(11.0, 50.0, &[&long[..], &[own[n - 1].as_str()]].concat()), vec![Ink::Words(9.0, 290.0, 820.0, format!("folio {n}"))]].concat();
+    let pages: Vec<Vec<Ink>> = (1..=300).map(page).collect();
     let b = pdf(&pages);
     let t = std::time::Instant::now();
     let r = read(&b, "long.pdf");
     let took = t.elapsed();
     assert_eq!(r.parts.len(), 300);
-    assert!(text(&r).contains("folio 300") && r.warning.is_none());
+    assert!(text(&r).contains("Boat 2100 lies") && r.warning.is_none());
+    // the number of a page is not part of what it says
+    assert!(!text(&r).contains("folio 300"));
     println!("300 pages of {} letters in {took:.2?}: {:.0} pages a second", text(&r).len() / 300, 300.0 / took.as_secs_f64());
 }
 
@@ -124,14 +176,19 @@ fn other_scripts() {
     }
     let d = tempfile::tempdir().unwrap();
     let f = d.path().join("a.txt");
-    std::fs::write(&f, "Καλημέρα κόσμε\nשלום עולם\nمرحبا بالعالم\nПривет, мир\n").unwrap();
-    let o = std::process::Command::new("/usr/sbin/cupsfilter").args(["-m", "application/pdf"]).arg(&f).output().unwrap();
-    if !o.stdout.starts_with(b"%PDF") {
-        eprintln!("the Mac's own PDF writer is not here: left out");
-        return;
-    }
-    let t = text(&read(&o.stdout, "a.pdf"));
-    for w in ["Καλημέρα κόσμε", "Привет, мир", "שלום", "עולם"] {
-        assert!(t.contains(w), "{w}: {t}");
+    let some = "Καλημέρα κόσμε\nשלום עולם\nمرحبا بالعالم\nПривет, мир\n";
+    // most of it runs from right to left, with a name and numbers that do not
+    let most = "יש 25 סירות ליד Quay West היום (רק בבוקר).\nوصلت 12 سفن\nThe end\n";
+    for (all, words) in [(some, vec!["Καλημέρα κόσμε", "שלום עולם", "مرحبا بالعالم", "Привет, мир"]), (most, vec!["יש 25 סירות ליד Quay West היום (רק בבוקר).", "وصلت 12 سفن", "The end"])] {
+        std::fs::write(&f, all).unwrap();
+        let o = std::process::Command::new("/usr/sbin/cupsfilter").args(["-m", "application/pdf"]).arg(&f).output().unwrap();
+        if !o.stdout.starts_with(b"%PDF") {
+            eprintln!("the Mac's own PDF writer is not here: left out");
+            return;
+        }
+        let t = text(&read(&o.stdout, "a.pdf"));
+        for w in words {
+            assert!(t.contains(w), "{w}: {t}");
+        }
     }
 }

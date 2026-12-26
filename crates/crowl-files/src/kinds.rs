@@ -137,7 +137,7 @@ const TABLE: &[(&str, Type)] = &[
     ("mkv", t(Form::Video, Kind::Video, "video/x-matroska")),
     ("webm", t(Form::Video, Kind::Video, "video/webm")),
     ("avi", t(Form::Video, Kind::Video, "video/x-msvideo")),
-    ("wmv mpg mpeg flv vob ogv mts m2ts", t(Form::Name, Kind::Video, "video/x-other")),
+    ("wmv mpg mpeg flv vob ogv mts m2ts", t(Form::Video, Kind::Video, "video/x-other")),
     // ".ts" is TypeScript far more often than a television recording
     ("json jsonc json5 geojson jsonl ndjson webmanifest har", t(Form::Text("JSON"), Kind::Code, "application/json")),
     ("yaml yml", t(Form::Text("YAML"), Kind::Code, "application/yaml")),

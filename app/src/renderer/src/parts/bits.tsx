@@ -60,11 +60,12 @@ export function Icon({ item, source, kind, size = 34, letter }: { item?: number;
 }
 
 const OWN: Kind[] = ['file', 'document', 'sheet', 'slides', 'code', 'audio', 'app', 'folder', 'video']
-/** What stands before a result: a picture shows itself, a file its icon, anything else its app. */
-export function Face({ hit, size = 34 }: { hit: Pick<Hit, 'item'>; size?: number }) {
+/** What stands before a result: a picture shows itself, a film the moment that was found, a file its icon, anything else its app. */
+export function Face({ hit, size = 34 }: { hit: Pick<Hit, 'item'> & { chunk?: number }; size?: number }) {
   const { item } = hit
-  const [none, setNone] = useState(0)
-  if ((item.kind === 'image' || item.kind === 'video') && none !== item.id) return <img className="face shot" src={`/v1/item/${item.id}/picture?most=${size > 60 ? 360 : 120}`} width={size} height={size} alt="" draggable={false} onError={() => setNone(item.id)} />
+  const src = item.kind === 'video' && hit.chunk ? `/v1/picture/${hit.chunk}` : `/v1/item/${item.id}/picture`
+  const [none, setNone] = useState('')
+  if ((item.kind === 'image' || item.kind === 'video') && none !== src) return <img className="face shot" src={`${src}?most=${size > 60 ? 360 : 120}`} width={size} height={size} alt="" draggable={false} onError={() => setNone(src)} />
   return OWN.includes(item.kind) ? <Icon item={item.id} kind={item.kind} size={size} /> : <Icon source={item.source} kind={item.kind} size={size} />
 }
 

@@ -1,7 +1,8 @@
 //! Embeds a BEIR-style test set (corpus.jsonl, queries.jsonl, qrels/test.tsv) for tools/bench.
 //! cargo run --release -p crowl-embed --example corpus -- model.gguf SET_DIR OUT_DIR [vision.gguf]
 //! A line of the corpus may name a "picture" (a path) in place of a text, with the words "before" (else
-//! "Document: ") and "after" it. CROWL_PICTURE_TOKENS sets how finely pictures are looked at (640 when unset).
+//! "Document: ") and "after" it. CROWL_PICTURE_TOKENS sets how finely pictures are looked at (640 when unset). With
+//! CROWL_CPU set, the graphics chip is left alone.
 //! Writes docs.f32 and queries.f32 (one unit vector after the other) with docs.ids and queries.ids.
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -18,6 +19,7 @@ fn main() -> anyhow::Result<()> {
     let judged: HashSet<String> = std::fs::read_to_string(format!("{dir}/qrels/test.tsv"))?.lines().skip(1).filter_map(|l| l.split('\t').next().map(String::from)).collect();
     let mut o = Options::new(&a[0]);
     o.pass_texts = 32;
+    o.gpu = std::env::var_os("CROWL_CPU").is_none();
     if let Some(v) = a.get(3) {
         o = o.vision(v);
     }

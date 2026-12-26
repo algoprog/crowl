@@ -73,4 +73,6 @@ export default {
     extraResources: [{ from: 'build/icons/256x256.png', to: 'icon.png' }],
     // Wayland lets an app listen for keys only when the file it was installed with has the name it gives itself
     syncDesktopName: true },
+  // reads the pictures of videos; without it these are found by their names
+  deb: { recommends: ['ffmpeg'] },
 }

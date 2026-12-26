@@ -12,6 +12,7 @@ use crowl_core::config::Site;
 use crowl_core::source::Sink;
 use crowl_core::store::damaged;
 use crowl_core::{Found, Kind, Media, Millis, Part, now};
+use crowl_page::{self as page, From, Link, Page, Shown};
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
@@ -20,14 +21,13 @@ use url::Url;
 
 use crate::address::{self, Named, Pattern, Scope, Traps};
 use crate::net::{self, Known, Net, Pace, RobotsKept, Signed, Since, Trouble, Want};
-use crate::page::{self, From, Link, Page, Shown};
 use crate::state::{self, List, Row1, Stand, State};
 use crate::{ASKS_TO_SIGN_IN, Changed, Failed, Rendered, Report, Status, Tools, lists, pictures, render, text};
 
 const HOUR: Millis = 3_600_000;
 const DAY: Millis = 24 * HOUR;
 /// Raised when pages are read in a new way, so that all are read again.
-const WAY: u32 = 1;
+const WAY: u32 = 2;
 /// Single pages read at the same time. Most are of different websites; those of the same one still take turns.
 const SINGLES: usize = 6;
 
@@ -756,7 +756,7 @@ fn found(c: &Ctx, at: &Url, r: Read, before: &Row1, out: Option<&mut dyn Sink>) 
     }
     f.version = format!("{:016x}", text::hash(&format!("{}\n{}\n{has_shot}", r.words, names.join("\n"))) as u64);
     // when it last changed: what we saw ourselves, else what the page or its server says
-    let said = p.changed.or_else(|| crate::dates::read(&r.last_modified).filter(|t| *t < now() - HOUR)).or(p.made);
+    let said = p.changed.or_else(|| page::read_date(&r.last_modified).filter(|t| *t < now() - HOUR)).or(p.made);
     f.modified = if before.stand == Stand::Kept && !before.version.is_empty() && before.version != f.version { Some(p.changed.filter(|t| Some(*t) > before.modified).unwrap_or_else(now)) } else { before.modified.or(said) };
     let mut x = Map::new();
     let mut add = |k: &str, v: Value| {

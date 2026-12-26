@@ -75,6 +75,50 @@ fn what_is_found_and_what_is_left_out() {
 }
 
 #[test]
+fn caches_and_installed_packages_are_left_out() {
+    let (_d, root) = folder();
+    for f in ["a.txt", "py/pyvenv.cfg", "py/lib/b.txt", "tools/conda-meta/history", "tools/c.txt", "store/CACHEDIR.TAG", "store/deep/d.txt", "Library/e.txt"] {
+        put(&root, f, "words");
+    }
+    let mut c = cfg(&root);
+    let mut t = Tray::new();
+    t.read(&reader(c.clone()), &AppSource::default()).unwrap();
+    // the folders themselves are found
+    assert_eq!(names(&t, &root), ["Library", "Library/e.txt", "a.txt", "py", "store", "tools"]);
+    // something new in one of them, and a whole new one
+    let more = [put(&root, "store/deep/f.txt", "words"), put(&root, "other/pyvenv.cfg", "words").parent().unwrap().to_path_buf()];
+    assert!(reader(c.clone()).touch(&more, &mut t));
+    assert_eq!(names(&t, &root), ["Library", "Library/e.txt", "a.txt", "other", "py", "store", "tools"]);
+    // the user chose this very folder
+    let mut t = Tray::new();
+    t.read(&reader(cfg(&root.join("store"))), &AppSource::default()).unwrap();
+    assert_eq!(names(&t, &root), ["store/CACHEDIR.TAG", "store/deep", "store/deep/d.txt", "store/deep/f.txt"]);
+    // all of it is wanted
+    c.gitignore = false;
+    let mut t = Tray::new();
+    t.read(&reader(c), &AppSource::default()).unwrap();
+    assert!(names(&t, &root).contains(&"py/lib/b.txt".into()));
+}
+
+#[test]
+fn of_what_changes_all_the_time_nothing_is_heard() {
+    let (_d, root) = folder();
+    let mut c = cfg(&root);
+    let hears = |c: &Files, p: &str| reader(c.clone()).hears(&root.join(p.replace('/', std::path::MAIN_SEPARATOR_STR)));
+    for p in ["a.txt", "work", "work/.gitignore", ".gitignore", "work/b.md", "Library of plants/c.txt"] {
+        assert!(hears(&c, p), "{p}");
+    }
+    for p in [".cache/a", "work/.git/index", "web/node_modules/x/y.js", "web/node_modules", ".config/.gitignore", "x.tmp", "Caches/big/1", "Old.photoslibrary/database/a"] {
+        assert!(!hears(&c, p), "{p}");
+    }
+    c.skip.push(root.join("Library").to_string_lossy().into());
+    assert!(!hears(&c, "Library/Logs/a.log") && hears(&c, "work/Library/a.log"));
+    c.hidden = true;
+    let r = reader(c).with_apps(vec![root.join("Applications")]);
+    assert!(r.hears(&root.join(".cache")) && r.hears(Path::new("/elsewhere/a.txt")) && r.hears(&root.join("Applications/Boat.app")) && !r.hears(&root.join("work/Boat.app")));
+}
+
+#[test]
 fn only_what_changed_is_read_again() {
     let (_d, root) = folder();
     for i in 0..50 {

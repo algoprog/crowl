@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { Action, Config, Kind, WebSearch } from '@shared/types'
+import type { Action, Config, Kind, Status, WebSearch } from '@shared/types'
 import { app, config, get, post, set, status, trouble } from '../lib/app'
 import { GROUPS, KINDS, bytes, many } from '../lib/say'
 import { Glyph } from '../parts/glyphs'
-import { Choose, Count, Field, Group, Keys, Pick, Row, Some, Sure, Toggle, Words } from './fields'
+import { Choose, Count, Each, Field, Group, Keys, Pick, Row, Some, Sure, Toggle, Words } from './fields'
 
 // ---- own actions and searches
 
@@ -43,6 +43,26 @@ export function Own() {
 
 // ---- the index itself
 
+/** What can also be found by what it is about, with the kinds each stands for. */
+const LEARN: Record<string, string[]> = {
+  Documents: ['document'], Presentations: ['slides'], Spreadsheets: ['sheet'], Pictures: ['image'], Emails: ['mail'], Messages: ['message'], Notes: ['note'],
+  'Web pages': ['page', 'bookmark'], Posts: ['post'], 'AI sessions': ['session'], 'Calendar, tasks and people': ['event', 'task', 'contact'], 'Recordings and videos': ['audio', 'video'],
+  Code: ['code'], 'Logs and data': ['data'],
+}
+
+/** Learning takes the longest of all, so the user can say what is worth it. */
+function Learned({ c, s }: { c: Config; s: Status }) {
+  const learn = c.indexing.learn, left = s.passages - s.learned - s.waiting.vectors
+  return (
+    <Group title="Found by what it is about" hint="Everything is found by its words. What is lit here is also found by what it is about, and pictures by what they show. Crowl has to learn that from each of them, which takes far longer than reading. So code, logs and tables of data are left to their words at first.">
+      <Row
+        name="Learn these" hint={s.learned > 0 && <>{s.learned.toLocaleString()} of {many(s.passages, 'passage')} learned{s.waiting.vectors > 0 && <>, {s.waiting.vectors.toLocaleString()} to come</>}{left > 0 && <>, {left.toLocaleString()} left to their words</>}</>}
+        under={<Each label="Learn these" of={Object.keys(LEARN)} on={n => LEARN[n]!.every(k => learn[k] !== false)} turn={(n, on) => void set({ indexing: { learn: Object.fromEntries(LEARN[n]!.map(k => [k, on])) } })} />}
+      />
+    </Group>
+  )
+}
+
 export function Storage() {
   const c = config.use(), s = status.use()
   const [busy, setBusy] = useState(false)
@@ -50,7 +70,7 @@ export function Storage() {
   const parts = [['Texts', s.size.texts, 'var(--p1)'], ['Words', s.size.words, 'var(--p2)'], ['Meaning', s.size.vectors, 'var(--p3)'], ['Pictures', s.size.pictures, 'var(--p4)']] as const
   const all = parts.reduce((n, p) => n + p[1], 0) || 1
   const kinds = (Object.entries(s.kinds) as [Kind, number][]).sort((a, b) => b[1] - a[1])
-  const ix = c.indexing as { speed: string; pause_on_battery: boolean }
+  const ix = c.indexing
   return (
     <>
       <Group title="Room on the disk" hint={`${many(s.items, 'item')} in ${many(s.passages, 'passage')}: ${bytes(all)}. Your files themselves stay where they are.`}>
@@ -62,6 +82,7 @@ export function Storage() {
         <Row name="Where it is"><button type="button" className="btn quiet" onClick={() => void app.showData()}>Show the folder</button></Row>
       </Group>
       {kinds.length > 0 && <Group title="What is in it"><ul className="kinds">{kinds.map(([k, n]) => <li key={k}><Glyph of={k} size={16} />{KINDS[k][1]} <b>{n.toLocaleString()}</b></li>)}</ul></Group>}
+      <Learned c={c} s={s} />
       <Group title="While it works">
         <Row name="Speed" hint="How much of the computer it may take for reading and learning"><Pick label="Speed" now={ix.speed} set={speed => void set({ indexing: { speed } })} of={[['gentle', 'Gentle'], ['normal', 'Normal'], ['fast', 'Fast']]} /></Row>
         <Row name="Wait while on battery" hint="Searching works as always"><Toggle on={ix.pause_on_battery} set={pause_on_battery => void set({ indexing: { pause_on_battery } })} label="Wait while on battery" /></Row>
@@ -77,7 +98,7 @@ export function Storage() {
 
 type Told = [name: string, type: string, about: string]
 interface Explained { groups: [string, string, Told[]][]; plain: Config }
-const PART: Record<string, string> = { look: 'Look and keys', ranking: 'Order of results', indexing: 'Reading', files: 'Files', browsers: 'Browsers', llm: 'Language model', labels: 'Categories and keywords', ask: 'Answers', updates: 'New versions' }
+const PART: Record<string, string> = { look: 'Look and keys', ranking: 'Order of results', indexing: 'Reading', files: 'Files', browsers: 'Browsers', llm: 'Language model', labels: 'Categories and keywords', ask: 'Answers', assistants: 'AI assistants', updates: 'New versions' }
 const spoken = (s: string) => s.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase())
 const at = (o: unknown, path: string): unknown => path.split('.').reduce<unknown>((v, k) => (v as Record<string, unknown> | undefined)?.[k], o)
 const patch = (path: string, v: unknown) => path.split('.').reduceRight<unknown>((inner, k) => ({ [k]: inner }), v)

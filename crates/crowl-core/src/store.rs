@@ -60,7 +60,8 @@ CREATE TABLE IF NOT EXISTS chunks (
   state INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS chunks_item ON chunks (item, ord);
-CREATE INDEX IF NOT EXISTS chunks_todo ON chunks (state, id) WHERE state <> 1;
+CREATE INDEX IF NOT EXISTS chunks_due ON chunks (media IS NOT NULL, state) WHERE state < 1;
+DROP INDEX IF EXISTS chunks_todo;
 CREATE INDEX IF NOT EXISTS chunks_media ON chunks (item) WHERE media IS NOT NULL;
 CREATE TABLE IF NOT EXISTS to_words (item INTEGER PRIMARY KEY, n INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS sources (
@@ -87,6 +88,19 @@ CREATE TABLE IF NOT EXISTS dictionaries (id INTEGER PRIMARY KEY, data BLOB NOT N
 const TO_WORDS: &str = "INSERT INTO to_words (item) VALUES (?1) ON CONFLICT DO UPDATE SET n = n + 1";
 /// The form of the tables, kept with them.
 const FORM: i32 = 1;
+
+// What became of a passage's vector (`chunks.state`). Below 1 it waits.
+const WAITS: u8 = 0;
+const HAS: u8 = 1;
+const CANNOT: u8 = 2;
+/// Not worth learning, by the settings.
+const LEFT: u8 = 3;
+/// The same, said by whoever handed it in: it stays so whatever the settings say.
+const WORDS_ONLY: u8 = 4;
+/// When it is a passage's turn, highest first: the beginning and the overview of each item, so that all can soon be
+/// found by what they are about, and then the rest; each time what was changed or used last comes first. In minutes
+/// before the year 2225.
+const TURN: &str = "(SELECT min(ifnull(nullif(max(ifnull(i.modified, 0), ifnull(i.created, 0), ifnull(i.used, 0)), 0), i.added) / 60000, 134217727) FROM items i WHERE i.id = chunks.item) - 134217728 * CASE WHEN chunks.ord = 0 OR chunks.place = 'overview' THEN 1 ELSE 2 END";
 
 pub struct Store {
     write: Mutex<Connection>,
@@ -332,13 +346,18 @@ impl Store {
         self.reading(|c| Ok(c.prepare_cached("SELECT id FROM items WHERE src = ?1 AND scan <> ?2")?.query_map(params![src, scan], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?))
     }
 
-    /// Keeps an item and its pieces. Pieces that say the same as before keep their number, and so their vector.
-    pub fn put(&self, src: u16, scan: i64, f: &Found, kind: Kind, pieces: &[Piece]) -> Result<PutDone> {
+    /// Keeps an item and its pieces. Pieces that say the same as before keep their number, and so their vector. `learn`
+    /// says which are to get one.
+    pub fn put(&self, src: u16, scan: i64, f: &Found, kind: Kind, pieces: &[Piece], learn: &[bool]) -> Result<PutDone> {
+        let left = if f.words_only { WORDS_ONLY } else { LEFT };
         let people = join(&f.people);
         let extra = serde_json::to_string(&f.extra)?;
         // what is said about the item is part of what is embedded, its dates and counts are not
         let head = [kind.id(), &f.title, &f.place, &f.author, &people].join("\n");
-        let hashes: Vec<i64> = pieces.iter().map(|p| hash64(&[&head, &p.place, &p.text, &p.media.as_ref().map(Media::code).unwrap_or_default(), if matches!(p.media, Some(Media::File(_) | Media::PdfPage(..))) { &f.version } else { "" }]) as i64).collect();
+        // the same page or moment looks different when the file does
+        let file = format!("{:?} {}", f.modified, f.size);
+        let of = |p: &Piece| if matches!(p.media, Some(Media::File(_) | Media::PdfPage(..) | Media::Moment(..))) { file.as_str() } else { "" };
+        let hashes: Vec<i64> = pieces.iter().map(|p| hash64(&[&head, &p.place, &p.text, &p.media.as_ref().map(Media::code).unwrap_or_default(), of(p)]) as i64).collect();
         let whole: String = pieces.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n");
         let hash = if whole.len() < 40 { 0 } else { hash64(&[&whole]) as i64 };
         // an address that is also the name is kept once; a space says there is nothing to open
@@ -358,24 +377,29 @@ impl Store {
             };
 
             let before: Vec<(i64, i64, u32)> = t.prepare_cached("SELECT id, hash, ord FROM chunks WHERE item = ?1 ORDER BY ord")?.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
-            let mut left: std::collections::HashMap<i64, Vec<(i64, u32)>> = Default::default();
+            let mut old_ones: std::collections::HashMap<i64, Vec<(i64, u32)>> = Default::default();
             for (c, h, ord) in before.iter().rev() {
-                left.entry(*h).or_default().push((*c, *ord));
+                old_ones.entry(*h).or_default().push((*c, *ord));
             }
-            let mut changed = false;
+            let (mut changed, mut waits) = (false, false);
             for (ord, (p, h)) in pieces.iter().zip(&hashes).enumerate() {
-                match left.get_mut(h).and_then(Vec::pop) {
+                match old_ones.get_mut(h).and_then(Vec::pop) {
                     Some((_, o)) if o == ord as u32 => {}
                     Some((c, _)) => {
                         t.prepare_cached("UPDATE chunks SET ord = ?2 WHERE id = ?1")?.execute(params![c, ord as u32])?;
                     }
                     None => {
                         changed = true;
-                        t.prepare_cached("INSERT INTO chunks (item, ord, text, place, media, page, hash) VALUES (?1,?2,?3,?4,?5,?6,?7)")?.execute(params![id, ord as u32, self.pack.pack(&p.text), p.place, p.media.as_ref().map(Media::code), p.page, h])?;
+                        let state = if learn.get(ord).is_none_or(|l| *l) && !f.words_only { WAITS } else { left };
+                        waits |= state == WAITS;
+                        t.prepare_cached("INSERT INTO chunks (item, ord, text, place, media, page, hash, state) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)")?.execute(params![id, ord as u32, self.pack.pack(&p.text), p.place, p.media.as_ref().map(Media::code), p.page, h, state])?;
                     }
                 }
             }
-            let gone: Vec<u64> = left.into_values().flatten().map(|(c, _)| c as u64).collect();
+            if waits {
+                t.prepare_cached(&format!("UPDATE chunks SET state = {TURN} WHERE item = ?1 AND state = {WAITS}"))?.execute([id])?;
+            }
+            let gone: Vec<u64> = old_ones.into_values().flatten().map(|(c, _)| c as u64).collect();
             for g in &gone {
                 t.prepare_cached("DELETE FROM chunks WHERE id = ?1")?.execute([*g as i64])?;
             }
@@ -440,6 +464,11 @@ impl Store {
         self.reading(|c| Ok(c.prepare_cached(&format!("SELECT {CHUNK} FROM chunks c WHERE c.item = ?1 AND c.ord >= ?2 ORDER BY c.ord LIMIT ?3"))?.query_map([item, from, most], |r| chunk(r, &mut texts))?.collect::<rusqlite::Result<_>>()?))
     }
 
+    /// The numbers of an item's passages, without reading them.
+    pub fn passages_of(&self, item: u32) -> Result<Vec<u64>> {
+        self.reading(|c| Ok(c.prepare_cached("SELECT id FROM chunks WHERE item = ?1")?.query_map([item], |r| Ok(r.get::<_, i64>(0)? as u64))?.collect::<rusqlite::Result<_>>()?))
+    }
+
     /// All items in brief, by their number.
     pub fn briefs(&self) -> Result<Vec<Brief>> {
         self.reading(|c| {
@@ -482,6 +511,10 @@ impl Store {
     /// The first picture of an item, for its small picture.
     pub fn media_of(&self, item: u32) -> Result<Option<Media>> {
         self.reading(|c| Ok(c.prepare_cached("SELECT media FROM chunks WHERE item = ?1 AND media IS NOT NULL ORDER BY ord LIMIT 1")?.query_row([item], |r| r.get::<_, String>(0)).optional()?.as_deref().and_then(Media::parse)))
+    }
+    /// The picture a passage goes with: a slide of a film, for the words on it.
+    pub fn media_beside(&self, c: &Chunk) -> Result<Option<Media>> {
+        self.reading(|db| Ok(db.prepare_cached("SELECT media FROM chunks WHERE item = ?1 AND ord < ?2 AND place = ?3 AND media IS NOT NULL ORDER BY ord DESC LIMIT 1")?.query_row(params![c.item, c.ord, c.place], |r| r.get::<_, String>(0)).optional()?.as_deref().and_then(Media::parse)))
     }
     /// Media kept by Crowl that some item still uses.
     pub fn kept_media(&self) -> Result<Vec<String>> {
@@ -585,16 +618,13 @@ impl Store {
         self.writing(|t| Ok(t.execute_batch("INSERT INTO to_words (item) SELECT id FROM items WHERE true ON CONFLICT DO UPDATE SET n = n + 1")?))
     }
 
-    /// Passages waiting for a vector, the newest first: what was just made is what is looked for.
+    /// What waits for a vector, in its turn: only pictures, only texts, or both.
     pub fn to_embed(&self, most: u32, pictures: Option<bool>) -> Result<Vec<Todo>> {
-        let only = match pictures {
-            None => "",
-            Some(true) => "AND c.media IS NOT NULL",
-            Some(false) => "AND c.media IS NULL",
-        };
+        // as in the index `chunks_due`, or SQLite would look through everything
+        let only = pictures.map_or(String::new(), |p| format!("AND (c.media IS NOT NULL) = {}", p as u8));
         self.reading(|c| {
             let mut texts = self.pack.reader();
-            let sql = format!("SELECT {CHUNK}, {} FROM chunks c JOIN items i ON i.id = c.item JOIN sources s ON s.id = i.src WHERE c.state = 0 {only} ORDER BY c.id DESC LIMIT ?1", ITEM);
+            let sql = format!("SELECT {CHUNK}, {ITEM} FROM chunks c JOIN items i ON i.id = c.item JOIN sources s ON s.id = i.src WHERE c.state < 1 {only} ORDER BY c.state DESC, c.id DESC LIMIT ?1");
             let mut q = c.prepare_cached(&sql)?;
             let mut rows = q.query([most])?;
             let mut out = vec![];
@@ -604,29 +634,60 @@ impl Store {
             Ok(out)
         })
     }
-    /// 1: has its vector, 2: cannot have one, 0: waits. Returns those that are gone by now.
-    pub fn embedded(&self, chunks: &[u64], state: u8) -> Result<Vec<u64>> {
+    /// These have their vector now, or cannot have one. Returns those that no longer wait: they are gone, or left out.
+    pub fn embedded(&self, chunks: &[u64], can: bool) -> Result<Vec<u64>> {
         self.writing(|t| {
-            let mut q = t.prepare_cached("UPDATE chunks SET state = ?2 WHERE id = ?1")?;
+            let mut q = t.prepare_cached("UPDATE chunks SET state = ?2 WHERE id = ?1 AND state < 1")?;
             let mut gone = vec![];
             for c in chunks {
-                if q.execute(params![*c as i64, state])? == 0 {
+                if q.execute(params![*c as i64, if can { HAS } else { CANNOT }])? == 0 {
                     gone.push(*c);
                 }
             }
             Ok(gone)
         })
     }
+    /// These wait for a vector (again).
+    pub fn learn_these(&self, chunks: &[u64]) -> Result<()> {
+        self.writing(|t| {
+            let mut q = t.prepare_cached(&format!("UPDATE chunks SET state = {TURN} WHERE id = ?1"))?;
+            chunks.iter().try_for_each(|c| q.execute([*c as i64]).map(drop)).map_err(Into::into)
+        })
+    }
+    /// These are found by their words alone from now on.
+    pub fn leave_these(&self, chunks: &[u64]) -> Result<()> {
+        self.writing(|t| {
+            let mut q = t.prepare_cached("UPDATE chunks SET state = ?2 WHERE id = ?1")?;
+            chunks.iter().try_for_each(|c| q.execute(params![*c as i64, LEFT]).map(drop)).map_err(Into::into)
+        })
+    }
     pub fn embed_again(&self) -> Result<()> {
-        self.writing(|t| Ok(t.execute("UPDATE chunks SET state = 0 WHERE state <> 0", [])?)).map(drop)
+        self.writing(|t| Ok(t.execute(&format!("UPDATE chunks SET state = {TURN} WHERE state IN ({HAS}, {CANNOT})"), [])?)).map(drop)
     }
     /// Passages said to have a vector.
     pub fn with_vector(&self) -> Result<Vec<u64>> {
         self.reading(|c| Ok(c.prepare("SELECT id FROM chunks WHERE state = 1")?.query_map([], |r| r.get::<_, i64>(0))?.map(|r| r.map(|c| c as u64)).collect::<rusqlite::Result<_>>()?))
     }
+    /// Whether something of an item still waits for a vector.
+    pub fn waits(&self, item: u32) -> Result<bool> {
+        self.reading(|c| Ok(c.prepare_cached("SELECT EXISTS (SELECT 1 FROM chunks WHERE item = ?1 AND state < 1)")?.query_row([item], |r| r.get(0))?))
+    }
+    /// The next items after this one, with their passages and which of these are learned: Some(true) those that are or
+    /// will be, None those that never are because whoever handed them in said so.
+    pub fn gone_over(&self, after: u32, most: u32) -> Result<Vec<(Item, Vec<(Chunk, Option<bool>)>)>> {
+        let ids: Vec<u32> = self.reading(|c| Ok(c.prepare_cached("SELECT id FROM items WHERE id > ?1 ORDER BY id LIMIT ?2")?.query_map([after, most], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?))?;
+        let mut all: Vec<(Item, Vec<(Chunk, Option<bool>)>)> = vec![];
+        for (id, whole) in self.whole(&ids)? {
+            let Some((item, chunks)) = whole else { continue };
+            let states: std::collections::HashMap<u64, i64> = self.reading(|c| Ok(c.prepare_cached("SELECT id, state FROM chunks WHERE item = ?1")?.query_map([id], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?))?;
+            let is = |c: &Chunk| states.get(&c.id).filter(|s| **s != WORDS_ONLY as i64).map(|s| *s != LEFT as i64);
+            all.push((item, chunks.into_iter().map(|c| { let s = is(&c); (c, s) }).collect()));
+        }
+        Ok(all)
+    }
     /// (all passages, those waiting for a vector, items waiting for their words)
     pub fn waiting(&self) -> Result<(u64, u64, u64)> {
-        self.reading(|c| Ok(c.query_row("SELECT (SELECT count(*) FROM chunks), (SELECT count(*) FROM chunks WHERE state = 0), (SELECT count(*) FROM to_words)", [], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64)))?))
+        self.reading(|c| Ok(c.query_row("SELECT (SELECT count(*) FROM chunks), (SELECT count(*) FROM chunks WHERE state < 1), (SELECT count(*) FROM to_words)", [], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64)))?))
     }
 
     // ---- small things
@@ -765,13 +826,13 @@ fn item_at(r: &Row, at: usize) -> rusqlite::Result<Item> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chunk::{Sizes, pieces};
+    use crate::chunk::{Form, Sizes, pieces};
     use crate::model::Part;
 
     fn put(s: &Store, src: u16, f: Found) -> PutDone {
-        let p = pieces(f.parts.clone(), f.kind.unwrap_or(Kind::File), Sizes::default());
+        let p = pieces(f.parts.clone(), Form::of(f.kind.unwrap_or(Kind::File), &f.mime), Sizes::default());
         let kind = f.kind.unwrap_or(Kind::File);
-        s.put(src, 1, &f, kind, &p).unwrap()
+        s.put(src, 1, &f, kind, &p, &[]).unwrap()
     }
     fn doc(ext: &str, title: &str, texts: &[&str]) -> Found {
         Found { parts: texts.iter().enumerate().map(|(i, t)| Part::at(*t, format!("page {}", i + 1))).collect(), ..Found::new(Kind::Document, ext, title) }
@@ -786,7 +847,7 @@ mod tests {
         let a = put(&s, src, doc("/a.pdf", "Lease", &["One two three.", "Rent is due.", "The end."]));
         assert_eq!((a.put, a.gone.len()), (Put::New, 0));
         let before = s.chunks_of(a.id, 0, 99).unwrap();
-        s.embedded(&before.iter().map(|c| c.id).collect::<Vec<_>>(), 1).unwrap();
+        s.embedded(&before.iter().map(|c| c.id).collect::<Vec<_>>(), true).unwrap();
         s.words_done(&s.to_words(9).unwrap()).unwrap();
 
         // the same again: nothing to do
@@ -811,6 +872,32 @@ mod tests {
         // its numbers are not given to another
         let d = put(&s, src, doc("/b.pdf", "Lease", &["Another one."]));
         assert!(d.id > a.id && s.chunks_of(d.id, 0, 9).unwrap()[0].id > after[1].id);
+    }
+
+    #[test]
+    fn moments_of_a_film_are_learned_again_only_when_the_film_changed() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(&d.path().join("a.db")).unwrap();
+        let src = s.source("files").unwrap();
+        let film = |version: &str, modified: i64, moments: &[u32]| Found {
+            version: version.into(),
+            modified: Some(modified),
+            parts: moments.iter().map(|at| Part::Picture { media: Media::Moment("/a: b.mov".into(), *at), place: format!("at 0:{:02}", at / 1000), words: String::new(), page: false }).collect(),
+            ..Found::new(Kind::Video, "/a: b.mov", "Harbour")
+        };
+        let a = put(&s, src, film("1", 5, &[0, 7000, 21_040]));
+        let all = s.chunks_of(a.id, 0, 9).unwrap();
+        assert_eq!(all[2].media, Some(Media::Moment("/a: b.mov".into(), 21_040)));
+        assert_eq!(s.media_of(a.id).unwrap(), Some(Media::Moment("/a: b.mov".into(), 0)));
+        s.embedded(&all.iter().map(|c| c.id).collect::<Vec<_>>(), true).unwrap();
+
+        // read again with another setting: one moment more, and only that one waits
+        let b = put(&s, src, film("2", 5, &[0, 7000, 14_000, 21_040]));
+        assert_eq!((b.put, b.gone.len()), (Put::Changed, 0));
+        assert_eq!(s.to_embed(9, None).unwrap().iter().map(|t| t.chunk.media.clone()).collect::<Vec<_>>(), [Some(Media::Moment("/a: b.mov".into(), 14_000))]);
+        // cut anew: the same times show something else
+        assert_eq!(put(&s, src, film("3", 6, &[0, 7000])).gone.len(), 4);
+        assert_eq!(s.to_embed(9, None).unwrap().len(), 2);
     }
 
     #[test]

@@ -50,13 +50,23 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
       - run: rustup component add clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         # also when a test fails: the parts by others are built all the same, which is most of the time
         with: { cache-on-failure: true }
-      # reads the words in pictures on Linux; the other two have a reader of their own
+      # what opens films: ffmpeg on Linux, and Windows' own player, which its server version has only when asked for
       - if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libclang-dev tesseract-ocr
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libclang-dev ffmpeg
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Install-WindowsFeature Server-Media-Foundation
+          'CROWL_PLAYER=1' >> $env:GITHUB_ENV
+      - name: What reads PDFs and the words in pictures, for the tests
+        run: node app/parts.ts
       # all hints at once, not only those for the first part that has some
       - name: Hints of the compiler
         shell: bash

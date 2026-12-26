@@ -10,10 +10,9 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
-base64 = "0.23"
 chardetng = "1"
 crowl-core.workspace = true
-ego-tree = "0.11"
+crowl-page.workspace = true
 encoding_rs = "0.8"
 flate2 = "1"
 image.workspace = true
@@ -22,7 +21,6 @@ parking_lot.workspace = true
 quick-xml = "0.43"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "gzip", "brotli", "zstd", "http2"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
-scraper = { version = "0.29", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"

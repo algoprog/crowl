@@ -120,7 +120,7 @@ pub(crate) fn many(src: &Src, cx: &Ctx, r: &mut Read) -> Res {
         let Some(m) = MessageParser::default().parse(m.contents()) else { continue };
         n += 1;
         let day = m.date().map(|d| d.to_rfc3339().chars().take(10).collect::<String>()).unwrap_or_default();
-        out.at(&format!("{} {day}", m.subject().unwrap_or("mail")));
+        out.page(&format!("{} {day}", m.subject().unwrap_or("mail")));
         let mut one = Read::default();
         write(&m, cx, &mut one, &mut out);
         for p in one.people {

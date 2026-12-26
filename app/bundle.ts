@@ -2,27 +2,13 @@
 // all that is in it. Ends when something has a licence that Crowl cannot take in.
 //   node bundle.ts [Rust target, such as x86_64-pc-windows-msvc]
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
+import { letters, pdfium, thisComputer } from './parts.ts'
 
 const root = join(import.meta.dirname, '..'), to = join(import.meta.dirname, 'bundle')
-const here = /^host: (.*)$/m.exec(execFileSync('rustc', ['-vV'], { encoding: 'utf8' }))![1]!
+const here = thisComputer()
 const target = process.argv[2] ?? here
-/** Windows has one of its own. Git's may come first there, and takes the "D:" of a path for another computer. */
-const tar = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar'
-
-/** Built by github.com/bblanchon/pdfium-binaries, without what would run scripts in a PDF. */
-const PDFIUM = 'chromium/8230'
-const PDFIUMS: Record<string, [name: string, sha256: string, file: string]> = {
-  'aarch64-apple-darwin': ['mac-arm64', 'ff40366e606f1e8fc60a1bc263794f386ec6ce0c891f714d87f2e7c38e324110', 'lib/libpdfium.dylib'],
-  'x86_64-apple-darwin': ['mac-x64', '2904d29403216a75542c0aa4e3a93854962f46d1ec5cbbc1dac4dd5a4c817a0d', 'lib/libpdfium.dylib'],
-  'x86_64-pc-windows-msvc': ['win-x64', '87e9e231c61305fb571cd18e2fa19f9d95a2f3604bd2214a82153da9bfaebdfa', 'bin/pdfium.dll'],
-  'aarch64-pc-windows-msvc': ['win-arm64', '30d2aa5c8f29a75bb3cb4c722c41231b4c81eb0712125f1fc36a19d08e6d5fe9', 'bin/pdfium.dll'],
-  'x86_64-unknown-linux-gnu': ['linux-x64', 'c6574db9540041abed514ec5ab51a764a281b9c36bee764b81397ac39ead63a8', 'lib/libpdfium.so'],
-  'aarch64-unknown-linux-gnu': ['linux-arm64', '2aa7b6864f8640a3d529ccbb9658c57c43a95eb311e0e6eafcf663dd44ae5842', 'lib/libpdfium.so'],
-}
 /** Licences that fit AGPL-3.0. */
 const FIT = new Set(['MIT', 'MIT-0', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', '0BSD', 'MPL-2.0', 'ISC', 'Zlib', 'BSL-1.0', 'Unicode-3.0', 'Unicode-DFS-2016', 'CC0-1.0', 'Unlicense', 'CDLA-Permissive-2.0', 'OpenSSL', 'AGPL-3.0-only'])
 
@@ -73,23 +59,6 @@ const web = (): Work[] => ['react', 'react-dom', 'scheduler'].map(n => {
   return { name: `${n} ${p.version}`, licence: p.license, texts: texts(at, 0) }
 })
 
-async function pdfium(): Promise<string[]> {
-  const [name, sum, file] = PDFIUMS[target] ?? (() => { throw new Error(`There is no PDF library for ${target}.`) })()
-  const kept = join(root, 'target', `pdfium-${name}-${sum.slice(0, 12)}.tgz`)
-  if (!existsSync(kept)) {
-    const r = await fetch(`https://github.com/bblanchon/pdfium-binaries/releases/download/${encodeURIComponent(PDFIUM)}/pdfium-${name}.tgz`)
-    if (!r.ok) throw new Error(`The PDF library could not be fetched: ${r.status}`)
-    writeFileSync(kept, Buffer.from(await r.arrayBuffer()))
-  }
-  if (createHash('sha256').update(readFileSync(kept)).digest('hex') !== sum) { rmSync(kept); throw new Error('The PDF library is not the one that was expected.') }
-  const at = mkdtempSync(join(tmpdir(), 'pdfium-'))
-  try {
-    execFileSync(tar, ['-xzf', kept, '-C', at])
-    cpSync(join(at, file), join(to, 'engine', file.split('/').at(-1)!))
-    return readdirSync(join(at, 'licenses')).map(f => `${f}\n\n${readFileSync(join(at, 'licenses', f), 'utf8').replace(/\r/g, '').trim()}`)
-  } finally { rmSync(at, { recursive: true }) }
-}
-
 /** The libraries that a Windows program asks the system for. */
 function libraries(b: Buffer): string[] {
   const pe = b.readUInt32LE(0x3c), head = pe + 24, dirs = head + (b.readUInt16LE(head) === 0x20b ? 112 : 96)
@@ -102,8 +71,9 @@ function libraries(b: Buffer): string[] {
 /** What a system must have for the engine to run on it, where that is more than any of its kind has. */
 function needs(b: Buffer): string {
   if (target.includes('windows')) {
-    const more = libraries(b).filter(l => /^(vcruntime|msvcp|vcomp|lib)/i.test(l))
-    if (more.length) throw new Error(`The engine needs ${more.join(', ')}, which a new Windows does not have.`)
+    // its media libraries are missing in some editions
+    const more = libraries(b).filter(l => /^(vcruntime|msvcp|vcomp|lib|mf)/i.test(l))
+    if (more.length) throw new Error(`The engine needs ${more.join(', ')}, which not every new Windows has.`)
   }
   if (!target.includes('linux')) return ''
   const all = [...b.toString('latin1').matchAll(/GLIBC_2\.(\d+)/g)].map(m => Number(m[1]))
@@ -120,7 +90,9 @@ const engine = target.includes('windows') ? 'crowl-engine.exe' : 'crowl-engine'
 cpSync(join(root, 'target', target === here ? '' : target, 'release', engine), join(to, 'engine', engine))
 const needed = needs(readFileSync(join(to, 'engine', engine)))
 
-const all: Work[] = [...rust(), ...web(), { name: 'pdfium', licence: 'BSD-3-Clause AND Apache-2.0', texts: await pdfium() }].sort((a, b) => a.name.localeCompare(b.name))
+const all: Work[] = [...rust(), ...web(), { name: 'pdfium', licence: 'BSD-3-Clause AND Apache-2.0', texts: await pdfium(target, join(to, 'engine')) }]
+if (await letters(target, join(to, 'engine', 'letters'))) all.push({ name: 'PP-OCRv6 (tiny)', licence: 'Apache-2.0', texts: [], by: 'the PaddlePaddle authors' })
+all.sort((a, b) => a.name.localeCompare(b.name))
 const bad = all.filter(w => !fits(w.licence))
 if (bad.length) throw new Error(`These do not fit Crowl’s licence, or say nothing of theirs:\n${bad.map(w => `  ${w.name}: ${w.licence || 'none'}`).join('\n')}`)
 // the same text is printed once, under all that come with it

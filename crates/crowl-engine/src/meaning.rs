@@ -2,7 +2,8 @@
 //!
 //! On this computer it runs in a process of its own: a fault in it, or a picture that upsets it, never takes the
 //! search down, and when it rests all its memory is given back. Questions have a lane of their own there, so that
-//! typing is answered at once while a large folder is being read. Or a server does it (`meaning.with`: "api").
+//! typing is answered at once while a large folder is being read; what only learning needs is there only while there
+//! is something to learn. Or a server does it (`meaning.with`: "api").
 
 use std::collections::HashMap;
 use std::io::{BufReader, BufWriter};
@@ -17,7 +18,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::Engine as _;
 use crowl_core::config;
 use crowl_core::{now, said};
-use crowl_embed::{Detail, Options, Weights};
+use crowl_embed::{Detail, Embedder, Options, Weights};
 use image::RgbImage;
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,8 @@ use crate::frames;
 pub const ASKED: &str = "--crowl-meaning";
 /// Goes up when passages are put to the model in another way, so that all vectors are made again.
 const MAKING: &str = "1";
+/// How long what learns, and what looks at pictures, stays in memory without anything to do.
+const SOON: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Start {
@@ -42,8 +45,6 @@ enum What {
     Question(String),
     Texts(Vec<String>),
     Picture { before: String, after: String, width: u32, height: u32, squares: u32 },
-    /// Let go of the picture part.
-    Rest,
 }
 #[derive(Serialize, Deserialize)]
 struct Ask {
@@ -68,8 +69,8 @@ pub fn work() -> Result<()> {
     let (start, _): (Start, _) = frames::read(&mut input)?;
     let mut o = Options::new(&start.model);
     (o.vision, o.gpu, o.pass_texts) = (start.vision, start.gpu, 32);
-    let loaded = Weights::load(o.clone()).and_then(|w| Ok((w.dims(), w.embedder_with(&o.clone().for_queries(), false)?, w.embedder(false)?)));
-    let (dims, mut quick, mut slow) = match loaded {
+    let loaded = Weights::load(o.clone()).and_then(|w| Ok((w.dims(), w.embedder_with(&o.clone().for_queries(), false)?, w)));
+    let (dims, mut quick, weights) = match loaded {
         Ok(x) => x,
         Err(e) => {
             frames::write(&mut *out.lock(), &Told { error: Some(said(&e)), ..Default::default() }, &[])?;
@@ -103,7 +104,33 @@ pub fn work() -> Result<()> {
     });
     std::thread::spawn(move || {
         in_background();
-        while let Ok((ask, body)) = for_slow.recv() {
+        let mut learns: Option<Embedder> = None;
+        let mut looked = Instant::now();
+        loop {
+            let next = if learns.is_some() { for_slow.recv_timeout(SOON) } else { for_slow.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+            let (ask, body) = match next {
+                Ok(x) => x,
+                Err(RecvTimeoutError::Timeout) => {
+                    learns = None;
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
+            let slow = match &mut learns {
+                Some(e) => e,
+                None => match weights.embedder(false) {
+                    Ok(e) => learns.insert(e),
+                    Err(e) => {
+                        answer(ask.id, Err(e));
+                        continue;
+                    }
+                },
+            };
+            if matches!(ask.what, What::Picture { .. }) {
+                looked = Instant::now();
+            } else if looked.elapsed() > SOON {
+                slow.drop_vision();
+            }
             let got = match ask.what {
                 What::Texts(t) => slow.texts(&t).map(|v| (v.concat(), vec![])).or_else(|_| {
                     // one of them upsets it: find out which, and do the others
@@ -113,10 +140,6 @@ pub fn work() -> Result<()> {
                     Ok((all.concat(), bad))
                 }),
                 What::Picture { before, after, width, height, squares } => RgbImage::from_raw(width, height, body).context("a picture of the wrong size").and_then(|p| slow.picture(&p, &before, &after, Detail::Tokens(squares))).map(|v| (v, vec![])),
-                What::Rest => {
-                    slow.drop_vision();
-                    continue;
-                }
                 What::Question(_) => continue,
             };
             answer(ask.id, got);
@@ -182,16 +205,15 @@ pub struct Local {
     state: Mutex<State>,
     changed: Condvar,
     dims: AtomicUsize,
-    /// When it was last asked something, and when for a picture.
+    /// When it was last asked something.
     used: AtomicI64,
-    looked: AtomicI64,
     ended: AtomicU32,
 }
 
 impl Local {
     pub fn new(start: Start) -> Result<Local> {
         let program = vec![std::env::current_exe()?.into_os_string(), ASKED.into()];
-        Ok(Local { start, program, state: Mutex::new(State::Off), changed: Condvar::new(), dims: AtomicUsize::new(0), used: AtomicI64::new(0), looked: AtomicI64::new(0), ended: AtomicU32::new(0) })
+        Ok(Local { start, program, state: Mutex::new(State::Off), changed: Condvar::new(), dims: AtomicUsize::new(0), used: AtomicI64::new(0), ended: AtomicU32::new(0) })
     }
 
     fn launch(&self) -> Result<Running> {
@@ -343,7 +365,7 @@ pub enum Meaning {
 }
 
 /// Whether a server runs on this computer.
-fn is_here(address: &str) -> bool {
+pub fn is_here(address: &str) -> bool {
     let host = reqwest::Url::parse(address).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
     host == "localhost" || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|a| a.is_loopback())
 }
@@ -439,7 +461,6 @@ impl Meaning {
     pub fn picture(&self, p: &RgbImage, before: &str, after: &str, squares: u32) -> Result<Vec<f32>> {
         match self {
             Meaning::Local(l) => {
-                l.looked.store(now(), Ordering::Relaxed);
                 let what = What::Picture { before: before.into(), after: after.into(), width: p.width(), height: p.height(), squares };
                 Ok(frames::floats(&l.ask(what, p.as_raw(), Duration::from_secs(120))?.1))
             }
@@ -458,22 +479,20 @@ impl Meaning {
         }
     }
 
-    /// Gives memory back: the picture part after a minute without pictures, all of it after `minutes` without
-    /// anything to do.
+    /// Gives all its memory back after `minutes` without anything to do.
     pub fn rest(&self, minutes: u32) {
         let Meaning::Local(l) = self else { return };
-        let t = now();
-        let looked = l.looked.load(Ordering::Relaxed);
-        if looked > 0 && t - looked > 60_000 && let State::On(r) = &*l.state.lock() {
-            l.looked.store(0, Ordering::Relaxed);
-            _ = frames::write(&mut *r.input.lock(), &Ask { id: 0, what: What::Rest }, &[]);
-        }
-        if minutes > 0 && t - l.used.load(Ordering::Relaxed) > minutes as i64 * 60_000 {
+        if minutes > 0 && now() - l.used.load(Ordering::Relaxed) > minutes as i64 * 60_000 {
             let mut s = l.state.lock();
             if matches!(&*s, State::On(r) if r.waiting.lock().is_empty()) {
                 *s = State::Off;
             }
         }
+    }
+
+    /// It would have to be loaded first.
+    pub fn rests(&self) -> bool {
+        matches!(self, Meaning::Local(l) if matches!(&*l.state.lock(), State::Off))
     }
 
     /// "resting", "loading", "ready", or "failed" with what is wrong.

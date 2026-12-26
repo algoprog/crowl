@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Hit, Kind } from '@shared/types'
-import { GROUPS, KINDS, many, when } from '../lib/say'
+import { GROUPS, KINDS, many, timeOf, when } from '../lib/say'
 import { Icon, dragged } from '../parts/bits'
 import { Glyph } from '../parts/glyphs'
 
@@ -35,8 +35,8 @@ export function Wall({ hits, on, pick, open, sieve, setSieve, columns }: { hits:
           <div className="line" key={r.tiles[0]!.h.item.id} style={{ height: r.height + 36 }}>
             {r.tiles.map(({ h, w }) => (
               <button type="button" role="option" aria-selected={h.item.id === on} key={h.item.id} className={`tile ${h.item.id === on ? 'on' : ''}`} style={{ width: w }} onClick={() => pick(h.item.id)} onDoubleClick={() => open(h.item.id)} {...dragged(h.item)}>
-                <span className={`fig ${h.item.kind === 'image' ? '' : 'p'}`}><img src={h.picture && h.chunk && h.item.kind !== 'image' ? `/v1/picture/${h.chunk}?most=700` : `/v1/item/${h.item.id}/picture?most=700`} alt={h.item.title} loading="lazy" draggable={false} /></span>
-                <span className="cap"><Icon source={h.item.source} kind={h.item.kind} size={18} /><b>{h.item.title}{h.place && h.item.kind !== 'image' ? `, ${h.place}` : ''}</b><time>{when(h.date)}</time></span>
+                <span className={`fig ${h.item.kind === 'image' || h.item.kind === 'video' ? '' : 'p'}`}><img src={h.picture && h.chunk && h.item.kind !== 'image' ? `/v1/picture/${h.chunk}?most=700` : `/v1/item/${h.item.id}/picture?most=700`} alt={h.item.title} loading="lazy" draggable={false} /></span>
+                <span className="cap"><Icon source={h.item.source} kind={h.item.kind} size={18} /><b>{h.item.title}{h.item.kind === 'video' ? timeOf(h) && `, ${timeOf(h)}` : h.place && h.item.kind !== 'image' ? `, ${h.place}` : ''}</b><time>{when(h.date)}</time></span>
               </button>
             ))}
           </div>
@@ -51,7 +51,7 @@ export function Wall({ hits, on, pick, open, sieve, setSieve, columns }: { hits:
 const ratio = (h: Hit) => {
   const w = Number(h.item.extra.width), t = Number(h.item.extra.height)
   // pages stand upright; what is not known is taken for a photo
-  return w > 0 && t > 0 ? Math.min(2.4, Math.max(0.5, w / t)) : h.item.kind === 'image' ? 1.33 : h.item.kind === 'page' ? 0.9 : 0.75
+  return w > 0 && t > 0 ? Math.min(2.4, Math.max(0.5, w / t)) : { image: 1.33, video: 1.78, page: 0.9 }[h.item.kind as string] ?? 0.75
 }
 /** Rows as wide as the wall, each with pictures of one height and none cut. */
 function laid(hits: Hit[], width: number, gap = 12, want = 250): { height: number; tiles: { h: Hit; w: number }[] }[] {

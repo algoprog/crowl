@@ -94,6 +94,9 @@ export const readying = ({ model: { download: d } }: Status) => (d.all ? `Gettin
 /** The passage's place in words of the window: "page 3" of twelve. */
 export const pageOf = (place: string) => { const n = /\bpage (\d+)\b/i.exec(place)?.[1]; return n ? Number(n) : null }
 
+/** When in a film it was found: "12:34". Nothing when only its name was. */
+export const timeOf = (h: Hit) => (h.item.kind === 'video' && h.why.some(w => w.why === 'looks' || w.why === 'text') && /^at ([\d:]+)$/.exec(h.place)?.[1]) || ''
+
 const KEYS = {
   open: 'Enter', folder: 'Mod+Enter', look: 'Mod+Y', ask: 'Tab', wall: 'Mod+P', actions: 'Mod+K', pin: 'Mod+D', copy: 'Mod+Shift+C', similar: 'Mod+L', settings: 'Mod+,',
   next: 'ArrowDown', back: 'ArrowUp', tab: 'Mod+ArrowRight', untab: 'Mod+ArrowLeft', close: 'Escape',

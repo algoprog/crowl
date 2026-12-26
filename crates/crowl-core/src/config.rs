@@ -8,6 +8,8 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::model::Group;
+
 /// A group of settings: its name, what it is for, and of each setting the name, the type and what it does.
 pub type Explained = (&'static str, &'static str, &'static [(&'static str, &'static str, &'static str)]);
 
@@ -44,6 +46,7 @@ settings! {
         llm: Llm = Llm::default(),
         labels: Labels = Labels::default(),
         ask: Ask = Ask::default(),
+        assistants: Assistants = Assistants::default(),
         /// Own entries for the menu of a result, and own searches.
         actions: Vec<Action> = vec![],
         web_searches: Vec<WebSearch> = vec![],
@@ -117,7 +120,7 @@ settings! {
         passage: usize = 1400,
         /// How much of the passage before is repeated.
         overlap: usize = 160,
-        /// Read the words in pictures and scanned pages (with the system's own reader).
+        /// Read the words in pictures and scanned pages.
         read_pictures: bool = true,
         /// Also read documents attached to mails and messages.
         attachments: bool = true,
@@ -125,9 +128,16 @@ settings! {
         pages_as_pictures: String = "auto".into(),
         /// The most pages of one document looked at as pictures.
         page_pictures: u32 = 40,
+        /// The most pictures a film is remembered by: its key moments, with the words that are to be read in them.
+        /// Short films and those in which little happens get fewer. 0: only what its name and tags say.
+        video_pictures: u32 = 100,
         /// Squares a photo and a page are looked at with. More sees finer detail and takes longer.
         photo_tokens: u32 = 384,
         page_tokens: u32 = 1024,
+        /// What is also learned by what it means, by kind ("mail", "code"); "data" is logs, lists and long tables. What
+        /// is not named here is learned. The rest is found by its words: learning takes the longest of all, and code
+        /// and data are many.
+        learn: BTreeMap<String, bool> = [("code", false), ("data", false)].map(|(k, v)| (k.to_string(), v)).into(),
         /// "gentle", "normal" or "fast".
         speed: String = "normal".into(),
         /// Heavy work waits while on battery.
@@ -147,8 +157,9 @@ settings! {
         model_path: String = String::new(),
         vision_path: String = String::new(),
         gpu: bool = true,
-        /// Minutes without a search or anything to index after which the model gives its memory back. 0: never.
-        rest_minutes: u32 = 20,
+        /// Minutes without a search or anything to learn after which the model leaves the memory. It is back within
+        /// about a second. 0: never.
+        rest_minutes: u32 = 2,
         /// What the model wants before a question and before a passage.
         query_prefix: String = "Query: ".into(),
         passage_prefix: String = "Document: ".into(),
@@ -187,10 +198,10 @@ settings! {
     Files {
         on: bool = true,
         /// Folders to read. "~" is the home folder.
-        folders: Vec<String> = ["~/Desktop", "~/Documents", "~/Downloads", "~/Pictures"].map(String::from).into(),
+        folders: Vec<String> = ["~/Desktop", "~/Documents", "~/Downloads", "~/Pictures", if cfg!(target_os = "macos") { "~/Movies" } else { "~/Videos" }].map(String::from).into(),
         /// Left out, as in a .gitignore.
-        skip: Vec<String> = ["node_modules", "target", "__pycache__", ".venv", "venv", "*.photoslibrary", "*.app", "*.tmp", "*.crdownload", "*.part", "~$*", "Library", "Caches"].map(String::from).into(),
-        /// Also mind .gitignore files.
+        skip: Vec<String> = ["node_modules", "bower_components", "site-packages", "target", "DerivedData", "Pods", "__pycache__", ".venv", "venv", "~/go/pkg", "*.photoslibrary", "*.app", "*.tmp", "*.crdownload", "*.part", "~$*", "~/Library", "Caches"].map(String::from).into(),
+        /// Also mind .gitignore files, and leave out caches and installed packages that say what they are.
         gitignore: bool = true,
         hidden: bool = false,
         /// Larger files are found by name only.
@@ -285,6 +296,9 @@ settings! {
         context: u32 = 8192,
         /// How much it may write.
         answer: u32 = 700,
+        /// Minutes after its last answer after which a model on this computer leaves the memory, with Ollama and LM
+        /// Studio. 0: as they are set themselves.
+        rest_minutes: u32 = 2,
         /// Sent along as they are (for a server's own options).
         extra: Map<String, Value> = Map::new(),
     }
@@ -314,6 +328,14 @@ settings! {
         follow_ups: bool = true,
         /// Told to the language model with each question.
         instructions: String = String::new(),
+    }
+
+    /// AI assistants on this computer that search with Crowl, such as Claude Code and Codex.
+    Assistants {
+        /// Lets them in. They can search, read and look at what is found, and change nothing.
+        on: bool = false,
+        /// What they find, by tab ("mail", "messages"). What is not named here is open to them.
+        find: BTreeMap<String, bool> = [("mail", false), ("messages", false)].map(|(k, v)| (k.to_string(), v)).into(),
     }
 
     Action {
@@ -387,6 +409,13 @@ impl Config {
         let mut v = serde_json::to_value(self)?;
         merge(&mut v, patch);
         serde_json::from_value(v).context("this setting has the wrong form")
+    }
+}
+
+impl Assistants {
+    /// The tabs whose things no assistant is given.
+    pub fn closed(&self) -> Vec<Group> {
+        Group::ALL.into_iter().filter(|g| self.find.get(g.id()) == Some(&false)).collect()
     }
 }
 

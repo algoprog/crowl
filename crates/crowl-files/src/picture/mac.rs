@@ -9,9 +9,9 @@ use objc2::runtime::AnyObject;
 use objc2::{AnyThread, Message};
 use objc2_core_foundation::{CFData, CFDictionary, CFRetained, CFString, CFURL, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGBitmapContextCreate, CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGContext, CGDataProvider, CGImage, CGImageAlphaInfo, CGInterpolationQuality, kCGColorSpaceSRGB};
-use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, ns_string};
+use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSRange, NSString, ns_string};
 use objc2_image_io::*;
-use objc2_vision::{VNImageRequestHandler, VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel};
+use objc2_vision::{VNImageRequestHandler, VNRecognizeTextRequest, VNRecognizedText, VNRequest, VNRequestTextRecognitionLevel};
 
 use super::{Facts, HUGE, Line};
 use crate::Res;
@@ -108,7 +108,7 @@ pub(crate) fn open(src: &Src, most: u32) -> Res<RgbImage> {
 }
 
 /// Onto white, in plain sRGB.
-fn draw(c: &CGImage) -> Res<RgbImage> {
+pub(crate) fn draw(c: &CGImage) -> Res<RgbImage> {
     let (w, h) = (CGImage::width(Some(c)), CGImage::height(Some(c)));
     if w == 0 || h == 0 {
         bail!("an empty picture");
@@ -177,6 +177,23 @@ fn handed(img: &RgbImage) -> Res<CFRetained<CGImage>> {
     unsafe { CGImage::new(w, h, 8, 24, w * 3, Some(&space), CGBitmapInfo(0), Some(&from), null(), false, CGColorRenderingIntent::RenderingIntentDefault) }.context("no picture")
 }
 
+/// Where each word of a line begins and ends on the picture. None when one of them is not known.
+fn words_of_line(t: &VNRecognizedText, text: &str) -> Vec<[f64; 2]> {
+    let mut at = 0;
+    let of = |w: &str| {
+        let (from, long) = (at, w.encode_utf16().count());
+        at += long + 1;
+        let b = unsafe { t.boundingBoxForRange_error(NSRange::new(from, long)).ok()?.boundingBox() };
+        Some([b.origin.x, b.origin.x + b.size.width])
+    };
+    text.split(' ').map(of).collect::<Option<Vec<_>>>().unwrap_or_default()
+}
+
+/// macOS reads more letters than Crowl's own reader, and old scans better.
+pub(crate) fn other_letters() -> bool {
+    true
+}
+
 pub(crate) fn words(img: &RgbImage) -> Res<Vec<Line>> {
     autoreleasepool(|_| {
         let c = handed(img)?;
@@ -192,8 +209,11 @@ pub(crate) fn words(img: &RgbImage) -> Res<Vec<Line>> {
         for o in ask.results().into_iter().flatten() {
             let Some(t) = o.topCandidates(1).firstObject() else { continue };
             // from the bottom left, 0 to 1
-            let b = unsafe { o.boundingBox() };
-            out.push(Line { text: t.string().to_string(), x: b.origin.x as f32, y: (1.0 - b.origin.y - b.size.height) as f32, w: b.size.width as f32, h: b.size.height as f32, sure: t.confidence() });
+            let (b, from, to) = unsafe { (o.boundingBox(), o.bottomLeft(), o.bottomRight()) };
+            let tilt = ((from.y - to.y) * img.height() as f64).atan2((to.x - from.x) * img.width() as f64) as f32;
+            let text = t.string().to_string();
+            let words = if b.size.width > 0.0 { words_of_line(&t, &text).into_iter().map(|w| w.map(|x| (((x - b.origin.x) / b.size.width) as f32).clamp(0.0, 1.0))).collect() } else { vec![] };
+            out.push(Line { text, x: b.origin.x as f32, y: (1.0 - b.origin.y - b.size.height) as f32, w: b.size.width as f32, h: b.size.height as f32, sure: t.confidence(), tilt, words });
         }
         Ok(out)
     })

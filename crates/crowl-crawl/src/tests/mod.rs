@@ -798,7 +798,7 @@ fn obscura_opens_an_empty_frame() {
 #[ignore]
 fn speed() {
     let pages = 2000;
-    let article = include_str!("../../tests/pages/article.html").replace("<link rel=\"canonical\" href=\"https://tram.example/tiles\">", "");
+    let article = include_str!("../../../crowl-page/tests/pages/article.html").replace("<link rel=\"canonical\" href=\"https://tram.example/tiles\">", "");
     let filler: String = (0..60).map(|i| format!("<p>Paragraph {i} of a page as long as pages are, with a <a href='/x{i}.zip'>link</a> and some words around it, so that there is something to read and to weigh.</p>")).collect();
     for at_once in [4, 16] {
         let mut b = Bench::new();
