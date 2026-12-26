@@ -18,9 +18,21 @@ dialog.showOpenDialog = async () => ({ canceled: !process.env.CROWL_PICKS, fileP
 // tests reach no internet: under this one of its names, this computer passes for a public one
 const check = BlockList.prototype.check
 BlockList.prototype.check = function (at, kind) { return at !== '::ffff:7f00:1' && check.call(this, at, kind) }
+// on a Mac: which app is in front, as the system would have it. An ordinary window brings its app there, the search does not
+let active = false, hidden = false
+app.isActive = () => active
+app.isHidden = () => hidden
+app.focus = () => { active = true; note('in front') }
+app.hide = () => { active = false; hidden = true; note('gone') }
+app.show = () => { hidden = false; note('back') }
 BrowserWindow.prototype.previewFile = p => note('look', p)
 const open = new WeakSet()
-BrowserWindow.prototype.show = function () { open.add(this); note('show', this.webContents.getURL().split('/').slice(3).join('/')) }
+BrowserWindow.prototype.show = function () {
+  const page = this.webContents.getURL().split('/').slice(3).join('/')
+  open.add(this)
+  if (page !== 'index.html') active = true
+  note('show', page)
+}
 BrowserWindow.prototype.hide = function () { open.delete(this) }
 BrowserWindow.prototype.isVisible = function () { return open.has(this) }
 for (const k of ['showInactive', 'focus']) BrowserWindow.prototype[k] = function () {}

@@ -128,7 +128,12 @@ test('a result can be looked at, copied, dragged and compared', async () => {
   await c.type('crane', 'document.querySelector(".left .row b")?.innerText === "crane plan.md"')
   await act('copy path')
   await noted('copy', 'crane plan.md')
-  if (process.platform === 'darwin') { await act('quick look'); await noted('look', 'crane plan.md') }
+  if (process.platform === 'darwin') {
+    await act('quick look')
+    await noted('look', 'crane plan.md')
+    // it hears the keys that close it only while Crowl is the app in front
+    assert.equal(c.noted[c.noted.findIndex(n => n[0] === 'look') - 1]?.[0], 'in front')
+  }
   await drag('.left .row')
   await noted('drag', 'crane plan.md', 'with a picture')
   // without search by meaning: by the words they share

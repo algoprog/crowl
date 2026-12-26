@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import { BrowserWindow, type Session, type WebContents, WebContentsView, net } from 'electron'
 import type { SigningIn, Told } from '@shared/types'
 import { profile } from '../host'
-import { icon } from '../windows'
+import { giveBack, icon } from '../windows'
 import type { Who } from './service'
 import { type Fetch, SignedOut, TooLarge, Web, type Window } from './web'
 
@@ -154,7 +154,7 @@ export function signIn(o: { name: string; start: string; profile: string; hosts?
     watch(c)
     open = { w, done: () => void (o.who ? look(true) : end({ name: o.name, me: '' })) }
     w.on('close', () => { if (open?.w === w) open = null; for (const x of windows) if (!x.isDestroyed()) x.close() })
-    w.on('closed', () => void end(null))
+    w.on('closed', () => { void end(null); giveBack() })
     w.once('ready-to-show', () => { w.show(); w.focus(); c.focus() })
     void w.loadURL('crowl://app/signin.html')
     void c.loadURL(o.start).catch(() => {})

@@ -25,7 +25,7 @@ async function openItem(i: Item, how: OpenHow, w: Search): Promise<string> {
   }
   if (!existsSync(i.open)) return 'It is no longer where Crowl found it.'
   if (how === 'folder') { shell.showItemInFolder(i.open); return '' }
-  if (how === 'look' && process.platform === 'darwin') { w.win.previewFile(i.open, i.title); return '' }
+  if (how === 'look' && process.platform === 'darwin') { w.preview(i.open, i.title); return '' }
   return shell.openPath(i.open)
 }
 

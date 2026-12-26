@@ -23,6 +23,22 @@ function tie(w: BrowserWindow): void {
   c.on('render-process-gone', () => { setTimeout(() => { if (!state.quitting && !c.isDestroyed()) c.reload() }, rest()) })
 }
 
+/** Brings a window up, to be typed in. */
+function front(w: BrowserWindow): void {
+  // hidden as a whole (giveBack), an app shows none of its windows
+  if (mac && app.isHidden()) app.show()
+  w.show()
+  w.focus()
+}
+
+/**
+ * On a Mac an app stays the active one when its last window goes, and what is typed then goes nowhere. Hidden as a
+ * whole, it gives the keys back to the app before. Not at once: another window may be taking the place of this one.
+ */
+export function giveBack(): void {
+  if (mac) setTimeout(() => { if (app.isActive() && !settings && !BrowserWindow.getAllWindows().some(w => w.isVisible())) app.hide() }, 60)
+}
+
 /** The search window: made once, kept hidden, and shown over whatever is open. */
 export class Search {
   readonly win: BrowserWindow
@@ -84,16 +100,24 @@ export class Search {
     if (wall !== (this.#as === 'wall')) this.#as = wall ? 'wall' : 'full'
     this.#place(screen.getDisplayNearestPoint(screen.getCursorScreenPoint()))
     this.tell({ what: 'shown', value: { wall, again: Date.now() - this.#hidden < this.look.remember_seconds * 1000 } })
-    this.win.show()
-    this.win.focus()
+    front(this.win)
   }
 
   hide(): void {
     if (!this.win.isVisible()) return
     this.#hidden = Date.now()
+    if (mac) this.win.closeFilePreview()
     this.win.hide()
     this.tell({ what: 'hidden', value: null })
     if (this.#as === 'wall') this.#as = 'full'
+    giveBack()
+  }
+
+  /** A Mac's own quick look at a file, over the search. */
+  preview(path: string, title: string): void {
+    // it hears keys only in the active app, which the search need not be: the space that closes it would go to the app before
+    app.focus({ steal: true })
+    this.win.previewFile(path, title)
   }
 
   toggle(wall = false): void {
@@ -107,8 +131,7 @@ let settings: BrowserWindow | null = null
 export function openSettings(part: string): BrowserWindow {
   if (settings) {
     settings.webContents.send('told', { what: 'go', value: part } satisfies Told)
-    settings.show()
-    settings.focus()
+    front(settings)
     return settings
   }
   const s = new BrowserWindow({
@@ -117,8 +140,8 @@ export function openSettings(part: string): BrowserWindow {
     webPreferences: web(),
   })
   tie(s)
-  s.once('ready-to-show', () => { s.show(); s.focus() })
-  s.on('closed', () => { settings = null })
+  s.once('ready-to-show', () => front(s))
+  s.on('closed', () => { settings = null; giveBack() })
   void s.loadURL(`${HOME}settings.html#${part}`)
   settings = s
   return s

@@ -46,6 +46,27 @@ test('the first steps go on where they were, and later a start opens the search'
   } finally { await c.end() }
 })
 
+test('on a Mac the app before has the keys again when the last window is gone', { skip: process.platform !== 'darwin' }, async () => {
+  const c = await Crowl.start({ files })
+  try {
+    const close = async () => { const p = await c.page('settings.html'); await p.run('setTimeout(() => window.close())') }
+    const front = () => c.noted.filter(n => ['show', 'gone', 'back'].includes(n[0]!)).map(n => n.join(' '))
+    await c.settings('apps')
+    await until('the settings', async () => front().length)
+    await close()
+    await until('Crowl to go', async () => front().length === 2)
+    // called again it is there again, and Settings closed for the search leave the keys to that
+    await c.settings('files')
+    await until('the settings again', async () => front().length === 4)
+    await c.search.run('window.crowl.ask("search")')
+    await until('the search', async () => front().length === 5)
+    await wait(300)
+    await c.search.run('window.crowl.ask("hide")')
+    await until('Crowl to go again', async () => front().length === 6)
+    assert.deepEqual(front(), ['show settings.html#apps', 'gone', 'back', 'show settings.html#files', 'show index.html', 'gone'])
+  } finally { await c.end() }
+})
+
 test('an engine that falls is started again, and the search goes on', async () => {
   const c = await Crowl.start({ files })
   try {
