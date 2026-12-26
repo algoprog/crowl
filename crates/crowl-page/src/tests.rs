@@ -85,11 +85,17 @@ fn empty_frames_are_told_from_short_pages() {
     assert!(shell("<div id=root></div>") && shell("<noscript>You need to enable JavaScript to run this app.</noscript><div id=app><p>Loading</p></div>") && shell("<app-main></app-main>"));
     assert!(!shell(&format!("<p>{}</p>", "Words that are really there. ".repeat(20))));
     assert!(!open("<html><title>x</title><body><p>Short, and that is all.</p></body></html>", "https://a.example/").shell);
-    // a short page with a counter in it
     // an app that puts its text on buttons
     let list: String = ["pet", "store", "user", "order"].iter().map(|s| format!("<div><button><span>/{s}</span> <span>{}</span></button></div>", format!("What can be done with a {s}, and how to ask for it. ").repeat(5))).collect();
     assert!(all(&open(&format!("<body><p>An interface.</p>{list}</body>"), "https://a.example/")).contains("/order What can be done with a order"));
+    // a short page with a counter in it
     assert!(!shell("<h1>Example</h1><p>This address is for use in examples, and there is nothing more to say about it than that.</p>"));
+    // what a visitor without JavaScript is shown: a note with much around it, or the page itself
+    let without = |t: &str| open(&format!("<html><head><title>App</title><script src=/a.js></script></head><body><noscript><style>{}</style><main>{t}</main></noscript><div id=app></div></body></html>", "p { color: red } ".repeat(70)), "https://a.example/");
+    let note = without("<h1>This page requires JavaScript.</h1><p>Please turn on JavaScript in your browser and refresh the page to view its content.</p><p>For other programs there is <a href=/a.md>the page as Markdown</a>, without all that is around it.</p>");
+    assert!(note.shell && !all(&note).contains("turn on"));
+    let page = without(&format!("<h1>Seeds</h1><p>Better with JavaScript.</p><p>{}</p>", "Sow them in March, on a window that looks to the south. ".repeat(20)));
+    assert!(!page.shell && all(&page).contains("Sow them in March"));
 }
 
 #[test]

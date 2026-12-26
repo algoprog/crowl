@@ -140,8 +140,6 @@ export interface Status {
   hold: 'ending' | 'paused' | 'battery' | null
   /** What search by meaning needs. Crowl fetches it by itself. */
   model: { state: 'off' | 'missing' | 'resting' | 'loading' | 'ready' | 'failed'; error: string; download: Fetching }
-  /** The small browser that can be fetched; none for this kind of computer. */
-  obscura: { here: boolean; version: string; size: number; download: Fetching } | null
   size: { texts: number; words: number; vectors: number; pictures: number }
   settings_file: string
   app: boolean

@@ -90,7 +90,9 @@ pub fn read(html: &str, at: &Url) -> Page {
     // some forums write the whole page a second time for visitors without code, and nothing for the others
     if without_code.len() > 1000 && p.text_len() < 400 {
         let (q, _) = read_once(&without_code, at);
-        if q.text_len() > p.text_len() * 2 {
+        // a few words that ask for JavaScript are not the page: that comes with its own code
+        let note = p.shell && q.text_len() < 600 && q.parts.iter().any(|(_, t)| t.to_lowercase().contains("javascript"));
+        if !note && q.text_len() > p.text_len() * 2 {
             p.links.extend(q.links);
             (p.parts, p.pictures, p.shell) = (q.parts, if q.pictures.is_empty() { p.pictures } else { q.pictures }, false);
         }

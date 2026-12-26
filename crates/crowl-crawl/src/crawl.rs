@@ -22,12 +22,12 @@ use url::Url;
 use crate::address::{self, Named, Pattern, Scope, Traps};
 use crate::net::{self, Known, Net, Pace, RobotsKept, Signed, Since, Trouble, Want};
 use crate::state::{self, List, Row1, Stand, State};
-use crate::{ASKS_TO_SIGN_IN, Changed, Failed, Rendered, Report, Status, Tools, lists, pictures, render, text};
+use crate::{ASKS_TO_SIGN_IN, Changed, Failed, Rendered, Report, Status, Tools, lists, pictures, text};
 
 const HOUR: Millis = 3_600_000;
 const DAY: Millis = 24 * HOUR;
 /// Raised when pages are read in a new way, so that all are read again.
-const WAY: u32 = 2;
+const WAY: u32 = 3;
 /// Single pages read at the same time. Most are of different websites; those of the same one still take turns.
 const SINGLES: usize = 6;
 
@@ -288,7 +288,7 @@ fn starts(site: &Site) -> Vec<Url> {
 
 /// What of the settings changes how pages are found and read: when it differs, all are read again.
 fn way(s: &Site, t: &Tools) -> String {
-    json!([WAY, s.start, s.keep, s.skip, s.depth, s.robots, s.javascript, s.pictures, s.screenshots, s.signed_in.is_empty(), t.obscura().is_some() || t.renderer.is_some(), t.documents.is_some()]).to_string()
+    json!([WAY, s.start, s.keep, s.skip, s.depth, s.robots, s.javascript, s.pictures, s.screenshots, s.signed_in.is_empty(), t.renderer.is_some(), t.documents.is_some()]).to_string()
 }
 
 fn every(site: &Site) -> Millis {
@@ -320,38 +320,21 @@ impl Ctx {
     fn signed(&self) -> bool {
         self.net.signed.is_some()
     }
-    /// Sign-ins never leave Crowl's own windows, so only those can open such pages.
     fn can_render(&self) -> bool {
-        self.tools.renderer.is_some() || (self.tools.obscura().is_some() && !self.signed())
+        self.tools.renderer.is_some()
     }
 
     async fn render(&self, u: &Url, picture: bool) -> Result<Rendered, Trouble> {
+        let Some(r) = self.tools.renderer.clone() else { return Err(Trouble::Tool("There is nothing here to open it with.".into())) };
         let _turn = self.renders.acquire().await.map_err(|_| Trouble::Broken)?;
         if let Err(wait) = self.net.pace.turn(u, self.net.pause, false, self.net.limits.patience).await {
             return Err(Trouble::Busy(now() + wait.as_millis() as Millis));
         }
-        let mut got = Err(Trouble::Tool("There is nothing here to open it with.".into()));
-        if let Some(o) = self.tools.obscura().filter(|_| !self.signed()) {
-            let local = u.host_str().is_some_and(|h| self.net.known.allows(h));
-            got = render::obscura(o, u, &self.net.agent, picture, local, self.tools.limits.render).await;
+        let (u, profile) = (u.clone(), self.site.signed_in.clone());
+        match tokio::task::spawn_blocking(move || r.render(&u, &profile, picture)).await {
+            Ok(Ok(r)) => Ok(r),
+            _ => Err(Trouble::Tool("The page could not be opened in a window of Crowl.".into())),
         }
-        // what Obscura cannot open, a real window may
-        let empty = |r: &Rendered| {
-            let p = page::read(&r.html, &r.address);
-            p.shell || p.text_len() < 40
-        };
-        if let Some(r) = self.tools.renderer.clone()
-            && got.as_ref().map_or(true, empty)
-        {
-            let (u, profile) = (u.clone(), self.site.signed_in.clone());
-            let window = tokio::task::spawn_blocking(move || r.render(&u, &profile, picture)).await;
-            match window {
-                Ok(Ok(r)) => got = Ok(r),
-                _ if got.is_ok() => {}
-                _ => got = Err(Trouble::Tool("The page could not be opened in a window of Crowl.".into())),
-            }
-        }
-        got
     }
 }
 
@@ -510,6 +493,7 @@ async fn read(c: &Arc<Ctx>, start: Url, got: &mut Got) -> Result<What, Trouble> 
                     if signed && (address::signs_in(&r.address) || (q.asks_password && q.text_len() < 600)) {
                         return Err(Trouble::SignedOut);
                     }
+                    partly = c.site.screenshots && r.picture.is_none();
                     shot = r.picture;
                     if fits && (q.text_len() > p.text_len() || q.links.len() > p.links.len()) {
                         got.code = 1;
@@ -518,7 +502,8 @@ async fn read(c: &Arc<Ctx>, start: Url, got: &mut Got) -> Result<What, Trouble> 
                         got.code = -1;
                     }
                 }
-                // the frame alone is better than nothing, and it is tried again
+                // an empty frame says nothing: what is known of the page stays, and it is tried again
+                Err(t) if p.shell || got.row.code == 1 => return Err(t),
                 Err(_) => partly = true,
             }
         } else if wanted {
@@ -560,7 +545,7 @@ async fn read(c: &Arc<Ctx>, start: Url, got: &mut Got) -> Result<What, Trouble> 
         }
         let shown = p.pictures.iter().filter(|s| !s.social).map(|s| name_of(&s.from)).collect::<Vec<_>>().join("\n");
         let shown = if shown.is_empty() { 0 } else { text::hash(&shown) };
-        if words == got.row.words && shown == got.row.shown && got.row.stand == Stand::Kept && got.at.as_ref().is_some_and(|a| a.as_str() == got.row.address) {
+        if words == got.row.words && shown == got.row.shown && !got.row.partly && got.row.stand == Stand::Kept && got.at.as_ref().is_some_and(|a| a.as_str() == got.row.address) {
             if partly {
                 (got.etag, got.last_modified) = Default::default();
             }
@@ -570,10 +555,8 @@ async fn read(c: &Arc<Ctx>, start: Url, got: &mut Got) -> Result<What, Trouble> 
         let (kept, missed) = pictures_of(c, shown_here).await;
         partly |= missed;
         if c.site.screenshots && shot.is_none() && is_html && !wanted && c.can_render() {
-            match c.render(&at, true).await {
-                Ok(r) => shot = r.picture,
-                Err(_) => partly = true,
-            }
+            shot = c.render(&at, true).await.ok().and_then(|r| r.picture);
+            partly |= shot.is_none();
         }
         let shot = match shot {
             Some(b) => shrink(c, b).await.ok().flatten(),
@@ -1189,7 +1172,7 @@ impl<'a> Run<'a> {
             // the index is what counts: what it does not have is read whole
             let has = r.stand == Stand::Kept && self.out.version(&a).is_some_and(|v| v == r.version);
             if !has || r.way != self.way {
-                (r.etag, r.last_modified, r.words) = Default::default();
+                (r.etag, r.last_modified, r.words, r.code) = Default::default();
             }
             if from_new && !r.named && r.stand == Stand::Waiting && Url::parse(&a).is_ok_and(|u| self.traps.spent(&u)) {
                 self.waiting = self.waiting.saturating_sub(1);
@@ -1414,7 +1397,7 @@ impl<'a> Run<'a> {
                 (row.stand, row.why, row.same_as) = (Stand::Kept, String::new(), 0);
                 (row.misses, row.errors, row.left_map) = (0, 0, false);
                 (row.words, row.shown, row.bare, row.code, row.pictures) = (words, shown, bare, got.code, shows);
-                (row.etag, row.last_modified) = if partly { Default::default() } else { (got.etag, got.last_modified) };
+                (row.etag, row.last_modified, row.partly) = (got.etag, got.last_modified, partly);
                 (row.title, row.version, row.modified) = (f.title.clone(), f.version.clone(), f.modified);
                 row.read_at = Some(now());
                 if row.changes > 0 {

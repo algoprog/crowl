@@ -1,6 +1,7 @@
 //! Reads a website into memory and says what it found:
-//! cargo run --release -p crowl-crawl --example crawl -- <address> [--pages N] [--depth N] [--js auto|always|never]
-//!   [--obscura PATH] [--pictures] [--screenshots] [--pause MS] [--at-once N] [--text] [--again] [--save FOLDER]
+//! cargo run --release -p crowl-crawl --example crawl -- <address> [--pages N] [--depth N] [--pause MS] [--at-once N]
+//!   [--pictures] [--text] [--again] [--save FOLDER]
+//! It has no window to run a page's own code in: only the app does that.
 
 use anyhow::{Context, Result, bail};
 use crowl_core::Part;
@@ -10,7 +11,6 @@ use crowl_crawl::{Crawler, Tools};
 
 fn main() -> Result<()> {
     let mut site = Site { id: "example".into(), pages: 20, depth: 2, pictures: false, screenshots: false, ..Default::default() };
-    let mut tools = Tools::default();
     let (mut text, mut again, mut save) = (false, false, None);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -18,13 +18,10 @@ fn main() -> Result<()> {
         match a.as_str() {
             "--pages" => site.pages = value()?.parse()?,
             "--depth" => site.depth = value()?.parse()?,
-            "--js" => site.javascript = value()?,
             "--pause" => site.pause_ms = value()?.parse()?,
             "--at-once" => site.at_once = value()?.parse()?,
-            "--obscura" => tools.obscura = Some(value()?.into()),
             "--save" => save = Some(std::path::PathBuf::from(value()?)),
             "--pictures" => site.pictures = true,
-            "--screenshots" => site.screenshots = true,
             "--text" => text = true,
             "--again" => again = true,
             _ if a.starts_with("--") => bail!("{a} is not known"),
@@ -32,7 +29,7 @@ fn main() -> Result<()> {
         }
     }
     let dir = std::env::temp_dir().join(format!("crowl-crawl-{}", std::process::id()));
-    let crawler = Crawler::new(&dir, tools)?;
+    let crawler = Crawler::new(&dir, Tools::default())?;
     let mut tray = Tray::new();
     let done = crawler.crawl(&site, &mut tray, false);
     let status = crawler.status(&site.id);
@@ -53,7 +50,7 @@ fn main() -> Result<()> {
             for p in &f.parts {
                 match p {
                     Part::Text { text, place } => println!("    [{place}]\n{}", text.lines().map(|l| format!("    {l}")).collect::<Vec<_>>().join("\n")),
-                    Part::Picture { words, page, .. } => println!("    ({}) {}", if *page { "the page as seen" } else { "picture" }, words.replace('\n', " / ")),
+                    Part::Picture { words, .. } => println!("    (picture) {}", words.replace('\n', " / ")),
                 }
             }
         }
@@ -74,7 +71,7 @@ fn main() -> Result<()> {
         println!("a second time: {} pages read, {} the same, {} changed, {} new, {:.2} MB in {:.1} s", r.read, r.same, r.changed, r.new, r.bytes as f64 / 1e6, r.ms as f64 / 1000.0);
     }
     if r.need_code > 0 {
-        println!("{} of them stay empty without their own code. Give --obscura PATH to run it.", r.need_code);
+        println!("{} of them stay empty without their own code. The app opens those in a hidden window.", r.need_code);
     }
     Ok(())
 }

@@ -273,8 +273,6 @@ test('a website whose pages are empty without their own code is read in a hidden
     await click('A picture of each page')
     const look = async () => { const [h] = await c.find('fog'); return c.search.run<string>(`fetch('/v1/item/${h?.item.id}/picture').then(r => r.status + ' ' + r.headers.get('content-type'))`) }
     await until('its picture', async () => /^200 image/.test(await look()))
-    // what could open them with less is offered, not fetched
-    await p.until('/Obscura\\s+A download of 68 MB/.test(document.querySelector(".in").innerText)')
     await outWithSite()
     await nothingWrong()
   } finally { s.end() }

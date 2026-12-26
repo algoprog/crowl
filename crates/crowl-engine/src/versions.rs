@@ -9,13 +9,12 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use crowl_core::{Millis, now, said};
-use crowl_crawl::fingerprint;
 use parking_lot::Mutex;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::task::block_in_place;
 
-use crate::models::{self, Damaged, Fetching, Progress};
+use crate::models::{self, Damaged, Fetching, Progress, fingerprint};
 use crate::swap::{self, Outcome, Plan, Put};
 
 /// What each version says of itself and of its files.

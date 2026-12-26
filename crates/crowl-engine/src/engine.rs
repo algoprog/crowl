@@ -33,8 +33,6 @@ use crate::work::{self, Board, Lane, Shown, Sort, Watch};
 
 /// Heavy work waits this long after a search.
 const HUSH: Millis = 1500;
-/// The name of its program.
-const OBSCURA: &str = if cfg!(windows) { "obscura.exe" } else { "obscura" };
 const BY_HAND: &str = "settings.json was changed but cannot be used";
 const ANEW: &str = "Crowl’s index was damaged and is being made anew. What you had pinned has to be pinned again.";
 const NOT_YET: &str = "Crowl is still getting ready to search by meaning. Try again in a few minutes.";
@@ -154,7 +152,6 @@ pub struct Engine {
     model_files: Fetching,
     /// The model's files are not asked for again before this, after they did not come through.
     fetch_after: AtomicI64,
-    pub obscura: Fetching,
     pub versions: Versions,
     pub on: Handle,
 }
@@ -177,6 +174,10 @@ impl Engine {
     /// version of the app it belongs to.
     pub fn start(dir: &Path, on: Handle, waiting: bool, app: Option<String>) -> Result<Arc<Engine>> {
         std::fs::create_dir_all(dir)?;
+        // a browser that version 0.2.0 could fetch for websites, of 70 MB, and nothing uses any more
+        for f in std::fs::read_dir(dir.join("tools")).into_iter().flatten().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("obscura")) {
+            _ = if f.path().is_dir() { std::fs::remove_dir_all(f.path()) } else { std::fs::remove_file(f.path()) };
+        }
         let settings = dir.join("settings.json");
         let config = Config::load(&settings)?;
         let ix = Index::open(&dir.join("index"), config.clone())?;
@@ -219,13 +220,12 @@ impl Engine {
             events: broadcast::channel(256).0,
             news: Mutex::new(anew.then(|| ANEW.into())),
             model_files: Fetching::default(),
-            obscura: Fetching::default(),
             versions: Versions::new(dir.join("updates"), app),
             on,
         });
         let windows = Arc::new(Windows(Arc::downgrade(&e)));
         let documents = Arc::new(Documents { tools, of: Arc::downgrade(&e) });
-        let crawler = Crawler::new(&dir.join("sites"), crowl_crawl::Tools { obscura: Some(e.obscura_dir().join(OBSCURA)), renderer: Some(windows.clone()), cookies: Some(windows), documents: Some(documents), ..Default::default() })?;
+        let crawler = Crawler::new(&dir.join("sites"), crowl_crawl::Tools { renderer: Some(windows.clone()), cookies: Some(windows), documents: Some(documents), ..Default::default() })?;
         _ = e.crawler.set(crawler);
         *e.watch.lock() = Some(Watch::new(&e));
         e.set_meaning();
@@ -429,30 +429,6 @@ impl Engine {
         });
     }
 
-    // ---- Obscura, a small browser for pages that are empty without their own code
-
-    pub fn obscura_dir(&self) -> PathBuf {
-        self.dir.join("tools").join("obscura")
-    }
-    /// Fetches it, in the background. The next website read uses it.
-    pub fn fetch_obscura(self: &Arc<Self>) {
-        let Some(d) = crowl_crawl::obscura_release().filter(|_| self.obscura.begin()) else { return };
-        let e = self.clone();
-        self.on.spawn(async move {
-            let r = models::fetch_program(&e.web, &d, &e.obscura_dir(), |p| {
-                e.tell_status();
-                e.obscura.far(p) && !e.ending.is()
-            })
-            .await;
-            e.obscura.end(r);
-            e.tell_status();
-        });
-    }
-    pub fn remove_obscura(&self) -> Result<()> {
-        std::fs::remove_dir_all(self.obscura_dir()).context("Obscura could not be removed. It may be at work: try again in a moment")?;
-        self.tell_status();
-        Ok(())
-    }
 
     // ---- new versions of Crowl itself
 
@@ -745,7 +721,6 @@ impl Engine {
             "reading": self.board.reading(),
             "hold": self.hold().filter(|h| *h != "searching"),
             "model": {"state": state, "error": why, "download": self.model_files.now()},
-            "obscura": crowl_crawl::obscura_release().map(|d| json!({"here": self.obscura_dir().join(OBSCURA).is_file(), "version": d.version, "size": d.size, "download": self.obscura.now()})),
             "size": {"texts": size[0], "words": size[1], "vectors": size[2], "pictures": size[3]},
             "settings_file": self.settings_file(),
             "app": self.host.listening.load(Ordering::Relaxed) > 0,

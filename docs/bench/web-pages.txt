@@ -24,19 +24,30 @@ By kind, of the 511        F1    pages
 
 On a Mac with an M2 Pro whose cores were all busy with other things: 5 ms a page of 90 KB, 8 ms a page of 270 KB, on one core.
 
-How long pages take that need a browser, in ms a page: made-up pages of a website on this computer that answers each request
-after 20 ms, as if from the internet. Pages that "build themselves" are empty until their own code has fetched the text; the
-others have it in them. Small programs opened them the way Crowl does. The middle one of six rounds of 12 pages (windows) or
-nine of 40 (Obscura), 26 December 2026.
+Pages that are empty until their own code has run, 26 December 2026: Crowl's hidden window beside Obscura 0.2.9
+(github.com/h4ckf0r0day/obscura), a small browser made for programs. 35 public pages of the kind: Apple's and Swift's
+documentation, crates.io, Bluesky, Kaggle, Grafana, Swagger, Redoc, docsify, playgrounds and others. Four at a time, a new
+Obscura for each page, and the text that Crowl makes of what came out. Two rounds on the same Mac.
+
+                                              Hidden window          Obscura
+A page, the middle one                       2.3 and 4.1 s      5.2 and 4.9 s
+Pages with at least 80 % of the words
+  that the window finds                                         23 of 34, 19 of 33
+Pages with fewer than half of them                              10 of 34, 14 of 33
+One at a time, ten pages both can open               2.0 s              2.8 s
+With a picture of each, 16 ordinary pages            1.6 s              9.4 s
+  pictures that came                                    16                 15
+
+Waiting until the network is quiet helped Obscura little: 24 of 34 pages instead of 23, and 6.7 s a page. From crates.io,
+Bluesky, Grafana and docsify it brought nothing. So Crowl uses its window, and no longer offers Obscura as version 0.2.0 did.
+
+That offer came from pages made up for the purpose, light ones on this computer that answer after 20 ms. On those Obscura is
+the quicker one, in ms a page (the middle one of six rounds of 12 pages for windows, of nine of 40 for Obscura):
 
                                        build themselves               have their text
                                     one by one   several at once   one by one   several at once
 Hidden window, Crowl 0.1.0                 850     430 (two)              712     359 (two)
-Hidden window, Crowl 0.2.0                 455     227 (two)              335     175 (two)
+Hidden window, since 0.2.0                 455     227 (two)              335     175 (two)
 Obscura 0.2.9, a new one for each page     130      33 (four)              45      12 (four)
-Obscura kept running                       103      25 (four)              34       9 (four)
 
-Pages that have their text are read without a browser, so those columns only show what opening one costs. Crowl opens two at a
-time, and asks a website for no more than four pages a second unless told otherwise: with pages as light as these the window
-now keeps up with that by itself. Obscura kept running would save some 25 ms a page. A new one for each page leaves nothing
-behind of the last, so Crowl stays with that.
+Pages that have their text are read without a browser, so those columns only show what opening one costs.

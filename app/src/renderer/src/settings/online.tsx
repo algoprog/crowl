@@ -1,9 +1,9 @@
 import { Fragment, useEffect, useState } from 'react'
 import type { Service, Site, Source, Typed } from '@shared/types'
-import { app, config, get, post, set, status, trouble, wrong } from '../lib/app'
-import { ago, bytes, many } from '../lib/say'
+import { app, config, get, set, trouble, wrong } from '../lib/app'
+import { ago, many } from '../lib/say'
 import { Icon } from '../parts/bits'
-import { Bar, Choose, Count, Field, Group, Pick, Row, Sure, Toggle, Words } from './fields'
+import { Choose, Count, Field, Group, Pick, Row, Toggle, Words } from './fields'
 import { Back, SourceRow, look, useSources } from './sources'
 
 const OFTEN: [string, string][] = [['5', 'Every 5 minutes'], ['15', 'Every 15 minutes'], ['30', 'Every half hour'], ['60', 'Every hour'], ['240', 'Every 4 hours'], ['1440', 'Once a day']]
@@ -151,26 +151,7 @@ export function Sites() {
         </form>
       </Group>
       {s.length > 0 && <Group title="Websites">{s.map(x => <SiteRow key={x.id} s={x} />)}</Group>}
-      {s.length > 0 && <Obscura />}
     </>
-  )
-}
-
-/** A small browser the user may fetch. Without it Crowl opens such pages in a window of its own. */
-function Obscura() {
-  const o = status.use()?.obscura
-  if (!o) return null
-  const d = o.download, to = (what: string) => void post('/v1/obscura', { do: what }).catch(trouble)
-  return (
-    <Group title="Pages that build themselves" hint="Some pages are empty until their own code has run. Crowl opens those out of sight, in a window of its own. With Obscura, a small browser made for this, that takes less than half the memory. It is never given a sign-in.">
-      <Row
-        name="Obscura"
-        hint={d.running ? `Downloading, ${bytes(d.done)} of ${bytes(d.all || o.size)}` : d.error ? <span className="bad">{d.error}</span> : <>{o.here ? `Here, version ${o.version}` : `A download of ${bytes(o.size)}, free and open (Apache-2.0)`}. <button type="button" className="link" onClick={() => void app.openAddress('https://github.com/h4ckf0r0day/obscura')}>What is it?</button></>}
-        under={d.running && <Bar part={d.done / Math.max(1, d.all)} />}
-      >
-        {d.running ? <button type="button" className="btn quiet" onClick={() => to('stop')}>Stop</button> : o.here ? <Sure ask="Remove it?" run={() => to('remove')}>Remove</Sure> : <button type="button" className="btn" onClick={() => to('fetch')}>{d.error ? 'Try again' : 'Download'}</button>}
-      </Row>
-    </Group>
   )
 }
 

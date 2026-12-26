@@ -6,14 +6,12 @@ mod crawl;
 mod lists;
 mod net;
 mod pictures;
-mod render;
 mod robots;
 mod state;
 #[cfg(test)]
 mod tests;
 mod text;
 
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,7 +22,6 @@ pub use url::Url;
 
 pub use crawl::Crawler;
 pub use net::Trouble;
-pub use render::{Download, fingerprint, obscura_release};
 
 /// Opens a page in a hidden window of the app, as a browser does.
 pub trait Renderer: Send + Sync {
@@ -62,8 +59,6 @@ pub const AGENT: &str = "Crowl/0.1 (personal search)";
 /// What the crawler is given to work with.
 #[derive(Clone)]
 pub struct Tools {
-    /// Where Obscura is, or will be when the user fetches it.
-    pub obscura: Option<PathBuf>,
     pub renderer: Option<Arc<dyn Renderer>>,
     pub documents: Option<Arc<dyn Documents>>,
     pub cookies: Option<Arc<dyn Cookies>>,
@@ -73,16 +68,9 @@ pub struct Tools {
     pretend: std::collections::HashMap<String, std::net::SocketAddr>,
 }
 
-impl Tools {
-    fn obscura(&self) -> Option<&Path> {
-        self.obscura.as_deref().filter(|p| p.is_file())
-    }
-}
-
 impl Default for Tools {
     fn default() -> Self {
         Tools {
-            obscura: None,
             renderer: None,
             documents: None,
             cookies: None,
@@ -110,7 +98,6 @@ pub struct Limits {
     pub picture_quality: f32,
     /// Pages opened with their own code at the same time. Each takes 60 to 360 MB of memory.
     pub renders: usize,
-    pub render: Duration,
     pub connect: Duration,
     /// Without a single byte coming.
     pub quiet: Duration,
@@ -137,7 +124,6 @@ impl Default for Limits {
             picture_least: 200,
             picture_quality: 72.0,
             renders: 2,
-            render: s(25),
             connect: s(10),
             quiet: s(15),
             whole: s(60),

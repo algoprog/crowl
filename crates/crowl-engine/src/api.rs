@@ -175,7 +175,6 @@ fn for_the_user() -> Router<Arc<Engine>> {
         .route("/v1/assistants", get(async |State(e): E| -> Got { Ok(Json(apart(move || Ok(assistants::state(&e))).await?)) }))
         .route("/v1/assistants/{id}", post(hook))
         .route("/v1/assistants/ask", post(async |State(e): E, Json(c): Json<Call>| -> Got { Ok(Json(apart(move || Ok(assistants::answer(&e, c))).await?)) }))
-        .route("/v1/obscura", post(obscura))
         .route("/v1/update", get(async |State(e): E| -> Got { Ok(Json(e.update())) }).post(update))
         .route("/v1/llm/models", post(llm_models))
         .route("/v1/llm/try", post(llm_try))
@@ -581,15 +580,6 @@ async fn connect(State(e): E, Json(c): Json<Connect>) -> Got {
     Ok(Json(json!({"name": name})))
 }
 
-async fn obscura(State(e): E, Json(d): Json<Do>) -> Got {
-    match d.what.as_str() {
-        "fetch" => e.fetch_obscura(),
-        "stop" => e.obscura.stop(),
-        "remove" => apart(move || e.remove_obscura()).await?,
-        _ => return Err(bad("“fetch”, “stop” or “remove”")),
-    }
-    Ok(Json(json!({})))
-}
 
 /// New versions of Crowl. The app itself ends and has a helper put one in place ("install" says how).
 async fn update(State(e): E, Json(d): Json<Do>) -> Got {

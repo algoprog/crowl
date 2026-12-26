@@ -1,18 +1,18 @@
-//! Fetches what Crowl does not come with: the meaning model from Hugging Face, by itself, and Obscura, once the user
-//! has said yes. Goes on where it stopped, and keeps a file only when it is exactly the published one. New versions of
-//! Crowl itself come the same way (see `versions`).
+//! Fetches what Crowl does not come with: the meaning model, from Hugging Face. Goes on where it stopped, and keeps a
+//! file only when it is exactly the published one. New versions of Crowl itself come the same way (see `versions`).
 
-use std::io::Write;
+use std::fs::File;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use crowl_core::config;
-use crowl_crawl::{Download, fingerprint};
 use futures_util::StreamExt;
 use parking_lot::Mutex;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Progress {
@@ -109,24 +109,23 @@ pub async fn fetch(web: &reqwest::Client, c: &config::Meaning, models: &Path, mu
     Ok(())
 }
 
-/// Fetches a program and puts it into the folder `dir`.
-pub async fn fetch_program(web: &reqwest::Client, d: &Download, dir: &Path, mut on: impl FnMut(Progress) -> bool) -> Result<()> {
-    let beside = dir.parent().context("a folder at the root")?;
-    std::fs::create_dir_all(beside)?;
-    room(beside, d.size * 3)?;
-    let part = beside.join(format!("{}.part", d.name));
-    whole(|| web.get(&d.url), &part, d.size, Some(&d.sha256), |n| on(Progress { running: true, file: d.name.clone(), done: n, all: d.size, error: String::new() })).await?;
-    let (d, dir, p) = (d.clone(), dir.to_path_buf(), part.clone());
-    tokio::task::spawn_blocking(move || d.unpack(&p, &dir)).await?.context("The download could not be unpacked")?;
-    std::fs::remove_file(&part)?;
-    Ok(())
-}
 
 pub fn room(at: &Path, bytes: u64) -> Result<()> {
     if let Some(free) = crate::disk_free(at) {
         ensure!(free > bytes + (1 << 30), "There is not enough room on the disk: this takes {} MB.", bytes / 1_000_000);
     }
     Ok(())
+}
+
+/// The SHA-256 of a file, as it is published.
+pub fn fingerprint(file: &Path) -> Result<String> {
+    let (mut f, mut sum, mut piece) = (File::open(file)?, Sha256::new(), vec![0; 1 << 16]);
+    loop {
+        match f.read(&mut piece)? {
+            0 => return Ok(sum.finalize().iter().map(|b| format!("{b:02x}")).collect()),
+            n => sum.update(&piece[..n]),
+        }
+    }
 }
 
 /// Fetches all of a file into `part`, and keeps it only when it is the one meant. `ask` asks for it.
@@ -196,7 +195,7 @@ mod tests {
     /// Sends this for whatever is asked, from where it is asked; the first answer breaks off halfway.
     fn server(bytes: Vec<u8>) -> String {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let at = format!("http://{}/a.zip", l.local_addr().unwrap());
+        let at = format!("http://{}/a", l.local_addr().unwrap());
         std::thread::spawn(move || {
             for (n, s) in l.incoming().enumerate() {
                 let mut s = s.unwrap();
@@ -214,37 +213,40 @@ mod tests {
         at
     }
 
+    #[test]
+    fn a_file_has_its_known_fingerprint() {
+        let f = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(f.path(), "abc").unwrap();
+        assert_eq!(fingerprint(f.path()).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
     #[tokio::test]
-    async fn a_program_is_fetched_whole_or_not_at_all() {
+    async fn a_file_is_fetched_whole_or_not_at_all() {
         let d = tempfile::tempdir().unwrap();
-        let mut z = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
-        z.start_file("small/browser", zip::write::SimpleFileOptions::default()).unwrap();
-        z.write_all(&(0..90_000u32).flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes()).collect::<Vec<_>>()).unwrap();
-        let bytes = z.finish().unwrap().into_inner();
+        let bytes: Vec<u8> = (0..90_000u32).flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes()).collect();
         std::fs::write(d.path().join("sum"), &bytes).unwrap();
-        let it = Download { url: server(bytes.clone()), name: "a.zip".into(), version: "1".into(), size: bytes.len() as u64, sha256: fingerprint(&d.path().join("sum")).unwrap(), program: "browser".into(), license: "MIT".into() };
-        let (web, dir) = (reqwest::Client::builder().no_proxy().build().unwrap(), d.path().join("tools/browser"));
+        let (sum, size) = (fingerprint(&d.path().join("sum")).unwrap(), bytes.len() as u64);
+        let (web, part, at) = (reqwest::Client::builder().no_proxy().build().unwrap(), d.path().join("a.part"), server(bytes.clone()));
 
         // told to stop, it stops; what came stays, and the next one goes on from there
-        let r = fetch_program(&web, &it, &dir, |_| false).await;
+        let r = whole(|| web.get(&at), &part, size, Some(&sum), |_| false).await;
         assert_eq!(r.unwrap_err().to_string(), "Stopped.");
-        assert!(!dir.exists() && d.path().join("tools/a.zip.part").metadata().unwrap().len() > 0);
-        let mut last = 0;
-        fetch_program(&web, &it, &dir, |p| {
-            assert!(p.done > last && p.all == it.size);
-            last = p.done;
+        let mut last = part.metadata().unwrap().len();
+        assert!(last > 0 && last < size);
+        whole(|| web.get(&at), &part, size, Some(&sum), |n| {
+            assert!(n > last);
+            last = n;
             true
         })
         .await
         .unwrap();
-        assert_eq!(last, it.size);
-        assert_eq!(std::fs::metadata(dir.join("browser")).unwrap().len(), 360_000);
-        assert!(!d.path().join("tools/a.zip.part").exists());
+        assert_eq!(last, size);
+        assert!(std::fs::read(&part).unwrap() == bytes);
 
-        // another file under the same name is not taken, and the old one stays
-        let other = Download { sha256: "0".repeat(64), url: server(bytes), ..it };
-        assert!(fetch_program(&web, &other, &dir, |_| true).await.unwrap_err().is::<Damaged>());
-        assert!(dir.join("browser").is_file() && !d.path().join("tools/a.zip.part").exists());
+        // another file under the same name is not taken
+        let (at, part) = (server(bytes), d.path().join("b.part"));
+        assert!(whole(|| web.get(&at), &part, size, Some(&"0".repeat(64)), |_| true).await.unwrap_err().is::<Damaged>());
+        assert!(!part.exists());
     }
 
     /// Needs the internet: cargo test -p crowl-engine -- --ignored

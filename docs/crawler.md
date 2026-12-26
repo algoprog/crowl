@@ -21,7 +21,7 @@ Start at the home page for the whole website. Start further in, as with `https:/
 | `robots` | Mind what the website asks of programs. Switch it off only for a website of your own. | on |
 | `javascript` | `auto`: run a page's own code only where the page is empty without it. `always`, `never`. | `auto` |
 | `pictures` | Keep the pictures in pages. | on |
-| `screenshots` | Keep a picture of each page as you would see it. This opens every new or changed page a second time and is much slower. | on |
+| `screenshots` | Keep a picture of each page as you would see it. This opens every new or changed page a second time and is much slower. | off |
 | `signed_in` | Read the website as you, with the sign-in of a Crowl window. | empty |
 
 **Patterns.** `*` stands for anything: `https://docs.example.com/guide/*`, `*.pdf`, `/blog/*`. Without a `*`, a pattern means that page and all beneath it. A single word, such as `archive`, fits every address with that word in it.
@@ -32,13 +32,13 @@ The main text of each page as clean Markdown: without menus, footers, cookie not
 
 The same page under several addresses is kept once.
 
-Little room is needed: pictures are made at most 1280 dots wide or high and packed as WebP, mostly 50 to 250 KB each, and what Crowl remembers about a website, to see what changed, is about 300 bytes a page. The most room goes to pictures: switch `screenshots` off, or `pictures` too, for websites where the text is what counts.
+Little room is needed: pictures are made at most 1280 dots wide or high and packed as WebP, mostly 50 to 250 KB each, and what Crowl remembers about a website, to see what changed, is about 300 bytes a page. The most room goes to pictures: leave `screenshots` off, and switch `pictures` off too, for websites where the text is what counts.
 
 ## When a page changes
 
 Crowl asks the website only whether something changed since the last time. If so, it reads the page again and compares what there is to read. New adverts, view counters and “updated 3 hours ago” are not a change; a new price is.
 
-After a change Crowl comes back in half the time, down to one hour. When nothing changed it waits half as long again, up to 30 days. A page that is not there twice in a row, or once and also missing from the website's own list, is taken out of the index. If it cannot be reached for another reason, what is known of it stays.
+After a change Crowl comes back in half the time, down to one hour. When nothing changed it waits half as long again, up to 30 days. A page that is not there twice in a row, or once and also missing from the website's own list, is taken out of the index. If it cannot be reached for another reason, what is known of it stays. A picture that did not come is asked for again the next time.
 
 ## Being a good guest
 
@@ -54,9 +54,9 @@ Many websites mark their signed-in pages “not to be indexed”. Crowl honours 
 
 ## Pages that need JavaScript
 
-Some pages are empty until their own code has run. Crowl runs it in a hidden window of its own, or with [Obscura](https://github.com/h4ckf0r0day/obscura), a small browser it fetches when you press Download under Websites in the settings (68 MB, Apache-2.0). Obscura opens such a page more than three times as fast as the window and takes less than half the memory. It is only used for pages read as a visitor: it never gets a sign-in. What it cannot open, the window still does.
+Some pages are empty until their own code has run. Crowl notices that, opens such a page in a hidden window of its own, and reads what is there once the page is quiet. That takes a few seconds a page, and two are opened at a time. The window is a visitor nobody knows, and what a page leaves behind in it is forgotten when Crowl ends; only for a website you are signed in to does it have your sign-in. If a page cannot be opened, what is known of it stays, and Crowl tries again later.
 
-It is worth having if you add websites that build themselves in the browser. For all others it changes nothing: their pages are read without a browser, which is faster than any.
+All other pages are read without a window, which is much faster.
 
 ## When something is missing
 

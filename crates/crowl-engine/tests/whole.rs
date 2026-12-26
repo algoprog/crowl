@@ -97,6 +97,19 @@ fn folder(settings: Value) -> tempfile::TempDir {
 }
 
 #[test]
+fn what_an_older_version_fetched_goes() {
+    let d = folder(json!({}));
+    let tools = d.path().join("data/tools");
+    std::fs::create_dir_all(tools.join("obscura")).unwrap();
+    for f in ["obscura/obscura", "obscura-aarch64-macos.tar.gz.part", "own.txt"] {
+        std::fs::write(tools.join(f), "made up").unwrap();
+    }
+    let _e = Running::start(&d.path().join("data"));
+    let left: Vec<_> = std::fs::read_dir(&tools).unwrap().map(|f| f.unwrap().file_name()).collect();
+    assert_eq!(left, ["own.txt"]);
+}
+
+#[test]
 fn finds_follows_and_forgets() {
     let d = folder(json!({}));
     let e = Running::start(&d.path().join("data"));

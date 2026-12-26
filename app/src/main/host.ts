@@ -2,6 +2,7 @@ import { BrowserWindow, type Session, app, session } from 'electron'
 import type { Account } from '@shared/types'
 import type { Engine } from './engine'
 import { inside } from './inside'
+import { looks } from './picture'
 
 type Call = { call: number } & (
   | { do: 'render'; url: string; profile: string; picture: boolean }
@@ -116,6 +117,7 @@ async function render(url: string, name: string, picture: boolean): Promise<obje
   c.setFrameRate(4)
   c.setWindowOpenHandler(() => ({ action: 'deny' }))
   c.on('will-prevent-unload', e => e.preventDefault())
+  const look = picture ? looks(c) : null
   const read = async () => {
     // a page that leads on to another at once breaks its own opening off: then the other counts
     const loaded = w.loadURL(url).catch((e: { code?: string }) => { if (e.code !== 'ERR_ABORTED') throw e })
@@ -129,8 +131,8 @@ async function render(url: string, name: string, picture: boolean): Promise<obje
       if (written && still() >= WRITTEN) break
     }
     const html = await c.executeJavaScriptInIsolatedWorld(999, [{ code: 'document.documentElement.outerHTML' }]) as string
-    const shot = picture ? await Promise.race([c.capturePage(), wait(5000).then(() => null)]) : null
-    return { html, url: c.getURL(), picture: shot && !shot.isEmpty() ? shot.resize({ width: 1024 }).toJPEG(80).toString('base64') : null }
+    const shot = await look?.()
+    return { html, url: c.getURL(), picture: shot ? shot.resize({ width: 1024 }).toJPEG(80).toString('base64') : null }
   }
   try {
     // one that never comes to an end must not keep the others waiting

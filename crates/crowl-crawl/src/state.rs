@@ -101,6 +101,8 @@ pub struct Row1 {
     pub map: i64,
     pub listed: Option<Millis>,
     pub left_map: bool,
+    /// Something of it did not come, such as a picture: the next time it is read whole.
+    pub partly: bool,
     /// The settings it was read with, as a hash.
     pub way: i64,
     /// Numbers of the kept pictures it shows.
@@ -144,6 +146,7 @@ fn row(r: &Row) -> rusqlite::Result<Row1> {
         named: flags & 1 != 0,
         own: flags & 2 != 0,
         left_map: flags & 4 != 0,
+        partly: flags & 8 != 0,
         title: r.get(8)?,
         etag: r.get(9)?,
         last_modified: match r.get(10)? {
@@ -461,7 +464,7 @@ fn write(db: &mut Connection, memory: &mut Memory, all: &[Row1]) -> Result<()> {
                 p.same_as,
                 p.depth,
                 p.rank,
-                p.named as u8 | (p.own as u8) << 1 | (p.left_map as u8) << 2,
+                p.named as u8 | (p.own as u8) << 1 | (p.left_map as u8) << 2 | (p.partly as u8) << 3,
                 title,
                 p.etag,
                 packed_date(&p.last_modified),
@@ -522,6 +525,7 @@ mod tests {
             rank: 2,
             named: true,
             left_map: true,
+            partly: true,
             title: "Trams".into(),
             etag: "W/\"ab\"".into(),
             last_modified: "Tue, 12 May 2026 08:30:00 GMT".into(),

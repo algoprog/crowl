@@ -502,6 +502,18 @@ fn runs_a_pages_own_code_only_where_it_is_empty_without() {
     b.read(&Site { javascript: "always".into(), ..b.site() }, false);
     assert_eq!(opened.load(Ordering::SeqCst), 1);
 
+    // code that adds nothing is not run again, until the page is read in another way
+    let short = "<html><head><title>App</title><script src='/a.js'></script></head><body><div id='root'></div><p>A few words.</p></body></html>";
+    let (tools, opened, _) = window(short);
+    let mut b = Bench::with(tools);
+    b.s.html("/", short);
+    let site = b.site();
+    let mut times = |site: Site| {
+        b.read(&site, true);
+        (b.kept().len(), opened.load(Ordering::SeqCst))
+    };
+    assert_eq!([times(site.clone()), times(site.clone()), times(Site { depth: site.depth + 1, ..site })], [(1, 1), (1, 1), (1, 2)]);
+
     // with nothing to run it, that is said
     let mut b = Bench::new();
     b.s.html("/", shell);
@@ -520,6 +532,54 @@ fn a_picture_of_the_page_as_seen() {
     // not again while nothing changed
     b.read(&site, true);
     assert_eq!(opened.load(Ordering::SeqCst), 1);
+}
+
+/// A window with moods: it cannot open pages (0), has no picture of them (1), or does all it should (2).
+struct Moody(Arc<AtomicUsize>, String);
+impl Renderer for Moody {
+    fn render(&self, url: &Url, _: &str, want_picture: bool) -> anyhow::Result<Rendered> {
+        let mood = self.0.load(Ordering::SeqCst);
+        anyhow::ensure!(mood > 0, "It took too long.");
+        Ok(Rendered { html: self.1.clone(), address: url.clone(), picture: (want_picture && mood > 1).then(|| photo(5, 1280, 960)) })
+    }
+}
+
+#[test]
+fn what_a_window_could_not_do_is_done_the_next_time() {
+    let mood = Arc::new(AtomicUsize::new(0));
+    let full = page("App", &words("what the code wrote"));
+    let mut b = Bench::with(Tools { renderer: Some(Arc::new(Moody(mood.clone(), full))), ..quick() });
+    b.s.html("/", "<html><head><title>App</title><script src='/a.js'></script></head><body><div id='root'></div></body></html>");
+    let site = Site { screenshots: true, ..b.site() };
+    let told = |b: &Bench| b.tray.text(&b.s.url("/")).contains("what the code wrote");
+    // an empty frame is not kept in place of the page
+    let r = b.read(&site, false);
+    assert_eq!((b.kept().len(), r.failed, r.left_out), (0, 1, 0));
+    mood.store(1, Ordering::SeqCst);
+    b.read(&site, true);
+    assert!(told(&b) && b.tray.kept.is_empty());
+    mood.store(2, Ordering::SeqCst);
+    b.read(&site, true);
+    assert!(told(&b) && b.tray.kept.len() == 1);
+    // and what is known of it stays
+    mood.store(0, Ordering::SeqCst);
+    let r = b.read(&site, true);
+    assert!(told(&b) && b.tray.kept.len() == 1 && (r.failed, r.gone) == (1, 0), "{r:?}");
+}
+
+#[test]
+fn a_picture_that_did_not_come_is_asked_for_again() {
+    let mut b = Bench::new();
+    b.s.set("/", Page::html(&page("Tiles", &(words("tiles") + "<img src='/wall.png' alt='Blue tiles'>"))).tagged());
+    b.s.set("/wall.png", Page::status(503));
+    b.read(&b.site(), false);
+    assert!(b.kept() == ["/"] && b.tray.kept.is_empty());
+    b.s.set("/wall.png", Page::new("image/png", photo(3, 900, 600)));
+    b.read(&b.site(), true);
+    assert!(b.tray.kept.len() == 1 && b.item("/").parts.iter().any(|p| matches!(p, Part::Picture { words, .. } if words.contains("Blue tiles"))));
+    // now it is all there, and nothing is fetched twice
+    b.s.clear();
+    assert_eq!((b.read(&b.site(), true).same, b.s.times("/wall.png")), (1, 0));
 }
 
 #[test]
@@ -780,18 +840,6 @@ fn wrong_settings_are_said_in_words() {
     assert!(b.c.crawl(&Site { signed_in: "me".into(), ..b.site() }, &mut b.tray, false).unwrap_err().to_string().contains("signed in"));
 }
 
-/// Obscura itself, where it was fetched for trying (`CROWL_OBSCURA` names it).
-#[test]
-fn obscura_opens_an_empty_frame() {
-    let Some(program) = std::env::var_os("CROWL_OBSCURA") else { return };
-    let mut b = Bench::with(Tools { obscura: Some(program.into()), ..quick() });
-    b.s.html("/", &format!("<html><head><title>App</title></head><body><div id='root'></div><script>document.getElementById('root').innerHTML = {:?} + navigator.userAgent;</script>{}</body></html>", words("what the code wrote"), "<script src='/none.js'></script>"));
-    let site = Site { screenshots: true, ..b.site() };
-    let r = b.read(&site, false);
-    let text = b.tray.text(&b.s.url("/"));
-    assert!(text.contains("what the code wrote") && text.contains("Crowl/0.1"), "{r:?} {text} {:?}", b.tray.warnings);
-    assert_eq!(b.tray.kept.len(), 1);
-}
 
 /// `cargo test --release -p crowl-crawl speed -- --ignored --nocapture`
 #[test]
