@@ -3,7 +3,7 @@ import type { Asked, Config, Patch, Status, Told } from '@shared/types'
 
 declare global {
   interface Window {
-    crowl: { ask(name: string, ...a: unknown[]): Promise<unknown>; told(on: (t: Told) => void): () => void; platform: NodeJS.Platform; pathOf(f: File): string }
+    crowl: { ask(name: string, ...a: unknown[]): Promise<unknown>; told(on: (t: Told) => void): () => void; platform: NodeJS.Platform; glass: boolean; pathOf(f: File): string }
   }
 }
 
@@ -113,6 +113,7 @@ export function useLook(): void {
     const accent = /^#[0-9a-f]{6}$/i.test(l.accent) ? l.accent : '#f5b83d'
     r.dataset.rows = l.rows
     r.dataset.os = window.crowl.platform
+    r.dataset.glass = window.crowl.glass ? 'yes' : 'no'
     r.style.setProperty('--amber', accent)
     r.style.setProperty('--accfg', light(accent) ? '#221803' : '#ffffff')
     r.style.setProperty('--scale', String(Math.min(2, Math.max(0.7, l.scale))))

@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import { app, BaseWindow, BrowserWindow, type Display, screen } from 'electron'
+import { glass } from '@shared/glass'
 import type { Look, Told } from '@shared/types'
 import { patience } from './again'
 import { state } from './state'
@@ -65,10 +66,10 @@ export class Search {
   constructor(look: Look, tell: (t: Told) => void) {
     this.look = look
     this.tell = tell
-    const glass = mac ? { type: 'panel', vibrancy: 'popover' as const, visualEffectState: 'active' as const, backgroundColor: '#00000000' } : windows ? { backgroundMaterial: 'acrylic' as const } : { backgroundColor: '#182124' }
+    const ground = mac ? { type: 'panel', vibrancy: 'popover' as const, visualEffectState: 'active' as const, backgroundColor: '#00000000' } : glass ? { backgroundMaterial: 'acrylic' as const } : { backgroundColor: '#182124' }
     this.win = new BrowserWindow({
       width: 920, height: 660, minWidth: 620, minHeight: BAR, show: false, frame: false, fullscreenable: false, minimizable: false, maximizable: false,
-      skipTaskbar: true, alwaysOnTop: true, title: 'Crowl', enableLargerThanScreen: true, ...icon, ...glass,
+      skipTaskbar: true, alwaysOnTop: true, title: 'Crowl', enableLargerThanScreen: true, ...icon, ...ground,
       // stays drawn while it is put away, so that it is there at once
       webPreferences: { ...web(), backgroundThrottling: false },
     })
