@@ -202,13 +202,6 @@ jobs:
             app/release/*.deb
           if-no-files-found: error
           retention-days: 2
-      # signed as well, to try an update with on a Mac of one's own
-      - if: matrix.name == 'mac-arm64' && github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v7
-        with:
-          name: mac-arm64-next
-          path: app/release-next/*.zip
-          retention-days: 1
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

@@ -33,13 +33,11 @@ Everything is read and kept on your computer. Nothing is read before you switch 
 
 Crowl starts when you log in and waits until you call it. It finds new versions by itself, and puts them in place while nobody uses it. You can switch off both in Settings. Every version is on the [releases page](https://github.com/algoprog/crowl/releases).
 
-This repository is private for now: the links work for people who may see it, once they are signed in to GitHub. For the same reason, Crowl finds new versions only with a key: [make one on GitHub](https://github.com/settings/personal-access-tokens/new?name=Crowl+updates&description=Lets+Crowl+look+for+new+versions&target_name=algoprog&expires_in=365&contents=read), choose this repository under "Only select repositories", and paste it in Settings, under About and updates.
-
 - **On a Mac,** open the file and drag Crowl to your applications. The app is signed, and Apple has checked it.
 - **On Windows,** the installer is not signed, so Windows warns of it the first time. Choose "More info", then "Run anyway". New versions come without that.
 - **On Linux,** take the `.deb` where you can. It lets Crowl keep the pages it opens away from the rest of the system, and it tells the desktop who Crowl is: under Wayland, only then can its keys work in every app, and the desktop may ask you once whether they should. If the keys do nothing, choose some for the command `crowl` in the settings of your desktop: it opens the search window. Your system asks for your password before it installs a new version; an AppImage updates itself without.
 
-Crowl is made for macOS 13 and newer, Windows 10 and 11, and Linux. Its windows, keys and files were tried on macOS 15, on Windows Server 2022 and 2025 (the server versions of Windows 10's and 11's desktop), and on Ubuntu 24.04. What reads other apps and online accounts has only met made-up data so far. The first real account may well show something to mend.
+Crowl is made for macOS 13 and newer, Windows 10 and 11, and Linux. Its windows, keys and files were tried on macOS 15, on Windows Server 2022 and 2025 (the server versions of Windows 10's and 11's desktop), and on Ubuntu 24.04. What reads other apps and online accounts has only met made-up data so far. The first real account may well show something to mend. When it does, please [say so](https://github.com/algoprog/crowl/issues), and leave out what is private.
 
 ## Build it
 
