@@ -81,6 +81,10 @@ fn rounds(older: &Files, newer: &Files, new: &[&str], lost: &[&str]) -> (Shelf, 
     std::fs::remove_file(h.path("dl/export-2026-03-02 (1).zip")).unwrap();
 
     h.write("dl/export-2026-04-02.zip", pack(newer));
+    // copied from elsewhere, a file may have any time: what its name says counts
+    let f = std::fs::File::options().write(true).open(h.path("dl/export-2026-04-02.zip")).unwrap();
+    f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+    drop(f);
     read(&mut s);
     assert_eq!((titles(&s, &s.put), s.gone.len()), (set(new), 0), "beside the newer download");
     s.quiet(&*r, &how);

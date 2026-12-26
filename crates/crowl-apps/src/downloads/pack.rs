@@ -13,6 +13,7 @@ use crowl_core::{Media, Millis, hash64};
 use flate2::read::DeflateDecoder;
 use zip::{CompressionMethod, ZipArchive};
 
+use super::dates::in_name;
 use crate::here::{changed, stamp};
 
 /// An archive packed again inside another is unpacked into memory up to this size.
@@ -281,6 +282,8 @@ fn named(p: &Path) -> String {
 }
 
 fn look_into(z: Archive, name: String, at: Millis, deep: usize, room: &mut u64, found: &mut Found) {
+    // the date in its name is the service's own, also for the archives in it; that of the file may be of a copy
+    let at = in_name(&name).unwrap_or(at);
     let z = Arc::new(z);
     let mut files = vec![];
     let mut inner = vec![];
