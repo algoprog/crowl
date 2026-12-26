@@ -59,6 +59,8 @@ pub fn up(dir: &Path, version: &str) -> Result<()> {
 /// What the helper program does. Its plan is the first line it is given: from a file, another program could have it
 /// run something else.
 pub fn run() -> Result<()> {
+    #[cfg(unix)]
+    let_go();
     let mut given = std::io::stdin().lock();
     let mut plan = String::new();
     given.read_line(&mut plan)?;
@@ -67,6 +69,18 @@ pub fn run() -> Result<()> {
     std::io::copy(&mut given, &mut std::io::sink())?;
     std::thread::sleep(Duration::from_millis(400));
     p.go(PATIENCE)
+}
+
+/// Closes what Crowl had open, which a program that it starts gets as well on Linux and on a Mac. Handed on to the new
+/// version, it would keep the old one's connections open, and the files of an old AppImage in memory.
+#[cfg(unix)]
+fn let_go() {
+    let open = std::fs::read_dir(if cfg!(target_os = "linux") { "/proc/self/fd" } else { "/dev/fd" });
+    let all: Vec<i32> = open.into_iter().flatten().flatten().filter_map(|f| f.file_name().to_str()?.parse().ok()).collect();
+    for n in all.into_iter().filter(|&n| n > 2) {
+        // SAFETY: this program has opened nothing yet, so nothing in it relies on these
+        unsafe { rustix::io::close(n) };
+    }
 }
 
 impl Plan {

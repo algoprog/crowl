@@ -14,7 +14,7 @@
     "test": "node --import ./test/ts.ts --test \"test/accounts/*.test.ts\" test/login.test.ts",
     "test:windows": "node --import ./test/ts.ts --test --test-concurrency=1 \"test/windows/*.test.ts\"",
     "test:packed": "node --import ./test/ts.ts --test test/packed.test.ts",
-    "test:update": "node --import ./test/ts.ts --test test/update.test.ts",
+    "test:update": "node --import ./test/ts.ts --test --test-force-exit test/update.test.ts",
     "pack": "node bundle.ts && electron-vite build && electron-builder --dir --config electron-builder.config.mjs",
     "dist": "node bundle.ts && electron-vite build && electron-builder --config electron-builder.config.mjs --publish never",
     "next": "electron-builder --config electron-builder.config.mjs --publish never -c.extraMetadata.version=99.0.0 -c.directories.output=release-next -c.compression=store"

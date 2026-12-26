@@ -5,7 +5,7 @@
 //   CROWL_NEXT  the folder that `npm run next` has filled
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -13,7 +13,7 @@ import { basename, join } from 'node:path'
 import { test } from 'node:test'
 import type { Update } from '../src/shared/types'
 import { type List, list } from '../list'
-import { Crowl, until } from './windows/kit'
+import { Crowl, until, wait } from './windows/kit'
 
 const { CROWL_APP: app = '', CROWL_NEXT: next = '' } = process.env
 const mac = process.platform === 'darwin', NEXT = '99.0.0', BAD = '99.0.1'
@@ -42,7 +42,7 @@ function spoil(name: string, to: string): void {
   else { writeFileSync(file, '#!/bin/sh\nexit 1\n'); chmodSync(file, 0o755) }
 }
 
-test('an installed Crowl puts a new version in its place, and goes on with the old one when the new one does not work', { skip: !(app && next) && 'say what with CROWL_APP and CROWL_NEXT', timeout: 600_000 }, async t => {
+test('an installed Crowl puts a new version in its place, and goes on with the old one when the new one does not work', { skip: !(app && next) && 'say what with CROWL_APP and CROWL_NEXT', timeout: 480_000 }, async t => {
   const at = mkdtempSync(join(tmpdir(), 'crowl-update-')), ending = mac ? /\.zip$/ : process.platform === 'win32' ? /\.exe$/ : app.endsWith('.AppImage') ? /\.AppImage$/ : /\.deb$/
   const name = readdirSync(next).find(f => ending.test(f) && f.includes(NEXT))
   assert.ok(name, `${next} has no file for this kind of app`)
@@ -61,7 +61,8 @@ test('an installed Crowl puts a new version in its place, and goes on with the o
   let up = true
   const state = () => c.api<Update>('/v1/update'), ask = (what: string) => c.api<Update>('/v1/update', 'POST', { do: what })
   const version = () => c.search.run<string>('window.crowl.ask("about").then(a => a.version)')
-  const ended = () => until('its end', async () => { try { await version(); return false } catch { return true } }, 30_000)
+  /** Until its window is gone. When something else still holds the line to it, no answer comes, and that is no end. */
+  const ended = () => until('its end', () => Promise.race([version().then(() => false, () => true), wait(2000).then(() => false)]), 30_000)
   /** Looks, fetches, and has it put in place. What opens then answers where this one did. */
   const renew = async (to: string): Promise<void> => {
     await ask('look')
@@ -100,7 +101,12 @@ test('an installed Crowl puts a new version in its place, and goes on with the o
       await until('all of it', async () => (await state()).ready)
       assert.equal((await state()).alone, false)
     })
-    await t.test('nothing is left beside it', async () => { assert.deepEqual(readdirSync(join(at, 'apps')).filter(f => f.startsWith('.')), []) })
+    await t.test('nothing is left of the others', async () => {
+      assert.deepEqual(readdirSync(join(at, 'apps')).filter(f => f.startsWith('.')), [])
+      // the files of an AppImage are there for as long as something holds on to it
+      const open = () => readFileSync('/proc/mounts', 'utf8').split('\n').filter(l => l.includes('/.mount_Crowl')).length
+      if (process.platform === 'linux') await until('the files of the old ones to go', async () => open() <= 1)
+    })
   } finally {
     await c.search.run('void window.crowl.ask("quit")').catch(() => { up = false })
     if (up) await ended().catch(() => console.error('Crowl did not end when it was told to.'))

@@ -145,11 +145,13 @@ jobs:
           echo "CROWL_NEXT=$(node -p 'process.cwd()')/release-next" >> "$GITHUB_ENV"
       - name: The Mac app updates itself
         if: matrix.name == 'mac-arm64'
+        timeout-minutes: 12
         env:
           CROWL_APP: ${{ github.workspace }}/app/release/${{ matrix.program }}
         run: npm run test:update
       - name: The AppImage does all this, and so does what the .deb installs; then it is removed
         if: runner.os == 'Linux'
+        timeout-minutes: 20
         run: |
           export CROWL_APP="$(echo "$PWD"/release/*.AppImage)"
           xvfb-run -a npm run test:packed
@@ -166,6 +168,7 @@ jobs:
           ! command -v crowl
       - name: So does the app once installed with its installer, also after an update; then it is removed
         if: runner.os == 'Windows'
+        timeout-minutes: 20
         shell: pwsh
         run: |
           $setup = Get-ChildItem release/Crowl-*.exe | Select-Object -First 1
