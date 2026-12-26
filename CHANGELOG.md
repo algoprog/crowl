@@ -4,12 +4,14 @@ Each version of Crowl, newest first. A release takes its notes from the first pa
 
 ## 0.2.1 · 26 December 2026
 
-Crowl reads websites more surely, and needs no extra download for it.
+Crowl reads websites and accounts more surely, and needs no extra download for it.
 
 - **Websites that build themselves in the browser** are opened by Crowl alone, in its hidden window. The download of Obscura is gone from the settings: on real pages it was slower than that window and often came back without the text. If you had fetched it, Crowl removes it, which frees 70 MB.
+- **Pages that build themselves in steps** are read to the end, also while your computer is busy.
 - **Pages that only ask you to turn on JavaScript,** as in Apple's documentation, are now opened and read.
 - **Pictures of web pages** no longer get lost while the computer is busy, and a picture that did not come is asked for again the next time.
 - A page that could not be opened for once stays in Crowl with what is known of it.
+- **Accounts and signed-in websites** are read right after Crowl starts. Until now the ones due at that moment failed and came 15 minutes later, and a website could be read as a stranger sees it. When the internet is not there yet, Crowl tries again after a minute.
 - After this update Crowl reads your websites once more.
 
 [Which file is for your computer](https://github.com/algoprog/crowl#get-it). The Mac app is signed, and Apple has checked it. The Windows installer is not signed, so Windows warns of it the first time: choose "More info", then "Run anyway".

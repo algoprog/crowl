@@ -458,7 +458,7 @@ impl Net {
         if let Some(s) = &self.signed
             && address::same_owner(&s.home, u)
         {
-            let all = s.cookies.for_address(&s.profile, u);
+            let all = s.cookies.for_address(&s.profile, u).map_err(|e| Trouble::Tool(e.to_string()))?;
             let line = all.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; ");
             if !line.is_empty()
                 && let Ok(mut v) = HeaderValue::from_str(&line)

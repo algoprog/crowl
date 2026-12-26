@@ -1,5 +1,6 @@
 //! What only the app's own windows can do, asked of the app: open a page as a browser does, use a sign-in, read an
-//! online account. The app listens for calls and answers each by its number; without the app they fail at once.
+//! online account. The app listens for calls and answers each by its number; without the app they fail at once, and
+//! while it is still starting they wait for it.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -32,18 +33,17 @@ pub struct Around {
     pub open: bool,
 }
 
+/// An app that does not listen after this long is not coming any more.
+const STARTING: Duration = Duration::from_secs(120);
+
 pub struct Host {
     calls: broadcast::Sender<String>,
     waiting: Mutex<HashMap<u64, SyncSender<Value>>>,
     next: AtomicU64,
     /// How many apps listen.
     pub listening: AtomicUsize,
-}
-
-impl Default for Host {
-    fn default() -> Self {
-        Host { calls: broadcast::channel(256).0, waiting: Mutex::default(), next: AtomicU64::new(1), listening: AtomicUsize::new(0) }
-    }
+    /// Until when an app that does not listen yet is waited for.
+    comes: Option<Instant>,
 }
 
 struct Call<'a> {
@@ -58,6 +58,11 @@ impl Drop for Call<'_> {
 }
 
 impl Host {
+    /// `comes`: an app has just started this, and listens in a moment.
+    pub fn new(comes: bool) -> Host {
+        Host { calls: broadcast::channel(256).0, waiting: Mutex::default(), next: AtomicU64::new(1), listening: AtomicUsize::new(0), comes: comes.then(|| Instant::now() + STARTING) }
+    }
+
     pub fn listen(&self) -> broadcast::Receiver<String> {
         self.calls.subscribe()
     }
@@ -68,8 +73,11 @@ impl Host {
     }
 
     fn call(&self, what: Value) -> Result<Call<'_>> {
-        if self.listening.load(Ordering::Relaxed) == 0 {
-            bail!("The Crowl app has to be open for this.");
+        while self.listening.load(Ordering::Relaxed) == 0 {
+            if self.comes.is_none_or(|until| Instant::now() > until) {
+                bail!("The Crowl app has to be open for this.");
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (to, answers) = sync_channel(4);
@@ -142,12 +150,15 @@ impl Renderer for Windows {
 }
 
 impl Cookies for Windows {
-    fn for_address(&self, profile: &str, url: &Url) -> Vec<(String, String)> {
-        let ask = || self.0.upgrade()?.host.one(json!({"do": "cookies", "url": url.as_str(), "profile": profile}), Duration::from_secs(10)).ok();
-        ask().and_then(|v| Some(v["cookies"].as_array()?.iter().filter_map(|c| Some((c[0].as_str()?.to_string(), c[1].as_str()?.to_string()))).collect())).unwrap_or_default()
+    fn for_address(&self, profile: &str, url: &Url) -> Result<Vec<(String, String)>> {
+        let e = self.0.upgrade().context("Crowl is closing.")?;
+        let v = e.host.one(json!({"do": "cookies", "url": url.as_str(), "profile": profile}), Duration::from_secs(10))?;
+        Ok(v["cookies"].as_array().into_iter().flatten().filter_map(|c| Some((c[0].as_str()?.to_string(), c[1].as_str()?.to_string()))).collect())
     }
-    fn agent(&self, profile: &str) -> Option<String> {
-        self.0.upgrade()?.host.one(json!({"do": "agent", "profile": profile}), Duration::from_secs(10)).ok()?["agent"].as_str().map(String::from)
+    fn agent(&self, profile: &str) -> Result<String> {
+        let e = self.0.upgrade().context("Crowl is closing.")?;
+        let v = e.host.one(json!({"do": "agent", "profile": profile}), Duration::from_secs(10))?;
+        Ok(v["agent"].as_str().unwrap_or_default().into())
     }
 }
 

@@ -897,11 +897,8 @@ fn fetches_what_it_needs_by_itself_and_waits_when_told_to() {
     e.until("the files", |e| e.titles("rent") == ["lease.md"]);
 }
 
-#[test]
-fn reads_an_online_account_through_the_app() {
-    let d = folder(json!({"accounts": [{"id": "a1", "service": "pretend", "name": "Ana"}]}));
-    let e = Running::start(&d.path().join("data"));
-    // in the place of the app: hears what the engine wants of it
+/// Listens in the place of the app: what the engine wants of it.
+fn calls(e: &Running) -> Receiver<Value> {
     let (to, calls) = channel::<Value>();
     let mut s = std::net::TcpStream::connect(("127.0.0.1", e.port as u16)).unwrap();
     write!(s, "GET /v1/calls HTTP/1.1\r\nhost: 127.0.0.1:{}\r\nauthorization: Bearer {}\r\n\r\n", e.port, e.token).unwrap();
@@ -912,11 +909,36 @@ fn reads_an_online_account_through_the_app() {
             }
         }
     });
+    calls
+}
+
+#[test]
+fn what_is_due_at_the_start_waits_for_the_app() {
+    let d = folder(json!({"accounts": [{"id": "a1", "service": "pretend", "name": "Ana"}]}));
+    let e = Running::with(&d.path().join("data"), &["--with-windows"], &[]);
+    let account = || e.get("/v1/sources").as_array().unwrap().iter().find(|s| s["id"] == "pretend:a1").cloned().unwrap();
+    // it has windows to open before it listens
+    std::thread::sleep(Duration::from_millis(1500));
+    let a = account();
+    assert!(a["reading"] == true && a["error"] == "", "{a}");
+    let c = calls(&e).recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(c["do"], "account");
+    e.post(&format!("/v1/calls/{}", c["call"]), json!({"done": "whole"}));
+    e.until("it to be read", |_| account()["read_at"].is_number());
+    assert_eq!(account()["error"], "");
+}
+
+#[test]
+fn reads_an_online_account_through_the_app() {
+    let d = folder(json!({"accounts": [{"id": "a1", "service": "pretend", "name": "Ana"}]}));
+    let e = Running::start(&d.path().join("data"));
+    // without the app the first try ends at once
+    e.until("the first try", |e| e.get("/v1/sources").as_array().unwrap().iter().any(|s| s["id"] == "pretend:a1" && s["error"] == "The Crowl app has to be open for this."));
+    let calls = calls(&e);
     let call = || calls.recv_timeout(Duration::from_secs(20)).unwrap();
     let answer = |c: &Value, v: Value| e.post(&format!("/v1/calls/{}", c["call"]), v)["heard"].as_bool().unwrap();
-
-    // without the app the first try ended at once: it is told to try again
-    e.until("the first try", |e| e.get("/v1/sources").as_array().unwrap().iter().any(|s| s["id"] == "pretend:a1" && s["error"] != "") || calls.try_recv().map(|c| assert!(answer(&c, json!({"done": "part"})))).is_ok());
+    // it is told to try again once the app is heard to listen
+    e.until("the app to be there", |e| e.get("/v1/status")["app"] == true);
     e.send("PATCH", "/v1/source/pretend:a1", Some(json!({"do": "read"})));
     let c = call();
     assert_eq!((c["do"].as_str(), c["account"]["name"].as_str(), c["cursor"].as_str()), (Some("account"), Some("Ana"), Some("")));

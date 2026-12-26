@@ -41,7 +41,7 @@ export class Engine {
     let said = ''
     // it looks for new versions of the app it belongs to, but not for one that is being written or tested
     const looks = process.env.CROWL_UPDATES || app.isPackaged && !process.env.CROWL_QUIET
-    const c = spawn(Engine.path(), ['--data', this.data, 'serve', '--with-parent', ...(looks ? ['--app', app.getVersion()] : []), ...(this.waiting() ? ['--waiting'] : [])], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    const c = spawn(Engine.path(), ['--data', this.data, 'serve', '--with-parent', '--with-windows', ...(looks ? ['--app', app.getVersion()] : []), ...(this.waiting() ? ['--waiting'] : [])], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
     this.#child = c
     c.stderr.on('data', d => { said = (said + d).slice(-2000); if (!app.isPackaged) process.stderr.write(d) })
     // its first line says where to ask

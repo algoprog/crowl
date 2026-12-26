@@ -11,7 +11,7 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "check": "tsc --noEmit -p .",
-    "test": "node --import ./test/ts.ts --test \"test/accounts/*.test.ts\" test/login.test.ts test/md.test.ts test/picture.test.ts",
+    "test": "node --import ./test/ts.ts --test \"test/accounts/*.test.ts\" test/login.test.ts test/md.test.ts test/picture.test.ts test/settled.test.ts",
     "test:windows": "node --import ./test/ts.ts --test --test-concurrency=1 \"test/windows/*.test.ts\"",
     "test:packed": "node --import ./test/ts.ts --test test/packed.test.ts",
     "test:update": "node --import ./test/ts.ts --test --test-force-exit test/update.test.ts",

@@ -48,13 +48,13 @@ A public website can never lead Crowl to addresses inside your own computer or n
 
 ## Websites you are signed in to
 
-Sign in once in a Crowl window, then choose that window's profile. Crowl only opens pages to read them. It never follows links that log out, delete, unsubscribe, mark as read or otherwise change something; when in doubt it leaves the page out. If the sign-in ends, Crowl stops, keeps what it has and tells you.
+Sign in once in a Crowl window, then choose that window's profile. Crowl only opens pages to read them. It never follows links that log out, delete, unsubscribe, mark as read or otherwise change something; when in doubt it leaves the page out. If the sign-in ends, Crowl stops, keeps what it has and tells you. The sign-in is in the app: while only the engine runs (`crowl serve`), such a website is left as it is.
 
 Many websites mark their signed-in pages “not to be indexed”. Crowl honours that. If the website is yours or your team's, switch `robots` off to read them.
 
 ## Pages that need JavaScript
 
-Some pages are empty until their own code has run. Crowl notices that, opens such a page in a hidden window of its own, and reads what is there once the page is quiet. That takes a few seconds a page, and two are opened at a time. The window is a visitor nobody knows, and what a page leaves behind in it is forgotten when Crowl ends; only for a website you are signed in to does it have your sign-in. If a page cannot be opened, what is known of it stays, and Crowl tries again later.
+Some pages are empty until their own code has run. Crowl notices that, opens such a page in a hidden window of its own, and reads what is there once nothing has come for a moment and its code has nothing left to do. That takes a few seconds a page, and two are opened at a time. The window is a visitor nobody knows, and what a page leaves behind in it is forgotten when Crowl ends; only for a website you are signed in to does it have your sign-in. If a page cannot be opened, what is known of it stays, and Crowl tries again later.
 
 All other pages are read without a window, which is much faster.
 

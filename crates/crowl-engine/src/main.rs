@@ -51,7 +51,8 @@ fn main() -> ExitCode {
     let r = match a.first().map(String::as_str) {
         Some("serve") => {
             let app = take(&mut a, "--app");
-            serve(&dir, a.iter().any(|x| x == "--with-parent"), a.iter().any(|x| x == "--waiting"), app)
+            let said = |what: &str| a.iter().any(|x| x == what);
+            serve(&dir, said("--with-parent"), engine::Start { waiting: said("--waiting"), windows: said("--with-windows"), app })
         }
         Some("swap") => swap::run(),
         Some("mcp") => mcp::run(&dir),
@@ -94,17 +95,15 @@ pub fn disk_free(dir: &Path) -> Option<u64> {
     fs4::available_space(at).ok()
 }
 
-/// Runs until it is told to stop, or (with `--with-parent`) until the program that started it ends. With `--waiting`
-/// it reads nothing before it is told to go on: the user has not said yet what may be read. `app` is the version of the
-/// app it belongs to.
-fn serve(dir: &Path, with_parent: bool, waiting: bool, app: Option<String>) -> Result<()> {
+/// Runs until it is told to stop, or (with `--with-parent`) until the program that started it ends.
+fn serve(dir: &Path, with_parent: bool, how: engine::Start) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("{} cannot be used", dir.display()))?;
     let lock = std::fs::File::create(dir.join("engine.lock"))?;
     if lock.try_lock().is_err() {
         bail!("Crowl is already running.");
     }
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(3).max_blocking_threads(24).enable_all().build()?;
-    let e = engine::Engine::start(dir, rt.handle().clone(), waiting, app)?;
+    let e = engine::Engine::start(dir, rt.handle().clone(), how)?;
     connect::keep(dir, e.ix.config().assistants.on);
     let (token, word) = (secret()?, secret()?);
     let door = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))?;

@@ -156,6 +156,17 @@ pub struct Engine {
     pub on: Handle,
 }
 
+/// How the program that starts the engine wants it.
+#[derive(Default)]
+pub struct Start {
+    /// `--waiting`: the user has not said yet what may be read, so nothing is before `pause(0)` is called.
+    pub waiting: bool,
+    /// `--with-windows`: that program listens in a moment, and does what only the windows of an app can do.
+    pub windows: bool,
+    /// `--app`: the version of the app it belongs to.
+    pub app: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct SourceInfo {
     pub id: String,
@@ -170,9 +181,8 @@ pub struct SourceInfo {
 }
 
 impl Engine {
-    /// Opens what is kept in `dir` and starts working; when `waiting`, only once `pause(0)` is called. `app`: the
-    /// version of the app it belongs to.
-    pub fn start(dir: &Path, on: Handle, waiting: bool, app: Option<String>) -> Result<Arc<Engine>> {
+    /// Opens what is kept in `dir` and starts working.
+    pub fn start(dir: &Path, on: Handle, how: Start) -> Result<Arc<Engine>> {
         std::fs::create_dir_all(dir)?;
         // a browser that version 0.2.0 could fetch for websites, of 70 MB, and nothing uses any more
         for f in std::fs::read_dir(dir.join("tools")).into_iter().flatten().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("obscura")) {
@@ -199,7 +209,7 @@ impl Engine {
             crawler: OnceLock::new(),
             readers: crowl_apps::readers(Some(&dir.join("recipes"))).into_iter().map(Arc::from).collect(),
             browsers: crowl_apps::browsers(),
-            host: Host::default(),
+            host: Host::new(how.windows),
             llm: Llm::new()?,
             web: crate::llm::web()?,
             board: Board::default(),
@@ -212,15 +222,15 @@ impl Engine {
             assistants: Asks::default(),
             around: Mutex::default(),
             asked_at: AtomicI64::new(0),
-            paused_until: AtomicI64::new(if waiting { Millis::MAX } else { 0 }),
-            untold: AtomicBool::new(waiting),
+            paused_until: AtomicI64::new(if how.waiting { Millis::MAX } else { 0 }),
+            untold: AtomicBool::new(how.waiting),
             fetch_after: AtomicI64::new(0),
             status_changed: AtomicBool::new(true),
             index_changed: AtomicBool::new(true),
             events: broadcast::channel(256).0,
             news: Mutex::new(anew.then(|| ANEW.into())),
             model_files: Fetching::default(),
-            versions: Versions::new(dir.join("updates"), app),
+            versions: Versions::new(dir.join("updates"), how.app),
             on,
         });
         let windows = Arc::new(Windows(Arc::downgrade(&e)));

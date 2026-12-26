@@ -141,7 +141,7 @@ impl Crawler {
             (Some(c), _) => Some(Signed { cookies: c.clone(), profile: site.signed_in.clone(), home: starts[0].clone() }),
             (None, _) => bail!("This website is read signed in, and Crowl's windows are not there to ask for the sign-in."),
         };
-        let agent = signed.as_ref().and_then(|s| s.cookies.agent(&s.profile)).filter(|a| !a.is_empty()).unwrap_or_else(|| self.tools.agent.clone());
+        let agent = signed.as_ref().map(|s| s.cookies.agent(&s.profile)).transpose()?.filter(|a| !a.is_empty()).unwrap_or_else(|| self.tools.agent.clone());
         let limits = self.tools.limits.clone();
         let net = Net {
             client: Net::client(&known, &limits, &agent)?,

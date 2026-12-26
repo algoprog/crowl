@@ -43,14 +43,13 @@ pub trait Documents: Send + Sync {
     fn read(&self, bytes: &[u8], mime: &str, name: &str) -> Result<Vec<Part>>;
 }
 
-/// The sign-ins of the app's own windows.
+/// The sign-ins of the app's own windows. When they cannot be told, nothing is asked of the site: it would show what
+/// it shows to strangers, and that would take the place of what is kept.
 pub trait Cookies: Send + Sync {
     /// What a window of this profile would send to this address. Never kept or shown here.
-    fn for_address(&self, profile: &str, url: &Url) -> Vec<(String, String)>;
+    fn for_address(&self, profile: &str, url: &Url) -> Result<Vec<(String, String)>>;
     /// The name that window gives itself. Some sites end a sign-in that comes back under another name.
-    fn agent(&self, _profile: &str) -> Option<String> {
-        None
-    }
+    fn agent(&self, profile: &str) -> Result<String>;
 }
 
 /// How Crowl names itself to websites.

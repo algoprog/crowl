@@ -26,6 +26,9 @@ const SECOND: Millis = 1000;
 const MINUTE: Millis = 60 * SECOND;
 const HOUR: Millis = 60 * MINUTE;
 const NEVER: Millis = Millis::MAX;
+/// After a reading that failed it is tried again: after a minute, as often the internet was only not there yet, then
+/// each time after twice as long, up to this.
+const FAILED: Millis = 15 * MINUTE;
 /// More changed paths at once than this, and looking over everything is quicker.
 const MANY: usize = 5000;
 
@@ -98,6 +101,8 @@ struct Slot {
     due: Millis,
     touched: Vec<PathBuf>,
     whole: bool,
+    /// How often it failed since it was last read.
+    failed: u32,
     stop: Arc<AtomicBool>,
     /// Taken off the board while it was being read.
     gone: bool,
@@ -145,7 +150,7 @@ impl Board {
                     let read_at = last(&j.id);
                     // files changed while Crowl was off, so they are looked over at each start; the rest keeps its time
                     let due = if matches!(j.lane, Lane::Web | Lane::Accounts) { read_at.map_or(0, |t| t + j.every) } else { now() };
-                    s.insert(j.id.clone(), Slot { job: j, due, touched: vec![], whole: true, stop: Arc::default(), gone: false, shown: Shown { read_at, ..Default::default() } });
+                    s.insert(j.id.clone(), Slot { job: j, due, touched: vec![], whole: true, failed: 0, stop: Arc::default(), gone: false, shown: Shown { read_at, ..Default::default() } });
                 }
             }
         }
@@ -258,19 +263,22 @@ impl Board {
         if let Some(slot) = s.get_mut(id) {
             slot.shown.reading = false;
             let t = now();
-            let mut wait = slot.job.every;
-            match r {
+            let next = match r {
                 Ok((warnings, skipped)) => {
                     slot.shown.read_at = Some(t);
-                    (slot.shown.warnings, slot.shown.skipped) = (warnings, skipped);
+                    (slot.shown.warnings, slot.shown.skipped, slot.failed) = (warnings, skipped, 0);
+                    again.unwrap_or(t + slot.job.every)
                 }
                 Err(e) => {
                     slot.shown.error = said(&e);
-                    wait = wait.min(15 * MINUTE);
+                    let wait = (MINUTE << slot.failed.min(4)).min(FAILED).min(slot.job.every);
+                    slot.failed += 1;
+                    // one that failed before it began says that it is due now
+                    again.unwrap_or(0).max(t + wait)
                 }
-            }
+            };
             // what changed while it was read is due already
-            slot.due = slot.due.min(again.unwrap_or(t + wait)).max(t + slot.job.least.min(5 * SECOND));
+            slot.due = slot.due.min(next).max(t + slot.job.least.min(5 * SECOND));
             slot.whole |= whole_next || slot.touched.is_empty();
             if slot.gone {
                 s.remove(id);
@@ -327,10 +335,30 @@ pub fn jobs(e: &Engine, c: &Config) -> Vec<Job> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn accounts_are_called_by_service_and_name() {
-        let names = [("slack", "Harbour Transport"), ("outlook-personal", "ben@example.org"), ("chatgpt", ""), ("teams", "Ben on Teams")].map(|(s, n)| super::account(s, n));
+        let names = [("slack", "Harbour Transport"), ("outlook-personal", "ben@example.org"), ("chatgpt", ""), ("teams", "Ben on Teams")].map(|(s, n)| account(s, n));
         assert_eq!(names, ["Slack, Harbour Transport", "Outlook, ben@example.org", "ChatGPT", "Ben on Teams"]);
+    }
+
+    #[test]
+    fn what_fails_is_tried_again_soon_and_then_less_often() {
+        let b = Board::default();
+        b.set(vec![Job { id: "a".into(), name: "A".into(), lane: Lane::Web, mark: String::new(), every: HOUR, least: MINUTE, roots: vec![], what: What::Pages }], |_| None);
+        // the minutes until it is due again
+        let after = |r: Result<(Vec<String>, u64)>, again: Option<Millis>| {
+            b.slots.lock().get_mut("a").unwrap().due = NEVER;
+            b.done("a", r, again, false);
+            (b.shown("a").unwrap().due.unwrap() - now() + SECOND) / MINUTE
+        };
+        let fails = |again| after(Err(anyhow!("no")), again);
+        assert_eq!([0; 6].map(|_| fails(None)), [1, 2, 4, 8, 15, 15]);
+        assert_eq!(b.shown("a").unwrap().error, "no");
+        assert_eq!(after(Ok((vec![], 0)), None), 60);
+        // it would come at once, or not for hours
+        assert_eq!([fails(Some(0)), fails(Some(now() + 3 * HOUR))], [1, 180]);
     }
 }
 

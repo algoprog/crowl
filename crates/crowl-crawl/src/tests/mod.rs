@@ -669,12 +669,43 @@ fn a_host_that_moves_into_the_own_network_is_not_followed() {
 
 struct Jar(HashMap<String, String>);
 impl Cookies for Jar {
-    fn for_address(&self, profile: &str, _url: &Url) -> Vec<(String, String)> {
-        self.0.get(profile).map(|v| vec![("session".to_string(), v.clone())]).unwrap_or_default()
+    fn for_address(&self, profile: &str, _url: &Url) -> Result<Vec<(String, String)>> {
+        Ok(self.0.get(profile).map(|v| vec![("session".to_string(), v.clone())]).unwrap_or_default())
     }
-    fn agent(&self, _profile: &str) -> Option<String> {
-        Some("CrowlWindow/1".into())
+    fn agent(&self, _profile: &str) -> Result<String> {
+        Ok("CrowlWindow/1".into())
     }
+}
+/// Windows that at 1 do not answer at all, and at 2 only say which browser they are.
+struct Mute(Arc<AtomicUsize>);
+impl Cookies for Mute {
+    fn for_address(&self, _profile: &str, _url: &Url) -> Result<Vec<(String, String)>> {
+        if self.0.load(Ordering::Relaxed) == 0 { Ok(vec![("session".into(), "s3cret".into())]) } else { Err(anyhow::anyhow!("No answer.")) }
+    }
+    fn agent(&self, _profile: &str) -> Result<String> {
+        if self.0.load(Ordering::Relaxed) == 1 { Err(anyhow::anyhow!("No answer.")) } else { Ok("CrowlWindow/1".into()) }
+    }
+}
+
+#[test]
+fn while_its_sign_in_cannot_be_told_a_site_is_left_as_it_is() {
+    let mute = Arc::new(AtomicUsize::new(0));
+    let mut b = Bench::with(Tools { cookies: Some(Arc::new(Mute(mute.clone()))), ..quick() });
+    b.s.html("/", &page("Inbox", &words("the inbox")));
+    let site = Site { signed_in: "me".into(), ..b.site() };
+    b.read(&site, false);
+    let version = b.item("/").version.clone();
+    // asked now, the site would show this
+    b.s.html("/", &page("Welcome", &words("what strangers see")));
+    b.s.clear();
+    mute.store(1, Ordering::Relaxed);
+    assert_eq!(b.c.crawl(&site, &mut b.tray, true).unwrap_err().to_string(), "No answer.");
+    mute.store(2, Ordering::Relaxed);
+    let r = b.read(&site, true);
+    assert_eq!((r.failed, r.gone, r.signed_out), (1, 0, false));
+    assert!(b.s.log().is_empty() && b.item("/").version == version, "{:?}", b.s.log().iter().map(|a| &a.path).collect::<Vec<_>>());
+    mute.store(0, Ordering::Relaxed);
+    assert_eq!(b.read(&site, true).changed, 1);
 }
 
 #[test]

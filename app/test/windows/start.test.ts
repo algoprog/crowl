@@ -88,6 +88,26 @@ test('an engine that falls is started again, and the search goes on', async () =
   } finally { await c.end() }
 })
 
+test('what is due when it starts waits until the sign-ins are there', async () => {
+  const asked: string[] = []
+  const s = createServer((q, r) => {
+    asked.push(`${q.url} ${q.headers['user-agent']}`)
+    if (q.url !== '/') { r.writeHead(404).end(); return }
+    r.setHeader('content-type', 'text/html')
+    r.end('<title>The lamp</title><main><h1>The lamp</h1><p>Ada Wren kept the lamp for thirty years, and wrote down every ship that passed in the fog. Her books are in the harbour office.</p></main>')
+  })
+  await new Promise<void>(go => s.listen(0, '127.0.0.1', go))
+  const start = [`http://127.0.0.1:${(s.address() as AddressInfo).port}/`]
+  const c = await Crowl.start({ settings: { sites: [{ id: 'lamp', name: 'Lamp', start, signed_in: 'site:lamp' }], accounts: [{ id: 'one', service: 'nothing', name: 'One' }] } })
+  try {
+    await until('the page', async () => (await c.find('ada wren')).length === 1)
+    // a site ends a sign-in that comes back from another browser, and shows a stranger something else
+    assert.deepEqual(asked.filter(a => !a.includes(' Mozilla/5.0 ') || /crowl/i.test(a)), [])
+    const error = await until('the account', async () => (await c.api<{ id: string; error: string }[]>('/v1/sources')).find(x => x.id === 'nothing:one')?.error)
+    assert.equal(error, 'This version of Crowl does not read “nothing”.')
+  } finally { await c.end(); s.close(); s.closeAllConnections() }
+})
+
 test('a window shows what it got, and asks again for what it did not get', async () => {
   const c = await Crowl.start({ files })
   try {
