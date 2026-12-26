@@ -1,6 +1,30 @@
-# Crowl
+<p align="center"><img src="docs/pictures/icon.png" width="112" alt="" /></p>
 
-Crowl finds things on your computer and in your online accounts: files, messages, mail, notes, web pages, pictures, and what you talked about with AI assistants. Press a key, type, and it is there.
+<h1 align="center">Crowl</h1>
+
+<h3 align="center">Find anything on your computer and in your online accounts</h3>
+
+<p align="center">
+  Files, messages, mail, notes, web pages, pictures, and what you talked about with AI assistants.<br />
+  Press a key, type, and it is there.
+</p>
+
+<p align="center">
+  <a href="https://github.com/algoprog/crowl/releases/latest/download/Crowl-mac-arm64.dmg"><img src="https://img.shields.io/badge/Download_for_Mac-Apple_silicon-111?style=for-the-badge&logo=apple&logoColor=white" alt="Download for Mac (Apple silicon)" /></a>
+  <a href="https://github.com/algoprog/crowl/releases/latest/download/Crowl-mac-x64.dmg"><img src="https://img.shields.io/badge/Download_for_Mac-Intel-111?style=for-the-badge&logo=apple&logoColor=white" alt="Download for Mac (Intel)" /></a>
+  <a href="https://github.com/algoprog/crowl/releases/latest/download/Crowl-win-x64.exe"><img src="https://img.shields.io/badge/Download_for_Windows-x64-111?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJ3aGl0ZSIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPjxyZWN0IHg9IjIiIHk9IjMiIHdpZHRoPSIyMCIgaGVpZ2h0PSIxNCIgcng9IjIiLz48cGF0aCBkPSJNOCAyMWg4TTEyIDE3djQiLz48L3N2Zz4=&logoColor=white" alt="Download for Windows (x64)" /></a>
+</p>
+<p align="center">
+  <a href="https://github.com/algoprog/crowl/releases/latest/download/Crowl-linux-amd64.deb"><img src="https://img.shields.io/badge/Download_for_Linux-.deb-111?style=for-the-badge&logo=ubuntu&logoColor=white" alt="Download for Linux (.deb, for Ubuntu and Debian)" /></a>
+  <a href="https://github.com/algoprog/crowl/releases/latest/download/Crowl-linux-x86_64.AppImage"><img src="https://img.shields.io/badge/Download_for_Linux-AppImage-111?style=for-the-badge&logo=linux&logoColor=white" alt="Download for Linux (AppImage)" /></a>
+</p>
+<p align="center">
+  <sub>Linux on ARM: <a href="https://github.com/algoprog/crowl/releases/latest/download/Crowl-linux-arm64.deb">.deb</a> or <a href="https://github.com/algoprog/crowl/releases/latest/download/Crowl-linux-arm64.AppImage">AppImage</a> · <a href="#get-it">How to install it</a></sub>
+</p>
+<p align="center">
+  <a href="https://github.com/algoprog/crowl/releases/latest"><img src="https://img.shields.io/github/v/release/algoprog/crowl?label=latest&color=0a7ea4" alt="Latest release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-0a7ea4" alt="License: AGPL-3.0" /></a>
+</p>
 
 ![Crowl over the desktop: "yellow tram" finds a chat about a photo, and the photo itself](docs/pictures/search.jpg)
 
@@ -23,15 +47,9 @@ Everything is read and kept on your computer. Nothing is read before you switch 
 
 ## Get it
 
-| Your computer | Download |
-|---|---|
-| Mac with an Apple chip | [Crowl-mac-arm64.dmg](https://github.com/algoprog/crowl/releases/latest/download/Crowl-mac-arm64.dmg) |
-| Mac with an Intel chip | [Crowl-mac-x64.dmg](https://github.com/algoprog/crowl/releases/latest/download/Crowl-mac-x64.dmg) |
-| Windows | [Crowl-win-x64.exe](https://github.com/algoprog/crowl/releases/latest/download/Crowl-win-x64.exe) |
-| Linux on Intel or AMD | [Crowl-linux-amd64.deb](https://github.com/algoprog/crowl/releases/latest/download/Crowl-linux-amd64.deb) or [Crowl-linux-x86_64.AppImage](https://github.com/algoprog/crowl/releases/latest/download/Crowl-linux-x86_64.AppImage) |
-| Linux on ARM | [Crowl-linux-arm64.deb](https://github.com/algoprog/crowl/releases/latest/download/Crowl-linux-arm64.deb) or [Crowl-linux-arm64.AppImage](https://github.com/algoprog/crowl/releases/latest/download/Crowl-linux-arm64.AppImage) |
+Download the app for Mac, Windows or Linux with the buttons above, or from the [releases page](https://github.com/algoprog/crowl/releases), which has every version.
 
-Crowl starts when you log in and waits until you call it. It finds new versions by itself, and puts them in place while nobody uses it. You can switch off both in Settings. Every version is on the [releases page](https://github.com/algoprog/crowl/releases).
+Crowl starts when you log in and waits until you call it. It finds new versions by itself, and puts them in place while nobody uses it. You can switch off both in Settings.
 
 - **On a Mac,** open the file and drag Crowl to your applications. The app is signed, and Apple has checked it.
 - **On Windows,** the installer is not signed, so Windows warns of it the first time. Choose "More info", then "Run anyway". New versions come without that.
