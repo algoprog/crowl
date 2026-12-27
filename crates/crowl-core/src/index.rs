@@ -12,12 +12,13 @@ use parking_lot::{Mutex, RwLock};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::ahead::Asked;
 use crate::best;
 use crate::chunk::{self, Form, OVERVIEW, Sizes};
 use crate::config::{About, Config};
 use crate::facts::{Brief, Facts, LOOKS, PINNED, STARRED, View, ZONE, Zone};
 use crate::items::Items;
-use crate::lexical::{Lexical, Lift, Meant};
+use crate::lexical::{Lexical, Lift, Meant, Places};
 use crate::model::{Chunk, Found, Group, Item, Kind, Media, Millis, now};
 use crate::query::{self, Filter, HintKind, Known, QWord, Query};
 use crate::rank::{self, Lifts, Lookup, Why};
@@ -39,6 +40,9 @@ struct Allowed {
     looks: bool,
     /// Those that pass what the word index tells (people, places, categories, endings), or that were named one by one.
     only: Option<Arc<Items>>,
+    /// Where their passages are in the word index.
+    places: Option<Arc<Places>>,
+    asked: Asked,
 }
 
 impl Allowed {
@@ -100,7 +104,10 @@ impl Lift for Allowed {
         self.facts.highest()
     }
     fn expect(&self, items: &mut dyn Iterator<Item = u32>) {
-        self.facts.expect(items);
+        self.facts.expect(items, &self.asked);
+    }
+    fn places(&self) -> Option<&Places> {
+        self.places.as_deref()
     }
 }
 
@@ -310,6 +317,7 @@ impl Index {
         let (words, new) = Lexical::open(&dir.join("words"))?;
         if new {
             store.words_again()?;
+            words.made()?;
         }
         let sources: Vec<(u16, String)> = store.sources()?.into_iter().map(|s| (s.0, s.1)).collect();
         let stamp = store.get(FACTS)?.and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -382,6 +390,8 @@ impl Index {
             self.next_turn(|_| {});
             self.store.embed_again()?;
         }
+        // of very many items the rest follows with their words
+        self.store.go_on(Duration::from_secs(1))?;
         if old.indexing.learn != new.indexing.learn {
             self.gone_over.store(false, Ordering::Relaxed);
         }
@@ -569,6 +579,8 @@ impl Index {
     pub fn write_words(&self, most: u32) -> Result<usize> {
         /// Where very many wait, those that are read in this time are written down together.
         const TOGETHER: Duration = Duration::from_secs(3);
+        // what has to be done to everything again is noted on the way, a little ahead
+        let steps = self.store.go_on(TOGETHER / 6)?;
         let (all, tz) = (self.about(), jiff::tz::TimeZone::system());
         let (began, mut done) = (Instant::now(), vec![]);
         let mut next = || -> Result<Option<Vec<Whole>>> {
@@ -582,7 +594,7 @@ impl Index {
         };
         self.words.write(std::iter::from_fn(|| next().transpose()), |i| describe(i, &self.source_name(&i.source), &all, &tz))?;
         if done.is_empty() {
-            return Ok(0);
+            return Ok(steps);
         }
         self.store.words_done(&done)?;
         self.changed();
@@ -795,7 +807,8 @@ impl Index {
         }
         let sources = self.searched(&f.sources);
         let bits = sources.as_ref().map_or(u32::MAX, |s| s.iter().enumerate().filter(|(_, may)| **may).fold(0, |bits, (i, _)| bits | 1 << (i & 31)));
-        Ok(Allowed { facts: self.facts.view(), kinds, sources, bits, after: f.after.unwrap_or(Millis::MIN), before: f.before.unwrap_or(Millis::MAX), pinned: f.pinned, looks: f.looks, only: self.words.passing(f)? })
+        let (only, places) = self.words.passing(f)?.unzip();
+        Ok(Allowed { facts: self.facts.view(), kinds, sources, bits, after: f.after.unwrap_or(Millis::MIN), before: f.before.unwrap_or(Millis::MAX), pinned: f.pinned, looks: f.looks, only, places, asked: Asked::default() })
     }
 
     fn read(&self, r: &Request) -> Query {

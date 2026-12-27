@@ -9,6 +9,7 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use parking_lot::Mutex;
@@ -157,12 +158,13 @@ const EMBED_AGAIN: &str = concat!("UPDATE chunks SET state = ", turn!(), " WHERE
 /// A file of so many bytes is not written anew as a whole.
 const LARGE: u64 = 4 << 30;
 
-/// What sometimes has to be done to everything, for items or passages from one number to another.
-const AGAIN: [(&str, &str); 3] = [
-    ("words again", "INSERT INTO to_words (item) SELECT id FROM items WHERE id > ?1 AND id <= ?2 ON CONFLICT DO UPDATE SET n = n + 1"),
-    ("label again", "UPDATE items SET labelled = 0 WHERE labelled <> 3 AND id > ?1 AND id <= ?2"),
-    ("embed again", EMBED_AGAIN),
+/// What sometimes has to be done to everything: the last there is, and what is done from one number to another.
+const AGAIN: [(&str, &str, &str); 3] = [
+    ("words again", LAST_ITEM, "INSERT INTO to_words (item) SELECT id FROM items WHERE id > ?1 AND id <= ?2 ON CONFLICT DO UPDATE SET n = n + 1"),
+    ("label again", LAST_ITEM, "UPDATE items SET labelled = 0 WHERE labelled <> 3 AND id > ?1 AND id <= ?2"),
+    ("embed again", "SELECT ifnull(max(id), 0) FROM chunks", EMBED_AGAIN),
 ];
+const LAST_ITEM: &str = "SELECT ifnull(max(id), 0) FROM items";
 
 pub struct Store {
     write: Mutex<Connection>,
@@ -251,15 +253,17 @@ pub fn damaged(e: &anyhow::Error) -> bool {
 
 impl Store {
     pub fn open(file: &Path) -> Result<Store> {
-        let set = |c: &Connection| -> Result<()> {
-            c.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA mmap_size = 2147418112; PRAGMA cache_size = -8192; PRAGMA busy_timeout = 8000; PRAGMA wal_autocheckpoint = 256;")?;
+        // the system keeps in memory what is read often; a memory of its own each one needs only for the part of a very
+        // large file that SQLite does not map
+        let set = |c: &Connection, kb: u32| -> Result<()> {
+            c.execute_batch(&format!("PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA mmap_size = 2147418112; PRAGMA cache_size = -{kb}; PRAGMA busy_timeout = 8000; PRAGMA wal_autocheckpoint = 256;"))?;
             c.set_prepared_statement_cache_capacity(64);
             Ok(())
         };
         let write = Connection::open(file).with_context(|| format!("cannot open {}", file.display()))?;
         // these count only for a new file
         write.execute_batch("PRAGMA page_size = 8192; PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL;")?;
-        set(&write)?;
+        set(&write, 8192)?;
         let form: i32 = write.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(form <= FORM, "This index was made by a newer Crowl. Update Crowl to go on with it.");
         write.execute_batch(&format!("BEGIN; {SCHEMA} {} PRAGMA user_version = {FORM}; COMMIT;", if form < FORM { COUNT } else { "" })).inspect_err(|_| _ = write.execute_batch("ROLLBACK;"))?;
@@ -267,7 +271,7 @@ impl Store {
         let read = (0..std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(4, 16))
             .map(|_| {
                 let c = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-                set(&c)?;
+                set(&c, 2048)?;
                 Ok(Mutex::new(c))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -276,11 +280,7 @@ impl Store {
             let (id, data) = d?;
             pack.add(id, zstd::decode_all(&data[..])?);
         }
-        let s = Store { write: Mutex::new(write), read, turn: AtomicUsize::new(0), pack, damaged: AtomicBool::new(false) };
-        for (what, _) in AGAIN {
-            s.go_on_with(what)?;
-        }
-        Ok(s)
+        Ok(Store { write: Mutex::new(write), read, turn: AtomicUsize::new(0), pack, damaged: AtomicBool::new(false) })
     }
 
     /// Whether every page of the file is as it should be. Reads all of it.
@@ -630,7 +630,7 @@ impl Store {
         })
     }
     pub fn label_again(&self) -> Result<()> {
-        self.again("label again")
+        self.set("label again", "0")
     }
 
     // ---- what the indexes still have to take in
@@ -685,33 +685,33 @@ impl Store {
         })
     }
     pub fn words_again(&self) -> Result<()> {
-        self.again("words again")
+        self.set("words again", "0")
     }
-
-    fn again(&self, what: &str) -> Result<()> {
-        self.set(what, "0")?;
-        self.go_on_with(what)
-    }
-    /// Goes on with something that was begun and has to be done to everything. How far it is counts with each step, so
-    /// it is finished also when Crowl was stopped half way.
-    fn go_on_with(&self, what: &str) -> Result<()> {
+    /// Goes on, for about so long, with what has to be done to everything again: `words_again`, `label_again` and
+    /// `embed_again` only note that it has to be, since of very many items it takes minutes. How far it is counts with
+    /// each step, so it is finished also when Crowl was stopped half way. Returns the steps it took; 0: nothing is left.
+    pub fn go_on(&self, so_long: Duration) -> Result<usize> {
         const STEP: i64 = 20_000;
-        let Some((name, sql)) = AGAIN.iter().find(|a| a.0 == what) else { return Ok(()) };
-        let mut at = match self.get(name)? {
-            Some(at) => at.parse::<i64>().unwrap_or(0),
-            None => return Ok(()),
-        };
-        loop {
-            let last: i64 = self.reading(|c| Ok(c.query_row("SELECT max(ifnull((SELECT max(id) FROM items), 0), ifnull((SELECT max(id) FROM chunks), 0))", [], |r| r.get(0))?))?;
-            self.writing(|t| {
-                t.prepare_cached(sql)?.execute([at, at + STEP])?;
-                at += STEP;
-                Ok(if at < last { t.execute("UPDATE kv SET v = ?2 WHERE k = ?1", params![name, at.to_string()])? } else { t.execute("DELETE FROM kv WHERE k = ?1", [name])? })
-            })?;
-            if at >= last {
-                return Ok(());
+        let (began, mut steps) = (Instant::now(), 0);
+        for (what, last, sql) in AGAIN {
+            while began.elapsed() < so_long && self.get(what)?.is_some() {
+                self.writing(|t| {
+                    // asked here, where nobody else writes: it may have to begin again since
+                    let at: Option<i64> = t.prepare_cached("SELECT CAST(v AS INTEGER) FROM kv WHERE k = ?1")?.query_row([what], |r| r.get(0)).optional()?;
+                    let Some(at) = at else { return Ok(()) };
+                    let to = at + STEP;
+                    t.prepare_cached(sql)?.execute([at, to])?;
+                    if to < t.query_row(last, [], |r| r.get(0))? {
+                        t.execute("UPDATE kv SET v = ?2 WHERE k = ?1", params![what, to.to_string()])?;
+                    } else {
+                        t.execute("DELETE FROM kv WHERE k = ?1", [what])?;
+                    }
+                    Ok(())
+                })?;
+                steps += 1;
             }
         }
+        Ok(steps)
     }
 
     /// What waits for a vector, in its turn: only pictures, only texts, or both.
@@ -763,7 +763,7 @@ impl Store {
         })
     }
     pub fn embed_again(&self) -> Result<()> {
-        self.again("embed again")
+        self.set("embed again", "0")
     }
     /// The next passages after this one, and which of them are said to have a vector.
     pub fn with_vector(&self, after: u64, most: u32) -> Result<Vec<(u64, bool)>> {
@@ -811,7 +811,9 @@ impl Store {
     /// (all passages, those waiting for a vector, items waiting for their words)
     pub fn waiting(&self) -> Result<(u64, u64, u64)> {
         let n = |r: &Row, at: usize| Ok::<_, rusqlite::Error>(r.get::<_, i64>(at)?.max(0) as u64);
-        self.reading(|c| Ok(c.prepare_cached("SELECT passages, waiting, words FROM totals")?.query_row([], |r| Ok((n(r, 0)?, n(r, 1)?, n(r, 2)?)))?))
+        // those that are still to be noted (`go_on`) wait too
+        const ALL: &str = "SELECT passages, waiting, words + max(0, ifnull((SELECT max(id) FROM items) - (SELECT CAST(v AS INTEGER) FROM kv WHERE k = 'words again'), 0)) FROM totals";
+        self.reading(|c| Ok(c.prepare_cached(ALL)?.query_row([], |r| Ok((n(r, 0)?, n(r, 1)?, n(r, 2)?)))?))
     }
 
     // ---- small things
@@ -1107,14 +1109,16 @@ mod tests {
         assert_eq!((s.waiting().unwrap(), s.to_facts(-1, 9).unwrap()), ((3, 2, 1), vec![a.id]));
         assert!(noted(&s).values().all(|gone| *gone));
         // all of it once more, also when it was stopped half way
+        let long = Duration::from_secs(60);
         s.embed_again().unwrap();
-        assert_eq!(s.waiting().unwrap(), (3, 3, 1));
-        s.set("words again", "0").unwrap();
+        assert_eq!((s.go_on(long).unwrap(), s.waiting().unwrap()), (1, (3, 3, 1)));
+        s.words_again().unwrap();
+        assert_eq!((s.go_on(Duration::ZERO).unwrap(), s.waiting().unwrap()), (0, (3, 3, 3)));
         s.remove(&[b.id]).unwrap();
         assert_eq!((s.tally().unwrap(), s.waiting().unwrap().0), (vec![(src, Kind::Note as u8, 1)], 2));
         drop(s);
         let s = Store::open(&file).unwrap();
-        assert_eq!((s.to_words(0, 9).unwrap(), s.get("words again").unwrap()), (vec![(a.id, 2), (b.id, 1)], None));
+        assert_eq!((s.go_on(long).unwrap(), s.go_on(long).unwrap(), s.to_words(0, 9).unwrap()), (1, 0, vec![(a.id, 2), (b.id, 1)]));
 
         // a file of before, which did not count
         s.write.lock().execute_batch("DROP TRIGGER item_came; DROP TRIGGER passage_came; DROP TRIGGER passage_learned; DROP TABLE tally; DROP TABLE totals; PRAGMA user_version = 1;").unwrap();

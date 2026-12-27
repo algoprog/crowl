@@ -5,6 +5,38 @@
 
 use std::fs::File;
 use std::ops::Range;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// How much of a file the system brings at least.
+fn page() -> usize {
+    static PAGE: OnceLock<usize> = OnceLock::new();
+    #[cfg(unix)]
+    let ask = || usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok().filter(|p| *p > 0).unwrap_or(4096);
+    #[cfg(windows)]
+    let ask = || 4096;
+    *PAGE.get_or_init(ask)
+}
+
+/// Of more places than this, so many are looked up before all are asked for.
+#[cfg(unix)]
+const SOME: usize = 16;
+
+/// What was asked for last. To ask once more for what lies beside it costs more than to look at it.
+pub struct Asked(Vec<AtomicU32>);
+impl Default for Asked {
+    fn default() -> Asked {
+        Asked((0..1024).map(|_| AtomicU32::new(u32::MAX)).collect())
+    }
+}
+impl Asked {
+    /// Whether this place was not asked for yet, as far as that is known.
+    pub fn first(&self, at: usize) -> bool {
+        let page = (at / page()) as u32;
+        let slot = &self.0[page as usize % self.0.len()];
+        slot.load(Ordering::Relaxed) != page && slot.swap(page, Ordering::Relaxed) != page
+    }
+}
 
 /// A mapped file, of which places can be asked for before they are looked at.
 pub struct Ahead {
@@ -26,12 +58,22 @@ impl Ahead {
         }
     }
 
+    /// Whether these places are in memory, as far as some of them tell.
+    #[cfg(unix)]
+    fn there(&self, places: &[Range<usize>]) -> bool {
+        places.iter().step_by(places.len().div_ceil(SOME)).all(|p| {
+            let (from, mut is) = ((self.from + p.start) / page() * page(), 0u8);
+            unsafe { libc::mincore(from as _, 1, (&raw mut is).cast()) == 0 && is & 1 == 1 }
+        })
+    }
+
     /// These places in the file will be looked at soon.
     #[cfg(unix)]
     pub fn expect(&self, places: impl Iterator<Item = Range<usize>>) {
-        use std::sync::OnceLock;
-        static PAGE: OnceLock<usize> = OnceLock::new();
-        let page = *PAGE.get_or_init(|| usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096).max(1));
+        let (page, places) = (page(), places.collect::<Vec<_>>());
+        if places.len() > SOME && self.there(&places) {
+            return;
+        }
         for p in places {
             let (from, to) = ((self.from + p.start) / page * page, self.from + p.end);
             // of a mapping macOS brings one page while the caller goes on, but of several it waits for the disk. Asked

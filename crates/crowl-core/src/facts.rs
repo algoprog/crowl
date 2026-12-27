@@ -15,7 +15,7 @@ use memmap2::MmapRaw;
 use parking_lot::{Mutex, RwLock};
 use rayon::prelude::*;
 
-use crate::ahead::Ahead;
+use crate::ahead::{Ahead, Asked};
 use crate::model::{Kind, Millis};
 use crate::rank::Lifts;
 
@@ -201,9 +201,9 @@ impl View {
         (i < self.room * ZONE).then(|| self.each.read::<Brief, 5>(HEAD + i * BRIEF)).filter(Brief::live)
     }
     /// These items will be asked for soon.
-    pub fn expect(&self, items: impl Iterator<Item = u32>) {
+    pub fn expect(&self, items: impl Iterator<Item = u32>, asked: &Asked) {
         let places = items.map(|i| i as usize).filter(|i| *i < self.room * ZONE).map(|i| HEAD + i * BRIEF..HEAD + (i + 1) * BRIEF);
-        self.each.1.expect(places);
+        self.each.1.expect(places.filter(|p| asked.first(p.start)));
     }
     /// What an item is lifted by whatever is asked, as a power of e.
     pub fn lift(&self, item: u32) -> Option<f32> {

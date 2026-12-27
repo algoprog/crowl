@@ -26,11 +26,11 @@ use tantivy::tokenizer::TextAnalyzer;
 use tantivy::store::{Compressor, ZstdCompressor};
 use tantivy::{Index, IndexReader, IndexSettings, IndexWriter, ReloadPolicy, Searcher, SegmentReader, TantivyDocument, Term};
 
+pub use add::{Passing, Places};
 use add::{Asked, FIELDS, Ready, Way};
 use common::Common;
 
 use crate::best::Hit;
-use crate::items::Items;
 use crate::model::{Chunk, Item};
 use crate::query::{Filter, Query};
 use crate::store::Whole;
@@ -40,6 +40,8 @@ const TOKENS: &str = "crowl";
 const MARKS: &str = "marks";
 /// Changes when what goes into the index does: an index of another making is made again.
 pub const MAKING: &str = "4";
+/// The file that says of which making it is.
+const MADE: &str = "making";
 /// The file with the common words.
 const COMMON: &str = "common";
 
@@ -106,15 +108,19 @@ pub trait Lift: Sync {
     fn most(&self, zone: usize) -> Option<f32>;
     /// No item at all is.
     fn highest(&self) -> f32;
-    /// This one will be asked for soon.
+    /// These will be asked for soon.
     fn expect(&self, _items: &mut dyn Iterator<Item = u32>) {}
+    /// Where the passages are of those that may be found, as far as a filter tells.
+    fn places(&self) -> Option<&Places> {
+        None
+    }
 }
 
 impl Lexical {
-    /// Opens the index in `dir`, a new one when there is none or it cannot be read. Says whether it is new.
+    /// Opens the index in `dir`, a new one when there is none or it cannot be read. Says whether it is new. It still is
+    /// the next time, until `made` is called: once it is noted elsewhere that all has to be written to it.
     pub fn open(dir: &Path) -> Result<(Lexical, bool)> {
-        let mark = dir.join("making");
-        let mut new = std::fs::read_to_string(&mark).ok().as_deref() != Some(MAKING);
+        let mut new = std::fs::read_to_string(dir.join(MADE)).ok().as_deref() != Some(MAKING);
         if new {
             let _ = std::fs::remove_dir_all(dir);
         }
@@ -127,8 +133,10 @@ impl Lexical {
                 Self::open_in(dir)?
             }
         };
-        std::fs::write(&mark, MAKING)?;
         Ok((l, new))
+    }
+    pub fn made(&self) -> Result<()> {
+        Ok(std::fs::write(self.dir.join(MADE), MAKING)?)
     }
 
     fn open_in(dir: &Path) -> Result<Lexical> {
@@ -294,7 +302,7 @@ impl Lexical {
 
     /// The items that pass what a filter says of people, places, categories, endings and `extra`. None: it says nothing
     /// of these.
-    pub fn passing(&self, f: &Filter) -> Result<Option<Arc<Items>>> {
+    pub fn passing(&self, f: &Filter) -> Result<Option<Passing>> {
         self.ready().passing(f)
     }
 
@@ -539,6 +547,7 @@ pub(crate) mod tests {
     fn some() -> (tempfile::TempDir, Lexical) {
         let d = tempfile::tempdir().unwrap();
         let (l, new) = Lexical::open(d.path()).unwrap();
+        l.made().unwrap();
         assert!(new);
         let mut a = item(1, Kind::Document, "Lease_Rua_da_Prata.pdf");
         a.people = vec!["Maria Santos".into()];
@@ -580,6 +589,7 @@ pub(crate) mod tests {
     fn of_very_many_words_the_common_ones_are_tried() {
         let d = tempfile::tempdir().unwrap();
         let (l, _) = Lexical::open(d.path()).unwrap();
+        l.made().unwrap();
         let own = |i: u32| format!("abc{i:04}").chars().map(|c| c.to_digit(10).map_or(c, |d| (b'k' + d as u8) as char)).collect::<String>();
         let put = |ids: std::ops::Range<u32>| l.write(std::iter::once(Ok(&ids.map(|i| (i, Some((item(i, Kind::Note, "Entry"), chunks(i, &[&format!("{} {}", own(i), if i % 5 == 0 { "abzug" } else { "other" })]))))).collect::<Vec<_>>())), |_| String::new()).unwrap();
         put(1..400);
@@ -628,6 +638,9 @@ pub(crate) mod tests {
         std::fs::write(d.path().join("meta.json"), "{").unwrap();
         let (l, new) = Lexical::open(d.path()).unwrap();
         assert!(new && l.passages() == 0);
+        drop(l);
+        // and once more, as long as nobody said that all is to be written to it
+        assert!(Lexical::open(d.path()).unwrap().1);
     }
 
     #[test]
@@ -653,7 +666,7 @@ pub(crate) mod tests {
         // in two parts
         put(&all[..3]);
         put(&all[3..]);
-        let having = |f: Filter| l.passing(&f).unwrap().map(|i| i.iter().collect::<Vec<_>>());
+        let having = |f: Filter| l.passing(&f).unwrap().map(|p| p.0.iter().collect::<Vec<_>>());
         let v = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let places = |s: &[&str]| having(Filter { places: v(s), ..Default::default() }).unwrap();
         let people = |s: &[&str]| having(Filter { people: v(s), ..Default::default() }).unwrap();

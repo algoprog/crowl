@@ -92,23 +92,64 @@ fn memory() -> String {
     #[cfg(not(target_os = "macos"))]
     std::fs::read_to_string("/proc/self/status").unwrap_or_default().lines().filter(|l| l.starts_with("RssAnon") || l.starts_with("VmRSS")).collect::<Vec<_>>().join(", ")
 }
-/// How much the processor worked for this program, in millions of cycles (elsewhere than on a Mac in milliseconds): unlike
-/// the time that passed, it hardly depends on what else runs.
-fn worked() -> f64 {
-    #[cfg(target_os = "macos")]
-    unsafe {
-        let mut r: libc::rusage_info_v4 = std::mem::zeroed();
-        libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, (&raw mut r).cast());
-        r.ri_cycles as f64 / 1e6
+/// What this program did so far: megabytes it read from the disk, and how much the processor worked for it, in millions
+/// of instructions and of cycles (elsewhere than on a Mac in milliseconds). Unlike the time that passed, the instructions
+/// hardly depend on what else runs.
+#[derive(Clone, Copy, Default)]
+struct Done {
+    read: f64,
+    worked: [f64; 2],
+}
+impl Done {
+    fn now() -> Done {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            let mut r: libc::rusage_info_v4 = std::mem::zeroed();
+            libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, (&raw mut r).cast());
+            Done { read: r.ri_diskio_bytesread as f64 / 1e6, worked: [r.ri_instructions, r.ri_cycles].map(|n| n as f64 / 1e6) }
+        }
+        #[cfg(target_os = "linux")]
+        unsafe {
+            let mut u: libc::rusage = std::mem::zeroed();
+            libc::getrusage(libc::RUSAGE_SELF, &mut u);
+            let read = std::fs::read_to_string("/proc/self/io").unwrap_or_default().lines().find_map(|l| l.strip_prefix("read_bytes: ")?.parse::<f64>().ok()).unwrap_or(0.0);
+            Done { read: read / 1e6, worked: [[u.ru_utime, u.ru_stime].iter().map(|t| t.tv_sec as f64 * 1e3 + t.tv_usec as f64 / 1e3).sum(), 0.0] }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        Done::default()
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    unsafe {
-        let mut u: libc::rusage = std::mem::zeroed();
-        libc::getrusage(libc::RUSAGE_SELF, &mut u);
-        [u.ru_utime, u.ru_stime].iter().map(|t| t.tv_sec as f64 * 1e3 + t.tv_usec as f64 / 1e3).sum()
+    /// Since then, for each of `n`.
+    fn each(self, n: f64) -> Done {
+        let now = Done::now();
+        Done { read: (now.read - self.read) / n, worked: [0, 1].map(|i| (now.worked[i] - self.worked[i]) / n) }
     }
-    #[cfg(not(unix))]
-    0.0
+    fn work(&self) -> String {
+        let [a, b] = self.worked;
+        if cfg!(target_os = "macos") { format!("{a:.1} million instructions, {b:.1} million cycles") } else { format!("{a:.1} ms of the processor") }
+    }
+}
+/// Lets the system forget what it holds of these files in memory.
+fn forget(dir: &Path) -> anyhow::Result<()> {
+    for f in std::fs::read_dir(dir)? {
+        let p = f?.path();
+        if p.is_dir() {
+            forget(&p)?;
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let map = unsafe { memmap2::Mmap::map(&std::fs::File::open(&p)?) };
+            if let Ok(map) = map && !map.is_empty() {
+                unsafe { libc::msync(map.as_ptr().cast_mut().cast(), map.len(), libc::MS_INVALIDATE) };
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            unsafe { libc::posix_fadvise(std::fs::File::open(&p)?.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+        }
+    }
+    Ok(())
 }
 /// A made-up name, the same each time.
 fn name(of: u64) -> String {
@@ -140,7 +181,7 @@ fn fill(set: &str, dir: &Path, rows: usize) -> anyhow::Result<()> {
             println!("{} kept, {:.0} s", i + 1, t.elapsed().as_secs_f32());
         }
     }
-    let (kept, w) = (t.elapsed(), worked());
+    let (kept, w) = (t.elapsed(), Done::now());
     let mut words = 0;
     loop {
         let n = ix.write_words(2000)?;
@@ -150,7 +191,7 @@ fn fill(set: &str, dir: &Path, rows: usize) -> anyhow::Result<()> {
         }
     }
     ix.rest()?;
-    let (worded, w) = (t.elapsed() - kept, worked() - w);
+    let (worded, w) = (t.elapsed() - kept, w.each(words.max(1) as f64).work());
     let mut learned = 0;
     loop {
         let todo = ix.to_embed(4000, Some(false))?;
@@ -160,7 +201,7 @@ fn fill(set: &str, dir: &Path, rows: usize) -> anyhow::Result<()> {
         learned += todo.len();
         ix.embedded(ix.turn(), &todo.iter().map(|t| (t.chunk.id, t.item.id, false, t.item.ext.parse().ok().map(|i| docs.vector(i)))).collect::<Vec<_>>())?;
     }
-    println!("kept in {:.0} s, {words} worded in {:.0} s ({:.2} million cycles each), {learned} learned in {:.0} s · {}", kept.as_secs_f32(), worded.as_secs_f32(), w / words.max(1) as f64, (t.elapsed() - worded - kept).as_secs_f32(), memory());
+    println!("kept in {:.0} s, {words} worded in {:.0} s ({w} each), {learned} learned in {:.0} s · {}", kept.as_secs_f32(), worded.as_secs_f32(), (t.elapsed() - worded - kept).as_secs_f32(), memory());
     let t = Instant::now();
     ix.tidy(&|| true)?;
     println!("tidied in {:.0} s · {}", t.elapsed().as_secs_f32(), memory());
@@ -187,10 +228,9 @@ fn ask(set: &str, dir: &Path, most: usize, patch: &Value) -> anyhow::Result<()> 
         let t = Instant::now();
         let said = f();
         let first = ms(t);
-        let w = worked();
+        let w = Done::now();
         let mut all: Vec<f64> = (0..5).map(|_| { let t = Instant::now(); f(); ms(t) }).collect();
-        let w = (worked() - w) / 5.0;
-        println!("  {what:<28} {} · {w:.1} million cycles · at first {first:.1} ms{}", half(&mut all), if said.is_empty() { String::new() } else { format!(" · {said}") });
+        println!("  {what:<28} {} · {} · at first {first:.1} ms{}", half(&mut all), w.each(5.0).work(), if said.is_empty() { String::new() } else { format!(" · {said}") });
     };
     println!("what the window asks for all the time, middle time (slowest twentieth):");
     time("how many items", &|| ix.items().to_string());
@@ -205,7 +245,7 @@ fn ask(set: &str, dir: &Path, most: usize, patch: &Value) -> anyhow::Result<()> 
     let run = |what: &str, n: usize, make: &(dyn Fn(&str, usize) -> Request + Sync), by_meaning: bool| -> anyhow::Result<()> {
         let (mut all, mut words, mut near) = (vec![], vec![], vec![]);
         let mut found = 0;
-        let w = worked();
+        let w = Done::now();
         for (i, (q, v)) in questions.iter().enumerate().take(n) {
             let t = Instant::now();
             let a = ix.search(&make(q, i), by_meaning.then_some(v.as_slice()))?;
@@ -215,7 +255,7 @@ fn ask(set: &str, dir: &Path, most: usize, patch: &Value) -> anyhow::Result<()> 
             found += a.results.len();
         }
         let n = n.min(questions.len()) as f64;
-        println!("  {what:<28} {:<20} words {:<18} meaning {:<18} {:>5.1} million cycles, {:.0} results", half(&mut all), half(&mut words), half(&mut near), (worked() - w) / n, found as f64 / n);
+        println!("  {what:<28} {:<20} words {:<18} meaning {:<18} {}, {:.0} results", half(&mut all), half(&mut words), half(&mut near), w.each(n).work(), found as f64 / n);
         Ok(())
     };
     let plain = |q: &str| Request { text: q.to_string(), limit: 40, ..Default::default() };
@@ -241,6 +281,18 @@ fn ask(set: &str, dir: &Path, most: usize, patch: &Value) -> anyhow::Result<()> 
         like.push(ms(t));
     }
     println!("  {:<28} {}", "more like one", half(&mut like));
+
+    println!("with nothing of the index in memory:");
+    for (what, by_meaning) in [("words", false), ("words and meaning", true)] {
+        let (mut all, before) = (vec![], Done::now());
+        for (q, v) in questions.iter().take(40) {
+            forget(dir)?;
+            let t = Instant::now();
+            ix.search(&plain(q), by_meaning.then_some(v.as_slice()))?;
+            all.push(ms(t));
+        }
+        println!("  {what:<28} {:<20} {:.1} MB read", half(&mut all), before.each(all.len() as f64).read);
+    }
 
     // many at once: how many get done
     for (what, by_meaning) in [("words and meaning", true), ("words", false)] {
@@ -298,9 +350,9 @@ fn main() -> anyhow::Result<()> {
         Some("tidy") => {
             let ix = Index::open(Path::new(&a[2]), Config::default())?;
             ix.set_model("test", Floats::open(&format!("{}/queries.f16", a[1]), lines(format!("{}/queries.ids", a[1]))?.len())?.dims)?;
-            let (t, w) = (Instant::now(), worked());
+            let (t, w) = (Instant::now(), Done::now());
             ix.tidy(&|| true)?;
-            println!("tidied in {:.0} s, {:.0} billion cycles · {}", t.elapsed().as_secs_f32(), (worked() - w) / 1e3, memory());
+            println!("tidied in {:.0} s, {} · {}", t.elapsed().as_secs_f32(), w.each(1.0).work(), memory());
             Ok(())
         }
         _ => ask(&a[1], Path::new(&a[2]), n(3, 1000), &a.get(4).map_or(Ok(json!({})), |p| serde_json::from_str(p))?),

@@ -79,20 +79,38 @@ pub struct Guest {
     asked: AtomicI64,
     /// When words were last written. 0: that memory was given back.
     wrote: AtomicI64,
+    /// When that did not work the last time.
+    failed: AtomicI64,
     writing: Mutex<()>,
 }
 
 impl Guest {
     /// Puts what came in into the word index and takes out what is gone: a search that begins now knows of it.
     pub fn settle(&self) -> Result<()> {
-        let _alone = self.writing.lock();
-        while self.ix.write_words(2000)? > 0 {}
-        self.wrote.store(now(), Ordering::Relaxed);
+        while self.write_words()? {}
         Ok(())
     }
-    /// Whether something is still to be learned by its meaning.
+    /// Some of that, for a few seconds at most. Says whether there was any.
+    fn write_words(&self) -> Result<bool> {
+        let _alone = self.writing.lock();
+        let some = self.ix.write_words(2000)? > 0;
+        if some {
+            self.wrote.store(now(), Ordering::Relaxed);
+        }
+        Ok(some)
+    }
+    /// The same when nobody is there to be told why it does not work: it is tried again after a while.
+    fn write_words_or_say(&self) -> bool {
+        now() - self.failed.load(Ordering::Relaxed) > REST
+            && self.write_words().unwrap_or_else(|err| {
+                tracing::warn!("the words of {} cannot be written: {}", self.id, said(&err));
+                self.failed.store(now(), Ordering::Relaxed);
+                false
+            })
+    }
+    /// Whether something is still to be learned, or its words are to be written again.
     fn learning(&self) -> bool {
-        self.ix.vectors().is_some() && self.ix.store.waiting().is_ok_and(|w| w.1 > 0)
+        self.ix.store.waiting().is_ok_and(|w| w.2 > 0 || w.1 > 0 && self.ix.vectors().is_some())
     }
 }
 
@@ -231,10 +249,18 @@ impl Guests {
 
     /// An app's index, opened when it is not.
     pub fn get(&self, id: &str) -> Result<Arc<Guest>> {
+        let (g, new) = self.opened(id)?;
+        if new {
+            // after an update its words may have to be written again: mostly that is done before anybody asks
+            g.write_words_or_say();
+        }
+        Ok(g)
+    }
+    fn opened(&self, id: &str) -> Result<(Arc<Guest>, bool)> {
         let b = &mut *self.book.lock();
         if let Some(g) = b.open.get(id) {
             g.asked.store(now(), Ordering::Relaxed);
-            return Ok(g.clone());
+            return Ok((g.clone(), false));
         }
         let i = b.apps.iter().position(|a| a.id == id && a.on && !a.key.is_empty()).ok_or(Unknown)?;
         let dir = self.dir.join(&b.apps[i].folder);
@@ -247,9 +273,9 @@ impl Guests {
             return Err(Unknown.into());
         }
         b.set_model(&ix, &b.apps[i].wishes)?;
-        let g = Arc::new(Guest { id: id.into(), ix, thumbs: Thumbs::new(dir.join("small pictures")), asked: AtomicI64::new(now()), wrote: AtomicI64::new(0), writing: Mutex::new(()) });
+        let g = Arc::new(Guest { id: id.into(), ix, thumbs: Thumbs::new(dir.join("small pictures")), asked: AtomicI64::new(now()), wrote: AtomicI64::new(0), failed: AtomicI64::new(0), writing: Mutex::new(()) });
         b.open.insert(id.into(), g.clone());
-        Ok(g)
+        Ok((g, true))
     }
     /// Those that are open now.
     pub fn open(&self) -> Vec<Arc<Guest>> {
@@ -324,6 +350,11 @@ impl Guests {
             _ = self.get(&id);
         }
     }
+    /// Goes on with words that have to be written again: what an app hands in is written at once. Says whether there
+    /// were any.
+    pub fn write_words(&self) -> bool {
+        self.open().iter().fold(false, |any, g| g.write_words_or_say() | any)
+    }
 
     /// Every few seconds: gives back memory, and lets go of what is damaged.
     pub fn look_after(&self, t: Millis) -> Result<()> {
@@ -382,6 +413,7 @@ impl Guests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crowl_core::index::Request;
     use crowl_core::{Found, Kind, Part};
 
     fn put(g: &Guest, ext: &str, text: &str) {
@@ -424,6 +456,30 @@ mod tests {
         assert_eq!((folders(d.path()), all.list().len()), (2, 2));
         all.tidy(now() + FORGET + 1, &|| true).unwrap();
         assert!(folders(d.path()) == 0 && all.list().is_empty() && all.whose(&key).is_none());
+    }
+
+    #[test]
+    fn words_are_written_again_after_an_update() {
+        let d = tempfile::tempdir().unwrap();
+        let begin = || Guests::new(d.path().into(), Config::default());
+        let found = |g: &Guest| g.ix.search(&Request { text: "water".into(), ..Default::default() }, None).unwrap().results.len();
+        let all = begin();
+        all.connect("plants", "Plants", Wishes::default()).unwrap();
+        let g = all.get("plants").unwrap();
+        put(&g, "fern", "Water it twice a week.");
+        assert!(found(&g) == 1 && !g.learning() && !all.write_words());
+        let making = g.ix.dir().join("words/making");
+        drop((g, all));
+        // another Crowl wrote them
+        std::fs::write(making, "0").unwrap();
+        let all = begin();
+        let g = all.get("plants").unwrap();
+        assert_eq!(found(&g), 1);
+        // of very many some are left
+        g.ix.store.words_again().unwrap();
+        assert!(g.learning() && all.write_words());
+        while all.write_words() {}
+        assert!(!g.learning() && found(&g) == 1);
     }
 
     #[test]

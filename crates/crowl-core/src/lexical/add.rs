@@ -57,6 +57,8 @@ const FIRST: usize = 2;
 const THEN: usize = 8;
 /// When more than one in so many stretches of a window have to be looked at, it is gone through whole.
 const MOST_OF: usize = 2;
+/// When a filter leaves fewer than one in so many stretches, to go through them takes less than to see what they promise.
+const FEW: usize = if cfg!(test) { 4 } else { 64 };
 /// As BM25 has them: how soon more of the same word stops to count, and how much a long text takes from it.
 const SOON: f32 = 1.2;
 const LONG: f32 = 0.75;
@@ -69,13 +71,17 @@ pub struct Ready {
     usual: [f32; FIELDS],
     lengths: [[f32; 256]; FIELDS],
     /// What the last filters let through, the latest one last.
-    passing: Mutex<Vec<(String, Arc<Items>)>>,
+    passing: Mutex<Vec<(String, Passing)>>,
     fields: [Field; FIELDS],
     /// Where the lists of the last words are.
     lists: Mutex<HashMap<(usize, String), Lists>>,
 }
 /// Where the list of a word in a field is, in each part.
 type Lists = Arc<[Option<TermInfo>]>;
+/// What a filter lets through, and where that is.
+pub type Passing = (Arc<Items>, Arc<Places>);
+/// Of each part, by window, the stretches with passages of what may be found: a bit for each.
+pub type Places = Vec<(SegmentId, Vec<u32>)>;
 /// So many filters are kept, while what they let through takes no more memory than this.
 const KEPT: (usize, usize) = (8, 32 << 20);
 /// And so many words, each in all parts.
@@ -229,19 +235,22 @@ impl Ready {
     }
 
     /// The items that pass what a filter asks of the marks. None: it asks nothing of them.
-    pub fn passing(&self, f: &Filter) -> Result<Option<Arc<Items>>> {
+    pub fn passing(&self, f: &Filter) -> Result<Option<Passing>> {
         let Some(wanted) = Wanted::of(f) else { return Ok(None) };
         let named = format!("{:?}", (&f.people, &f.places, &f.categories, &f.exts, &f.extra));
-        if let Some((_, items)) = self.passing.lock().iter().find(|k| k.0 == named) {
-            return Ok(Some(items.clone()));
+        if let Some((_, passing)) = self.passing.lock().iter().find(|k| k.0 == named) {
+            return Ok(Some(passing.clone()));
         }
-        let items = Arc::new(self.parts.par_iter().map(|p| wanted.find(&p.marks, &p.items, p.alive.as_ref(), p.passages)).try_reduce(Items::default, |a, b| Ok(a.or(&b)))?);
+        let of = |p: &Part| wanted.find(&p.marks, &p.items, p.alive.as_ref(), p.passages).map(|(items, places)| (items, vec![(p.id, places)]));
+        let (items, places) = self.parts.par_iter().map(of).try_reduce(Default::default, |a, b| Ok((a.0.or(&b.0), [a.1, b.1].concat())))?;
+        let passing = (Arc::new(items), Arc::new(places));
         let mut kept = self.passing.lock();
-        kept.push((named, items.clone()));
-        while kept.len() > 1 && (kept.len() > KEPT.0 || kept.iter().map(|k| k.1.room()).sum::<usize>() > KEPT.1) {
+        kept.push((named, passing.clone()));
+        let room = |p: &Passing| p.0.room() + p.1.iter().map(|w| w.1.len() * 4).sum::<usize>();
+        while kept.len() > 1 && (kept.len() > KEPT.0 || kept.iter().map(|k| room(&k.1)).sum::<usize>() > KEPT.1) {
             kept.remove(0);
         }
-        Ok(Some(items))
+        Ok(Some(passing))
     }
 
     /// Passages, those taken out too, which the lists still name.
@@ -277,9 +286,11 @@ impl Ready {
         let much = s.lists.iter().map(entries).sum::<u64>() > MUCH;
         let (large, others): (Vec<usize>, Vec<usize>) = (0..self.parts.len()).partition(|i| s.worth_it(*i));
         for part in &others {
-            // where few passages have one of the words, few lengths are asked for
+            // where few passages have one of the words, few lengths are asked for; where a filter leaves few places, only
+            // what stands there is
             let many = s.of(*part).map(|l| l.1.doc_freq as usize).sum::<usize>() * STRETCH > self.parts[*part].passages as usize;
-            self.parts[*part].expect(s.of(*part), usize::MAX, |_| many);
+            let (places, most) = (s.places[*part], s.left(*part).map_or(usize::MAX, |n| n * READ));
+            self.parts[*part].expect(s.of(*part), most, |from| many && places.is_none_or(|p| p[from / WINDOW..].iter().take(LENGTHS / WINDOW).any(|w| *w != 0)));
         }
         let shares: Vec<(usize, u32, u32)> = others
             .into_iter()
@@ -306,7 +317,8 @@ impl Ready {
         // a word that is nearly everywhere says nothing
         let all = self.passages();
         let worth = ways.iter().zip(&lists).map(|(w, l)| w.worth * (SOON + 1.0) * (rarity(all, entries(l)) / 0.1).min(1.0)).collect();
-        Ok(Search { ready: self, asked, lists, worth, lift, highest: lift.highest(), most: most.max(1), best: Mutex::new(Top::new(most.max(1))), floor: AtomicU32::new(0) })
+        let places = self.parts.iter().map(|p| lift.places()?.iter().find(|x| x.0 == p.id).map(|x| &x.1[..])).collect();
+        Ok(Search { ready: self, asked, lists, worth, lift, places, highest: lift.highest(), most: most.max(1), best: Mutex::new(Top::new(most.max(1))), floor: AtomicU32::new(0) })
     }
 }
 /// How many passages a word has, in all parts.
@@ -322,6 +334,8 @@ struct Search<'a> {
     lists: Vec<Lists>,
     worth: Vec<f32>,
     lift: &'a dyn Lift,
+    /// Of each part, by window, the stretches with passages that may be found, where a filter tells.
+    places: Vec<Option<&'a [u32]>>,
     /// No item at all is lifted more.
     highest: f32,
     most: usize,
@@ -397,19 +411,31 @@ impl<'a> Search<'a> {
         }
         (zones.0..=zones.1).filter_map(|z| self.lift.most(z as usize)).reduce(f32::max)
     }
+    /// The stretches of a window that may have a passage that may be found: a bit for each.
+    fn here(&self, part: usize, window: usize) -> u32 {
+        self.places[part].map_or(u32::MAX, |p| p[window])
+    }
+    /// So many stretches of a part a filter leaves. None: that is not known.
+    fn left(&self, part: usize) -> Option<usize> {
+        Some(self.places[part]?.iter().map(|w| w.count_ones() as usize).sum())
+    }
     /// Looks closer at these, the most likely first, until none of the others can be among the best. What is known of an
     /// item may lie anywhere on the disk, so only what has to be asked is, and for many items at the same time.
     fn closer(&self, mut likely: Vec<Likely>) {
         likely.sort_unstable_by(|a, b| b.most.total_cmp(&a.most));
-        let mut left = &likely[..];
+        let (mut left, mut many) = (&likely[..], self.most.max(LOOKED_AT));
         loop {
             let floor = self.floor();
-            let n = left.partition_point(|l| l.most > floor).min(self.most.max(LOOKED_AT));
+            let n = left.partition_point(|l| l.most > floor).min(many);
             if n == 0 {
                 return;
             }
             let (some, others) = left.split_at(n);
             let hits: Vec<Hit> = some.par_chunks(LOOKED_AT).flat_map_iter(|some| self.hits(some, floor)).collect();
+            if hits.len() * 4 < n {
+                // where few of them may be found, more have to be seen until there are enough
+                many *= 2;
+            }
             let mut best = self.best.lock();
             hits.into_iter().for_each(|h| best.see(h));
             best.cut();
@@ -451,9 +477,19 @@ impl<'a> Search<'a> {
             }
             let window = at as usize / WINDOW;
             let end = ((window + 1) * WINDOW).min(to as usize) as u32;
-            look.lifted = self.lifted(zones[window]).unwrap_or(0.0);
+            let here = self.here(part, window);
+            look.lifted = if here == 0 { 0.0 } else { self.lifted(zones[window]).unwrap_or(0.0) };
             if look.lifted * all > self.floor().max(0.0) {
-                sums.window(&mut lists, at, end, &mut look, None);
+                if here.count_ones() as usize * MOST_OF > WINDOW / STRETCH {
+                    sums.window(&mut lists, at, end, &mut look, None);
+                } else {
+                    for from in (0..WINDOW / STRETCH).filter(|i| here >> i & 1 == 1).map(|i| (window * WINDOW + i * STRETCH) as u32) {
+                        let to = (from + STRETCH as u32).min(end);
+                        if at < to {
+                            sums.window(&mut lists, from.max(at), to, &mut look, None);
+                        }
+                    }
+                }
             }
             if look.likely.len() >= GATHERED {
                 self.closer(std::mem::take(&mut look.likely));
@@ -467,6 +503,9 @@ impl<'a> Search<'a> {
     /// Whether so many passages of a large part have one of the words that it pays to see first where the best can be.
     fn worth_it(&self, part: usize) -> bool {
         let p = &self.ready.parts[part];
+        if self.left(part).is_some_and(|n| n * FEW < (p.passages as usize).div_ceil(STRETCH)) {
+            return false;
+        }
         let (n, all) = self.lists.iter().filter_map(|l| l[part].as_ref()).fold((0, 0), |(n, all), l| (n + 1, all + l.doc_freq as u64));
         p.tops.is_some() && all * tops::PAYS > n * p.passages as u64
     }
@@ -505,8 +544,10 @@ impl<'a> Search<'a> {
         let told = self.told(part, |row, counts, open| Ok(if let Some(row) = row { Told::Row(row, counts) } else { Told::Whole(open()?) }))?;
         let Some(t) = told else { return Ok(Bounds::default()) };
         let mut b = tops::bounds(t.words, t.must, p.passages, unit);
-        for (some, zones) in b.most.chunks_mut(WINDOW / STRETCH).zip(p.zones()) {
-            tops::lift(some, self.lifted(*zones).map_or(0.0, |l| l / self.highest));
+        for (n, (some, zones)) in b.most.chunks_mut(WINDOW / STRETCH).zip(p.zones()).enumerate() {
+            let here = self.here(part, n);
+            some.iter_mut().enumerate().filter(|(i, _)| here >> i & 1 == 0).for_each(|(_, b)| *b = 0);
+            tops::lift(some, if here == 0 { 0.0 } else { self.lifted(*zones).map_or(0.0, |l| l / self.highest) });
         }
         Ok(b)
     }
@@ -760,8 +801,8 @@ mod tests {
     use crate::model::{Chunk, Item, Kind};
     use crate::store::Whole;
 
-    /// Each item is lifted by a number of its own; some may not be found.
-    struct Lifts(BTreeMap<u32, f32>);
+    /// Each item is lifted by a number of its own; some may not be found, and a filter may tell where the others are.
+    struct Lifts(BTreeMap<u32, f32>, Option<Arc<Places>>);
     impl Lift for Lifts {
         fn lift(&self, item: u32) -> Option<f32> {
             self.0.get(&item).copied()
@@ -771,6 +812,9 @@ mod tests {
         }
         fn highest(&self) -> f32 {
             self.0.values().copied().fold(0.0, f32::max)
+        }
+        fn places(&self) -> Option<&Places> {
+            self.1.as_deref()
         }
     }
 
@@ -856,6 +900,18 @@ mod tests {
         (could.keys().map(|s| says.most[*s] as f32).sum(), could.values().sum())
     }
 
+    /// Where the passages of these items are, passage by passage.
+    fn places_of(r: &Ready, these: &Items) -> Places {
+        let of = |p: &Part| {
+            let mut all = vec![0u32; (p.passages as usize).div_ceil(WINDOW)];
+            for d in (0..p.passages).filter(|d| p.alive.as_ref().is_none_or(|a| a.is_alive(*d)) && these.has(p.items.first(*d).unwrap() as u32)) {
+                all[d as usize / WINDOW] |= 1 << (d as usize % WINDOW / STRETCH);
+            }
+            (p.id, all)
+        };
+        r.parts.iter().map(of).collect()
+    }
+
     #[test]
     fn finds_the_same_as_plain_reckoning() {
         let d = tempfile::tempdir().unwrap();
@@ -890,8 +946,8 @@ mod tests {
         assert_eq!(zones(&large.items, large.passages), large.tops.as_ref().unwrap().zones());
 
         let mut rng = StdRng::seed_from_u64(11);
-        let (mut by_tops, mut said) = (0, (0.0, 0.0));
-        for round in 0..300 {
+        let (mut by_tops, mut said, mut few) = (0, (0.0, 0.0), 0);
+        for round in 0..400 {
             let common = |rng: &mut StdRng| {
                 let of = if rng.random_bool(0.7) { 12 } else { 150 };
                 name(rng.random_range(0..of))
@@ -903,19 +959,29 @@ mod tests {
             let asked = Asked { words, must, without };
             // now and then one stands out, whole neighbourhoods are left out, or nearly all
             let mut lifts: BTreeMap<u32, f32> = (0..2100).map(|i| (i * 37 + 1, rng.random_range(0.9..1.3))).collect();
-            match round % 4 {
+            let mut places = None;
+            match round % 5 {
                 1 => { lifts.insert(501 * 37 + 1, 4.0); }
                 2 => lifts.retain(|i, _| (*i as usize / ZONE).is_multiple_of(3)),
                 3 => lifts.retain(|i, _| i.is_multiple_of(11)),
+                4 => {
+                    // only those of one or two people, some of whom are nearly everywhere
+                    let people = (0..rng.random_range(1..3)).map(|_| common(&mut rng)).collect();
+                    let (items, there) = l.passing(&Filter { people, ..Default::default() }).unwrap().unwrap();
+                    assert_eq!(*there, places_of(&r, &items), "round {round}");
+                    lifts.retain(|i, _| items.has(*i));
+                    places = Some(there);
+                }
                 _ => {}
             }
-            let (most, lifts) = ([1, 5, 40, 3000][rng.random_range(0..4)], Lifts(lifts));
+            let (most, lifts) = ([1, 5, 40, 3000][rng.random_range(0..4)], Lifts(lifts, places));
             let found: Vec<f32> = r.best(&asked, most, &lifts).unwrap().iter().map(|h| h.score).collect();
             let plain = plainly(&r, &asked);
             let best = best(&plain, most, &lifts);
             assert_eq!(found.len(), best.len(), "round {round}");
             assert!(found.iter().zip(&best).all(|(a, b)| (a - b).abs() < 1e-4 * b), "round {round}: {found:?} {best:?}");
             let s = r.search(&asked, most, &lifts).unwrap();
+            few += (0..r.parts.len()).filter(|i| r.parts[*i].tops.is_some() && s.left(*i).is_some_and(|n| n > 0) && !s.worth_it(*i)).count();
             for part in (0..r.parts.len()).filter(|i| s.worth_it(*i)) {
                 let (says, could) = stretches_hold(&s, part, &plain, round);
                 by_tops += 1;
@@ -925,7 +991,7 @@ mod tests {
                 }
             }
         }
-        assert!(by_tops > 200, "{by_tops}");
+        assert!(by_tops > 200 && few > 10, "{by_tops} {few}");
         // and they do not say much more, or they would be of no use
         assert!(said.0 < 2.2 * said.1, "{said:?}");
     }

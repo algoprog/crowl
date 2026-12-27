@@ -28,7 +28,9 @@ pub fn words(e: Arc<Engine>) {
     let mut seen = 0;
     let (mut quiet, mut rested) = (Instant::now(), false);
     while !e.ending.is() {
+        let of_apps = e.guests.write_words();
         match e.ix.write_words(2000) {
+            Ok(0) if of_apps => {}
             Ok(0) => {
                 if quiet.elapsed() > 30 * SECOND && !rested {
                     rested = e.ix.rest().is_ok();

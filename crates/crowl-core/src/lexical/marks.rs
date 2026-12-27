@@ -3,6 +3,7 @@
 //! a name finds them too. Endings, and what an item was handed in with under `extra`, go in whole.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::Result;
 use rayon::prelude::*;
@@ -14,6 +15,8 @@ use tantivy::schema::IndexRecordOption;
 use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
 use tantivy::{DocId, DocSet, InvertedIndexReader, TERMINATED};
 
+use super::add::WINDOW;
+use super::tops::STRETCH;
 use crate::items::Items;
 use crate::model::{Item, hash64};
 use crate::query::Filter;
@@ -111,8 +114,9 @@ impl Wanted {
         (!must.is_empty()).then_some(Wanted(must))
     }
 
-    /// The items of so many passages that have what is wanted.
-    pub fn find(&self, marks: &InvertedIndexReader, items: &Column<u64>, alive: Option<&AliveBitSet>, passages: u32) -> Result<Items> {
+    /// The items of so many passages that have what is wanted, and of each window the stretches where their passages are:
+    /// a bit for each.
+    pub fn find(&self, marks: &InvertedIndexReader, items: &Column<u64>, alive: Option<&AliveBitSet>, passages: u32) -> Result<(Items, Vec<u32>)> {
         /// Passages looked up at a time, in numbers of 64 bits.
         const SOME: usize = 1 << 14;
         let mut all: Option<Vec<u64>> = None;
@@ -126,11 +130,23 @@ impl Wanted {
                 None => here,
             });
         }
+        const { assert!(WINDOW == 32 * STRETCH) };
+        let places: Vec<AtomicU32> = (0..passages.div_ceil(WINDOW as u32)).map(|_| AtomicU32::new(0)).collect();
+        let of = |d: DocId| {
+            let item = items.first(d)?;
+            // its other passages stand behind this one
+            let more = (d / STRETCH as u32 + 1..passages.div_ceil(STRETCH as u32)).take_while(|s| items.first(s * STRETCH as u32) == Some(item));
+            for s in std::iter::once(d / STRETCH as u32).chain(more) {
+                places[s as usize / 32].fetch_or(1 << (s % 32), Ordering::Relaxed);
+            }
+            Some(item as u32)
+        };
         let one = |(n, bits): (usize, &[u64])| {
             let docs = bits.iter().enumerate().flat_map(|(i, b)| (0..64).filter(move |bit| b >> bit & 1 == 1).map(move |bit| ((n * SOME + i) * 64) as DocId + bit));
-            docs.filter(|d| alive.is_none_or(|a| a.is_alive(*d))).filter_map(|d| items.first(d)).map(|i| i as u32).collect::<Items>()
+            docs.filter(|d| alive.is_none_or(|a| a.is_alive(*d))).filter_map(of).collect::<Items>()
         };
-        Ok(all.unwrap_or_default().par_chunks(SOME).enumerate().map(one).reduce(Items::default, |a, b| a.or(&b)))
+        let found = all.unwrap_or_default().par_chunks(SOME).enumerate().map(one).reduce(Items::default, |a, b| a.or(&b));
+        Ok((found, places.into_iter().map(AtomicU32::into_inner).collect()))
     }
 }
 
