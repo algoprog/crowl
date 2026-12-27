@@ -30,10 +30,6 @@ impl Items {
     pub fn some_in(&self, zone: usize) -> bool {
         !self.of(zone).is_empty()
     }
-    /// How many of a zone.
-    pub fn count(&self, zone: usize) -> usize {
-        counted(self.of(zone))
-    }
     pub fn has(&self, item: u32) -> bool {
         let (here, i) = (self.of(item as usize / ZONE), item as usize % ZONE);
         if here.len() == BITS { here[i / 16] >> (i % 16) & 1 == 1 } else { here.binary_search(&(i as u16)).is_ok() }

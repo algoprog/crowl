@@ -96,7 +96,6 @@ export interface Answer {
   understood: { filter: Filter; remarks: Remark[]; guessed: [string, string][]; asks: boolean }
   /** Milliseconds for words, meaning (below zero: the model was not ready) and ordering. */
   took: [number, number, number]
-  of: number
 }
 
 export interface Chunk { id: number; ord: number; place: string; text: string; picture: boolean; page: boolean }

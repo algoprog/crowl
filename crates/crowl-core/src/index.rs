@@ -63,38 +63,27 @@ impl Allowed {
     fn lift(&self, item: u32) -> Option<f32> {
         self.facts.lift(item)
     }
-    /// Whether some of these neighbours may be found, and whether all of them.
-    fn zone(&self, n: usize, z: &Zone) -> Option<bool> {
-        let some = z.live > 0
+    /// Whether some of these neighbours may be found.
+    fn zone(&self, n: usize, z: &Zone) -> bool {
+        z.live > 0
             && z.kinds & self.kinds != 0
             && z.sources & self.bits != 0
             && (self.after == Millis::MIN || z.newest() >= self.after)
             && (self.before == Millis::MAX || z.oldest() < self.before)
             && (!self.pinned || z.flags & (PINNED | STARRED) != 0)
             && (!self.looks || z.flags & LOOKS != 0)
-            && self.only.as_ref().is_none_or(|o| o.some_in(n));
-        some.then(|| z.kinds & !self.kinds == 0 && self.sources.is_none() && (self.after == Millis::MIN || z.oldest() >= self.after) && (self.before == Millis::MAX || z.newest() < self.before) && !self.pinned && !self.looks && self.only.is_none())
+            && self.only.as_ref().is_none_or(|o| o.some_in(n))
     }
     /// The zones that may hold some, each with what `tell` makes of it.
-    fn zones<T: Send>(&self, tell: impl Fn(usize, Zone, bool) -> T + Sync) -> Vec<T> {
+    fn zones<T: Send>(&self, tell: impl Fn(usize, Zone) -> T + Sync) -> Vec<T> {
         let all = self.only.as_ref().map_or(0..self.facts.zones(), |o| o.zones().start..o.zones().end.min(self.facts.zones()));
-        all.into_par_iter().with_min_len(1024).filter_map(|n| { let z = self.facts.zone(n); self.zone(n, &z).map(|all| tell(n, z, all)) }).collect()
+        all.into_par_iter().with_min_len(1024).filter_map(|n| { let z = self.facts.zone(n); self.zone(n, &z).then(|| tell(n, z)) }).collect()
     }
     /// Those of a zone that may be found.
     fn here(&self, n: usize) -> impl Iterator<Item = (u32, Brief)> + '_ {
         let named = self.only.as_ref().map(|o| o.each(n).filter_map(|i| Some((i, self.facts.brief(i)?))));
         let all = self.only.is_none().then(|| self.facts.each(n));
         named.into_iter().flatten().chain(all.into_iter().flatten()).filter(|(i, b)| self.passes(*i, b))
-    }
-    /// How many may be found. Of very many, some tell for the others.
-    fn count(&self) -> usize {
-        const LOOK_AT: usize = 4096;
-        let zones = self.zones(|n, z, all| (n, self.only.as_ref().map_or(z.live as usize, |o| o.count(n)), all));
-        let whole: usize = zones.iter().filter(|z| z.2).map(|z| z.1).sum();
-        let mixed: Vec<(usize, usize)> = zones.iter().filter(|z| !z.2).map(|z| (z.0, z.1)).collect();
-        let step = mixed.len().div_ceil(LOOK_AT).max(1);
-        let (seen, found) = mixed.par_iter().step_by(step).map(|(n, of)| (*of, self.here(*n).count())).reduce(|| (0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
-        whole + if step == 1 { found } else { (found as f64 / seen.max(1) as f64 * mixed.iter().map(|z| z.1).sum::<usize>() as f64) as usize }
     }
 }
 
@@ -105,7 +94,7 @@ impl Lift for Allowed {
     fn most(&self, zone: usize) -> Option<f32> {
         // this is asked for very many zones, mostly with nothing to ask of them
         let any = self.kinds == u32::MAX && self.sources.is_none() && !self.asks();
-        (zone < self.facts.zones() && (any || self.zone(zone, &self.facts.zone(zone)).is_some())).then(|| self.facts.most(zone)).filter(|m| *m > 0.0)
+        (zone < self.facts.zones() && (any || self.zone(zone, &self.facts.zone(zone)))).then(|| self.facts.most(zone)).filter(|m| *m > 0.0)
     }
     fn highest(&self) -> f32 {
         self.facts.highest()
@@ -185,8 +174,6 @@ pub struct Answer {
     pub understood: Understood,
     /// Milliseconds for: words, meaning, ordering.
     pub took: [f32; 3],
-    /// Items that could be found with these filters.
-    pub of: usize,
 }
 
 /// What was read out of the typed words, to be shown and taken back.
@@ -986,7 +973,7 @@ impl Index {
 
         let mut hits = if self.of_app { hits } else { once(hits) };
         varied(&mut hits, c.ranking.variety);
-        let mut a = Answer { of: self.items(), ..Default::default() };
+        let mut a = Answer::default();
         for h in &hits {
             match a.groups.iter_mut().find(|g| g.0 == h.group) {
                 Some(g) => g.1 += 1,
@@ -1089,6 +1076,11 @@ impl Index {
     /// The items worth most when nothing is looked for, the best first: the newest, or what is used most. `bare`: of all
     /// there are.
     fn foremost(&self, allowed: &Allowed, newest: bool, bare: bool, most: usize) -> Vec<(f64, u32)> {
+        /// So many zones are gone through at most, those first that can hold what is worth most. Where that says little,
+        /// as with the days of a year long ago in an index of very many millions, some others may be a little newer.
+        const LOOKED_AT: usize = 1 << 14;
+        /// What is worth no more than this above another is no better.
+        const SAME: f64 = 1e-4;
         let (t, facts) = (now(), &allowed.facts);
         let pinned = |flags: u8| if flags & PINNED != 0 { 1e6 } else { 0.0 };
         let lately = |last: Millis| if last > 0 { 2.0 * 0.5f64.powf((t - last).max(0) as f64 / 86_400_000.0 / 7.0) } else { 0.0 };
@@ -1102,8 +1094,13 @@ impl Index {
         };
         let mut all: Vec<(f64, u32)> = vec![];
         // the neighbours of which one can be worth most come first, until no other can be among the best
-        let mut zones: Vec<(f64, usize)> = allowed.zones(|n, z, _| (if newest { z.newest().min(t + 86_400_000) as f64 / 60_000.0 + pinned(z.flags) } else { facts.most(n).ln() as f64 + 1e-6 + lately(z.last()) }, n));
-        zones.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        let mut zones: Vec<(f64, usize)> = allowed.zones(|n, z| (if newest { z.newest().min(t + 86_400_000) as f64 / 60_000.0 + pinned(z.flags) } else { facts.most(n).ln() as f64 + 1e-6 + lately(z.last()) }, n));
+        let first = |a: &(f64, usize), b: &(f64, usize)| b.0.total_cmp(&a.0);
+        if zones.len() > LOOKED_AT {
+            zones.select_nth_unstable_by(LOOKED_AT, first);
+            zones.truncate(LOOKED_AT);
+        }
+        zones.sort_unstable_by(first);
         let mut at = 0;
         while at < zones.len() {
             let round = &zones[at..(at + at.max(32)).min(zones.len())];
@@ -1114,7 +1111,8 @@ impl Index {
             }
             at += round.len();
             let least = if all.len() < most { f64::MIN } else { all.iter().map(|a| a.0).fold(f64::MAX, f64::min) };
-            if zones.get(at).is_some_and(|z| z.0 < least) {
+            // what was never used is mostly worth the same
+            if zones.get(at).is_some_and(|z| z.0 < least + if newest { 0.0 } else { SAME }) {
                 break;
             }
         }
@@ -1131,7 +1129,6 @@ impl Index {
             return Ok(Answer::default());
         }
         let all = self.foremost(allowed, newest, bare, limit * 3);
-        let of = if allowed.asks() { allowed.count() } else { self.store.tally()?.iter().filter(|(s, k, _)| allowed.kinds >> k & 1 == 1 && allowed.has(*s)).map(|t| t.2).sum() };
         let mut items: HashMap<u32, Item> = self.store.items(&all.iter().map(|x| x.1).collect::<Vec<_>>())?.into_iter().map(|i| (i.id, i)).collect();
         let hits: Vec<Hit> = all
             .into_iter()
@@ -1153,7 +1150,7 @@ impl Index {
                 h.text = vec![rank::in_one_line(&shown(&h.item, &c.text, false).chars().take(240).collect::<String>())];
             }
         }
-        Ok(Answer { results: hits, of, understood: understood(q, &[], filter), ..Default::default() })
+        Ok(Answer { results: hits, understood: understood(q, &[], filter), ..Default::default() })
     }
 
     /// Whether a search with this filter may find an item.
@@ -1512,7 +1509,7 @@ mod tests {
             let mut want: Vec<(Millis, u32)> = all.iter().filter(|(_, b)| fits(b)).map(|(i, b)| (b.date() + if b.flags & PINNED != 0 { 1 << 50 } else { 0 }, *i)).collect();
             want.sort_by(|a, b| b.cmp(a));
             let a = ix.search(&Request { filter: f, limit: 50, ..Default::default() }, None).unwrap();
-            assert_eq!((a.of, a.results.iter().map(|h| h.item.id).collect::<Vec<_>>()), (want.len(), want.iter().take(50).map(|w| w.1).collect::<Vec<_>>()));
+            assert_eq!(a.results.iter().map(|h| h.item.id).collect::<Vec<_>>(), want.iter().take(50).map(|w| w.1).collect::<Vec<_>>());
         }
         // with nothing asked at all: what is used
         let a = ix.search(&Request { limit: 20, ..Default::default() }, None).unwrap();
