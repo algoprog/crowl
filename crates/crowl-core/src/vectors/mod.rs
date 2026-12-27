@@ -698,10 +698,13 @@ impl Search<'_> {
             let mut of = vec![];
             if self.quick && lists.len() > MANY_LISTS {
                 let mut over = vec![];
+                p.groups().expect(std::iter::once(groups.clone()));
                 p.groups().nearest(&self.q, groups, NEAR_GROUPS, may, &mut over);
+                p.lists().expect(over.iter().map(|(_, g)| p.groups().of(*g as usize)));
                 over.iter().for_each(|(_, g)| p.lists().nearest(&self.q, p.groups().of(*g as usize), most, may, &mut of));
                 part::best_of(&mut of, most);
             } else {
+                p.lists().expect(std::iter::once(lists.clone()));
                 p.lists().nearest(&self.q, lists, most, may, &mut of);
             }
             near.extend(of.into_iter().map(|(s, l)| (s, n as u32, l)));
@@ -712,6 +715,7 @@ impl Search<'_> {
         let (mut at, mut reach) = (0, Sums::default());
         while at < near.len() {
             let round = &near[at..(at + (at / 4).max(ROUND)).min(near.len())];
+            parts.iter().enumerate().for_each(|(n, p)| p.expect(round.iter().filter(|x| x.1 as usize == n).map(|x| x.2 as usize)));
             let blocks: Vec<Block> = round.iter().map(|(_, p, l)| parts[*p as usize].list(*l as usize)).collect();
             let (now, more) = self.all(&blocks, &round.iter().map(|x| x.0).collect::<Vec<_>>(), both);
             (both, reach) = (now, reach.add(&more));

@@ -377,7 +377,7 @@ pub fn sort(dir: &Path, number: u32, stamp: u64, shape: Shape, from: &[Source], 
     let file = File::create(&beside).with_context(|| format!("cannot write {}", beside.display()))?;
     let mut head = Head { stamp, rows: n as u64, text_rows: texts as u64, narrow: 2, ..Default::default() };
     head.at[part::ROWS] = 1 << 14;
-    head.at[part::REST] = (head.at[part::ROWS] + (n * (ROW + wide)) as u64).next_multiple_of(1 << 14);
+    let one = ROW + wide * bits;
     let mut keys = vec![0u64; n];
     let least = of.par_iter().map(|r| { let (b, i) = rows.row(*r); b.rows[i].chunk() }).min().unwrap_or(0);
     let at: Vec<usize> = group_from.iter().map(|l| starts[*l]).collect();
@@ -389,7 +389,7 @@ pub fn sort(dir: &Path, number: u32, stamp: u64, shape: Shape, from: &[Source], 
             if keys.is_empty() || !go_on() {
                 return Ok(s);
             }
-            let (mut out, mut rest) = (Vec::with_capacity(keys.len() * (ROW + wide)), Vec::with_capacity(keys.len() * more));
+            let mut out = Vec::with_capacity(keys.len() * one);
             let mut row = at[g];
             for l in group_from[g]..group_from[g + 1] {
                 let mine = &of[starts[l]..starts[l + 1]];
@@ -402,7 +402,6 @@ pub fn sort(dir: &Path, number: u32, stamp: u64, shape: Shape, from: &[Source], 
                         let (b, r) = rows.row(mine[*i]);
                         let r = b.rows[r];
                         out.extend_from_slice(bytes(&[r]));
-                        rest.extend_from_slice(&layers(*i)[wide..]);
                         layers(*i).chunks_exact(wide).enumerate().for_each(|(k, l)| add_layer(l, worth(bits, k) * scale(r.whole), &mut sum));
                         m.kinds |= r.kinds();
                         m.sources |= r.sources();
@@ -415,11 +414,11 @@ pub fn sort(dir: &Path, number: u32, stamp: u64, shape: Shape, from: &[Source], 
                         row += 1;
                     }
                     these.iter().for_each(|i| out.extend_from_slice(&layers(*i)[..wide]));
+                    these.iter().for_each(|i| out.extend_from_slice(&layers(*i)[wide..]));
                     s.lists.push((m, unit(&sum)));
                 }
             }
-            write_at(&file, &out, head.at[part::ROWS] + (at[g] * (ROW + wide)) as u64)?;
-            write_at(&file, &rest, head.at[part::REST] + (at[g] * more) as u64)?;
+            write_at(&file, &out, head.at[part::ROWS] + (at[g] * one) as u64)?;
             Ok(s)
         })
         .collect::<Result<_>>()?;
@@ -430,7 +429,7 @@ pub fn sort(dir: &Path, number: u32, stamp: u64, shape: Shape, from: &[Source], 
     }
     drop((of, starts));
 
-    let mut end = head.at[part::REST] + (n * more) as u64;
+    let mut end = head.at[part::ROWS] + (n * one) as u64;
     let mut add = |head: &mut Head, which: usize, b: &[u8]| -> Result<()> {
         end = end.next_multiple_of(64);
         head.at[which] = end;
@@ -439,7 +438,7 @@ pub fn sort(dir: &Path, number: u32, stamp: u64, shape: Shape, from: &[Source], 
     };
     // some of all rows, first what they are
     let some = [sorted.iter().flat_map(|s| bytes(&s.some)).copied().collect::<Vec<u8>>(), sorted.iter().flat_map(|s| &s.layers).copied().collect()].concat();
-    debug_assert_eq!(some.len(), (sampled(texts) + sampled(n - texts)) * (ROW + wide * bits));
+    debug_assert_eq!(some.len(), (sampled(texts) + sampled(n - texts)) * one);
     add(&mut head, part::SOME, &some)?;
     // the middles of groups, and of lists
     let mut of_groups = vec![];

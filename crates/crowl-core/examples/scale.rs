@@ -98,7 +98,7 @@ fn fill(set: &str, dir: &Path, rows: usize) -> anyhow::Result<()> {
             println!("{} kept, {:.0} s", i + 1, t.elapsed().as_secs_f32());
         }
     }
-    let kept = t.elapsed();
+    let (kept, w) = (t.elapsed(), worked());
     let mut words = 0;
     loop {
         let n = ix.write_words(2000)?;
@@ -108,7 +108,7 @@ fn fill(set: &str, dir: &Path, rows: usize) -> anyhow::Result<()> {
         }
     }
     ix.rest()?;
-    let worded = t.elapsed() - kept;
+    let (worded, w) = (t.elapsed() - kept, worked() - w);
     let mut learned = 0;
     loop {
         let todo = ix.to_embed(4000, Some(false))?;
@@ -118,7 +118,7 @@ fn fill(set: &str, dir: &Path, rows: usize) -> anyhow::Result<()> {
         learned += todo.len();
         ix.embedded(ix.turn(), &todo.iter().map(|t| (t.chunk.id, t.item.id, false, t.item.ext.parse().ok().map(|i: usize| docs.row(i)))).collect::<Vec<_>>())?;
     }
-    println!("kept in {:.0} s, {words} worded in {:.0} s, {learned} learned in {:.0} s · {}", kept.as_secs_f32(), worded.as_secs_f32(), (t.elapsed() - worded - kept).as_secs_f32(), memory());
+    println!("kept in {:.0} s, {words} worded in {:.0} s ({:.2} million cycles each), {learned} learned in {:.0} s · {}", kept.as_secs_f32(), worded.as_secs_f32(), w / words.max(1) as f64, (t.elapsed() - worded - kept).as_secs_f32(), memory());
     let t = Instant::now();
     ix.tidy(&|| true)?;
     println!("tidied in {:.0} s · {}", t.elapsed().as_secs_f32(), memory());

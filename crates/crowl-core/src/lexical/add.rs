@@ -6,6 +6,7 @@
 //! stretches that can hold one of the best are added up, those that promise most first.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -14,7 +15,7 @@ use anyhow::Result;
 use parking_lot::Mutex;
 use rayon::prelude::*;
 use tantivy::columnar::{Column, ColumnIndex};
-use tantivy::directory::OwnedBytes;
+use tantivy::directory::{CompositeFile, Directory, OwnedBytes};
 use tantivy::fastfield::AliveBitSet;
 use tantivy::fieldnorm::FieldNormReader;
 use tantivy::index::SegmentId;
@@ -25,6 +26,7 @@ use tantivy::{DocId, InvertedIndexReader, Searcher, TERMINATED, Term};
 use super::Lift;
 use super::marks::Wanted;
 use super::tops::{self, Bounds, Rest, STRETCH, Told, Tops};
+use crate::ahead::Ahead;
 use crate::best::{Hit, Top};
 use crate::facts::ZONE;
 use crate::items::Items;
@@ -39,6 +41,14 @@ const MUCH: u64 = 400_000;
 /// When more words are looked up, each in all parts, several threads do.
 const LOOKED_UP: usize = 256;
 const SHARE: u32 = 1 << 20;
+/// So many passages that may be among the best are gathered before the most likely ones are looked at closer.
+const GATHERED: usize = 4096;
+/// Looked at closer by one thread.
+const LOOKED_AT: usize = 32;
+/// Lengths the system is asked for at once.
+const LENGTHS: usize = 1 << 16;
+/// For each place looked at in a list it reads about so many bytes, whatever is wanted of them.
+const READ: usize = 1 << 12;
 /// What a word met in one more field counts, beside the field where it counts most.
 const BESIDE: f32 = 0.1;
 /// Of the stretches that promise most, so many for each item that is wanted are looked at first, and then so many times
@@ -74,6 +84,8 @@ pub struct Part {
     id: SegmentId,
     pub fields: [Arc<InvertedIndexReader>; FIELDS],
     marks: Arc<InvertedIndexReader>,
+    /// The files with the lists and with the lengths, to ask for them beforehand.
+    files: [Option<File>; 2],
     /// The code of each passage's length. A field without counts each word the same.
     lengths: [Option<OwnedBytes>; FIELDS],
     items: Column<u64>,
@@ -102,6 +114,39 @@ impl Part {
     }
     pub fn zones(&self) -> &Zones {
         self.zones.get_or_init(|| zones(&self.items, self.passages))
+    }
+    /// These lists will be read soon, but for those longer than `most`, and the lengths of the passages for which `some`
+    /// holds: it is asked for so many at a time, by the number of the first.
+    fn expect<'a>(&self, lists: impl Iterator<Item = (usize, &'a TermInfo)>, most: usize, some: impl Fn(usize) -> bool) {
+        let [Some(of_lists), Some(of_lengths)] = &self.files else { return };
+        let (mut fields, all) = ([false; FIELDS], self.passages as usize);
+        let lists = lists.inspect(|l| fields[l.0] = true).filter(|l| l.1.postings_range.len() <= most);
+        of_lists.expect(lists.map(|(f, l)| (f, l.postings_range.clone())));
+        let some = (0..all).step_by(LENGTHS).filter(|from| some(*from));
+        of_lengths.expect(some.flat_map(|from| (0..FIELDS).filter(move |f| fields[*f]).map(move |f| (f, from..(from + LENGTHS).min(all)))));
+    }
+}
+
+/// A file of a part, which has a place for each field.
+struct File {
+    ahead: Ahead,
+    /// Where that of a field begins.
+    at: [Option<usize>; FIELDS],
+    /// It stays mapped as long as something is asked of it.
+    _all: OwnedBytes,
+}
+impl File {
+    /// `before`: so many bytes come before what there is of each field. None: it was taken away, since the part has
+    /// become one with others. Then nothing is asked for beforehand.
+    fn open(searcher: &Searcher, dir: &Path, name: &str, fields: [Field; FIELDS], before: usize) -> Option<File> {
+        let file = searcher.index().directory().open_read(Path::new(name)).ok()?;
+        let (all, each) = (file.read_bytes().ok()?, CompositeFile::open(&file).ok()?);
+        let at = fields.map(|f| Some(each.open_read(f)?.read_bytes().ok()?.as_ptr() as usize - all.as_ptr() as usize + before));
+        Some(File { ahead: Ahead::new(std::fs::File::open(dir.join(name)).ok()?, all.as_ptr()), at, _all: all })
+    }
+    /// These bytes of what there is of a field will be read soon.
+    fn expect(&self, places: impl Iterator<Item = (usize, Range<usize>)>) {
+        self.ahead.expect(places.filter_map(|(f, r)| self.at[f].map(|at| at + r.start..at + r.end)));
     }
 }
 fn zones(items: &Column<u64>, passages: u32) -> Zones {
@@ -147,6 +192,9 @@ impl Ready {
             let all = [of(0)?, of(1)?, of(2)?, of(3)?];
             words.iter_mut().zip(&all).for_each(|(n, f)| *n += f.total_num_tokens());
             passages += s.max_doc() as u64;
+            let name = s.segment_id().uuid_string();
+            // before the lists of a field stands how many words it has
+            let files = [("idx", 8), ("fieldnorm", 0)].map(|(what, before)| File::open(&searcher, dir, &format!("{name}.{what}"), fields, before));
             let file = s.fieldnorms_readers().get_inner_file();
             let of = |i: usize| file.open_read(fields[i]).map(|f| f.read_bytes()).transpose();
             let was = was.and_then(|w| w.parts.iter().find(|p| p.id == s.segment_id()));
@@ -155,6 +203,7 @@ impl Ready {
                 id: s.segment_id(),
                 fields: all,
                 marks: s.inverted_index(marks)?,
+                files,
                 lengths: [of(0)?, of(1)?, of(2)?, of(3)?],
                 items: s.fast_fields().u64("item")?,
                 chunks: s.fast_fields().u64("chunk")?,
@@ -227,6 +276,11 @@ impl Ready {
         let s = self.search(asked, most, lift)?;
         let much = s.lists.iter().map(entries).sum::<u64>() > MUCH;
         let (large, others): (Vec<usize>, Vec<usize>) = (0..self.parts.len()).partition(|i| s.worth_it(*i));
+        for part in &others {
+            // where few passages have one of the words, few lengths are asked for
+            let many = s.of(*part).map(|l| l.1.doc_freq as usize).sum::<usize>() * STRETCH > self.parts[*part].passages as usize;
+            self.parts[*part].expect(s.of(*part), usize::MAX, |_| many);
+        }
         let shares: Vec<(usize, u32, u32)> = others
             .into_iter()
             .flat_map(|i| {
@@ -284,6 +338,11 @@ struct Through<T> {
 }
 
 impl<'a> Search<'a> {
+    /// The lists of a part, each with its field.
+    fn of(&self, part: usize) -> impl Iterator<Item = (usize, &TermInfo)> {
+        let ways = self.asked.words.iter().chain(&self.asked.must).flatten().chain(&self.asked.without);
+        ways.zip(&self.lists).filter_map(move |(w, l)| Some((w.field, l[part].as_ref()?)))
+    }
     /// The lists of a part, each as `open` makes it of its field, its place and what its word is worth. None: a word that
     /// has to be there is not.
     fn through<T>(&self, part: usize, open: impl Fn(usize, &TermInfo, f32) -> Result<T>) -> Result<Option<Through<T>>> {
@@ -338,21 +397,49 @@ impl<'a> Search<'a> {
         }
         (zones.0..=zones.1).filter_map(|z| self.lift.most(z as usize)).reduce(f32::max)
     }
-    fn found(&self, new: Top) {
-        let mut best = self.best.lock();
-        let all = std::mem::replace(&mut *best, Top::new(self.most)).join(new);
-        if all.floor > 0.0 {
-            // what is above 0 is ordered as its bits are
-            self.floor.fetch_max(all.floor.to_bits(), Ordering::Relaxed);
+    /// Looks closer at these, the most likely first, until none of the others can be among the best. What is known of an
+    /// item may lie anywhere on the disk, so only what has to be asked is, and for many items at the same time.
+    fn closer(&self, mut likely: Vec<Likely>) {
+        likely.sort_unstable_by(|a, b| b.most.total_cmp(&a.most));
+        let mut left = &likely[..];
+        loop {
+            let floor = self.floor();
+            let n = left.partition_point(|l| l.most > floor).min(self.most.max(LOOKED_AT));
+            if n == 0 {
+                return;
+            }
+            let (some, others) = left.split_at(n);
+            let hits: Vec<Hit> = some.par_chunks(LOOKED_AT).flat_map_iter(|some| self.hits(some, floor)).collect();
+            let mut best = self.best.lock();
+            hits.into_iter().for_each(|h| best.see(h));
+            best.cut();
+            if best.floor > 0.0 {
+                // what is above 0 is ordered as its bits are
+                self.floor.fetch_max(best.floor.to_bits(), Ordering::Relaxed);
+            }
+            left = others;
         }
-        *best = all;
+    }
+    fn hits(&self, some: &[Likely], floor: f32) -> Vec<Hit> {
+        let mut of = Vec::with_capacity(some.len());
+        for l in some {
+            let p = &self.ready.parts[l.part as usize];
+            if p.alive.as_ref().is_none_or(|a| a.is_alive(l.doc)) {
+                let item = p.items.first(l.doc).unwrap_or(0) as u32;
+                if self.lift.most(item as usize / ZONE).is_some_and(|most| l.sum * most > floor) {
+                    of.push((l, item));
+                }
+            }
+        }
+        self.lift.expect(&mut of.iter().map(|x| x.1));
+        of.into_iter().filter_map(|(l, item)| Some(Hit { chunk: (l.part as u64) << 32 | l.doc as u64, item, score: l.sum * self.lift.lift(item)? })).collect()
     }
 
     /// Goes through all passages of a part from `from` up to `to`.
     fn whole(&self, part: usize, from: DocId, to: DocId) -> Result<()> {
         let Some(mut lists) = self.lists(part, from)? else { return Ok(()) };
         let (mut sums, mut look) = (Sums::new(), Look::new(self, part));
-        let (zones, most) = (self.ready.parts[part].zones(), self.counts().0);
+        let (zones, all) = (self.ready.parts[part].zones(), self.counts().0);
         let mut at = from;
         loop {
             // windows without an entry are passed over; so are those without one of the words that have to be there
@@ -364,12 +451,16 @@ impl<'a> Search<'a> {
             }
             let window = at as usize / WINDOW;
             let end = ((window + 1) * WINDOW).min(to as usize) as u32;
-            if self.lifted(zones[window]).is_some_and(|l| l * most > look.best.floor) {
+            look.lifted = self.lifted(zones[window]).unwrap_or(0.0);
+            if look.lifted * all > self.floor().max(0.0) {
                 sums.window(&mut lists, at, end, &mut look, None);
+            }
+            if look.likely.len() >= GATHERED {
+                self.closer(std::mem::take(&mut look.likely));
             }
             at = end;
         }
-        self.found(look.best);
+        self.closer(look.likely);
         Ok(())
     }
 
@@ -390,11 +481,12 @@ impl<'a> Search<'a> {
             let floor = (self.floor() / self.highest * unit) as u16;
             let least = promise.least(n);
             let above = least.max(floor);
-            if let ([i], [b]) = (parts, &mut bounds[..]) {
-                self.stretches(*i, b, above, upto, unit)?;
+            // what all of them gathered is looked at together: most of it need not be
+            self.closer(if let ([i], [b]) = (parts, &mut bounds[..]) {
+                self.stretches(*i, b, above, upto, unit)?
             } else {
-                parts.par_iter().zip(&mut bounds).try_for_each(|(i, b)| self.stretches(*i, b, above, upto, unit))?;
-            }
+                parts.par_iter().zip(&mut bounds).map(|(i, b)| self.stretches(*i, b, above, upto, unit)).collect::<Result<Vec<_>>>()?.concat()
+            });
             if least <= floor {
                 return Ok(());
             }
@@ -429,8 +521,15 @@ impl<'a> Search<'a> {
             make(tops.row(field, at), p.counts(field, worth, takes) * grown[field], &|| p.list(field, at, takes, worth, 0))
         })
     }
-    /// Goes through the stretches whose bound is above one and not above the other.
-    fn stretches(&self, part: usize, bounds: &mut Bounds, above: u16, upto: u16, unit: f32) -> Result<()> {
+    /// Goes through the stretches whose bound is above one and not above the other. Returns what may be among the best.
+    fn stretches(&self, part: usize, bounds: &mut Bounds, above: u16, upto: u16, unit: f32) -> Result<Vec<Likely>> {
+        // whether it is worth to read all of a list at once hangs on how many places of it are looked at
+        let chosen = |b: &u16| *b > above && *b <= upto;
+        let places = bounds.most.iter().filter(|b| chosen(b)).count();
+        if places == 0 {
+            return Ok(vec![]);
+        }
+        self.ready.parts[part].expect(self.of(part), places * READ, |from| bounds.most[from / STRETCH..].iter().take(LENGTHS / STRETCH).any(chosen));
         let mut open = None;
         for (n, window) in bounds.most.chunks_mut(WINDOW / STRETCH).enumerate() {
             // most windows have none
@@ -440,29 +539,29 @@ impl<'a> Search<'a> {
             }
             let from = (n * WINDOW) as u32;
             if open.is_none() {
-                let (Some(lists), Some(told)) = (self.lists(part, from)?, self.told(part, |row, counts, _| Ok((row, counts)))?) else { return Ok(()) };
+                let (Some(lists), Some(told)) = (self.lists(part, from)?, self.told(part, |row, counts, _| Ok((row, counts)))?) else { return Ok(vec![]) };
                 open = Some((lists, Rest::of(told.words), Sums::new(), Look::new(self, part)));
             }
-            let Some((lists, rest, sums, look)) = &mut open else { return Ok(()) };
+            let Some((lists, rest, sums, look)) = &mut open else { return Ok(vec![]) };
+            look.lifted = self.lifted(self.ready.parts[part].zones()[n]).unwrap_or(0.0);
+            if look.likely.len() >= GATHERED {
+                self.closer(std::mem::take(&mut look.likely));
+            }
             if some as usize * MOST_OF > window.len() {
                 // one after the other would take longer
                 sums.window(lists, from, from + WINDOW as u32, look, None);
                 window.fill(0);
                 continue;
             }
-            let lifted = self.lifted(self.ready.parts[part].zones()[n]).unwrap_or(0.0);
+            let floor = self.floor().max(0.0);
             for (i, b) in window.iter().enumerate() {
-                let floor = look.best.floor.max(0.0);
                 if *b > above.max((floor / self.highest * unit) as u16) && *b <= upto {
                     let (stretch, from) = (n * WINDOW / STRETCH + i, from + (i * STRETCH) as u32);
-                    sums.window(lists, from, from + STRETCH as u32, look, Some((rest.at(stretch, bounds.others[stretch]), floor / lifted)));
+                    sums.window(lists, from, from + STRETCH as u32, look, Some((rest.at(stretch, bounds.others[stretch]), floor / look.lifted)));
                 }
             }
         }
-        if let Some((.., look)) = open {
-            self.found(look.best);
-        }
-        Ok(())
+        Ok(open.map_or(vec![], |(.., look)| look.likely))
     }
 }
 
@@ -611,55 +710,37 @@ fn mark(lists: &mut [List], from: DocId, to: DocId) -> Marks {
     all
 }
 
-/// Looks closer at the passages with the highest sums.
+/// A passage that may be among the best.
+#[derive(Clone, Copy)]
+struct Likely {
+    /// What it counts if its item is lifted as much as any around it.
+    most: f32,
+    sum: f32,
+    part: u32,
+    doc: DocId,
+}
+/// Gathers the passages that may be among the best.
 struct Look<'a> {
-    part: usize,
-    p: &'a Part,
-    lift: &'a dyn Lift,
-    highest: f32,
-    best: Top,
-    /// What others who go through other passages found to be the least that counts.
-    floor: &'a AtomicU32,
-    /// The passages of an item are neighbours, and so are items: what was asked last is at hand.
-    last: (u32, Option<f32>),
-    zone: (usize, Option<f32>),
+    search: &'a Search<'a>,
+    part: u32,
+    /// What the items here are lifted by at most.
+    lifted: f32,
+    likely: Vec<Likely>,
 }
 
 impl<'a> Look<'a> {
-    fn new(s: &'a Search, part: usize) -> Look<'a> {
-        Look { part, p: &s.ready.parts[part], lift: s.lift, highest: s.highest, best: Top::new(s.most), floor: &s.floor, last: (u32::MAX, None), zone: (usize::MAX, None) }
+    fn new(search: &'a Search, part: usize) -> Look<'a> {
+        Look { search, part: part as u32, lifted: 0.0, likely: vec![] }
     }
     fn at(&mut self, from: DocId, sums: &mut Sums, only: Option<&Marks>) {
-        self.best.floor = self.best.floor.max(f32::from_bits(self.floor.load(Ordering::Relaxed)));
+        let floor = self.search.floor().max(0.0);
         for i in sums.met.drain(..) {
             let i = i as usize;
             let sum = std::mem::take(&mut sums.all[i]);
-            if sum * self.highest > self.best.floor && sum > 0.0 && only.is_none_or(|o| o[i / 64] >> (i % 64) & 1 == 1) {
-                self.closer(from + i as u32, sum);
+            let most = sum * self.lifted;
+            if most > floor && only.is_none_or(|o| o[i / 64] >> (i % 64) & 1 == 1) {
+                self.likely.push(Likely { most, sum, part: self.part, doc: from + i as u32 });
             }
-        }
-        if self.best.floor > 0.0 {
-            // what is above 0 is ordered as its bits are
-            self.floor.fetch_max(self.best.floor.to_bits(), Ordering::Relaxed);
-        }
-    }
-    fn closer(&mut self, doc: DocId, sum: f32) {
-        if self.p.alive.as_ref().is_some_and(|a| !a.is_alive(doc)) {
-            return;
-        }
-        let item = self.p.items.first(doc).unwrap_or(0) as u32;
-        if self.last.0 != item {
-            let zone = item as usize / ZONE;
-            if self.zone.0 != zone {
-                self.zone = (zone, self.lift.most(zone));
-            }
-            if self.zone.1.is_none_or(|most| sum * most <= self.best.floor) {
-                return;
-            }
-            self.last = (item, self.lift.lift(item));
-        }
-        if let Some(lift) = self.last.1 {
-            self.best.see(Hit { chunk: (self.part as u64) << 32 | doc as u64, item, score: sum * lift });
         }
     }
 }
@@ -677,6 +758,7 @@ mod tests {
     use crate::lexical::tests::item;
     use crate::lexical::{ABOUT, BODY, Lexical, NAMES, TITLE};
     use crate::model::{Chunk, Item, Kind};
+    use crate::store::Whole;
 
     /// Each item is lifted by a number of its own; some may not be found.
     struct Lifts(BTreeMap<u32, f32>);
@@ -784,7 +866,7 @@ mod tests {
         let word = |rng: &mut StdRng| name((200.0f32.powf(rng.random::<f32>()) - 1.0) as usize);
         let text = |rng: &mut StdRng, n: usize| (0..rng.random_range(1..=n)).map(|_| word(rng)).collect::<Vec<_>>().join(" ");
         // the numbers of the items are far apart, so that there are many zones
-        let mut made = |ids: std::ops::Range<u32>| -> Vec<(u32, Option<(Item, Vec<Chunk>)>)> {
+        let mut made = |ids: std::ops::Range<u32>| -> Vec<Whole> {
             ids.map(|i| {
                 let id = i * 37 + 1;
                 let it = Item { people: vec![text(&mut rng, 2)], ..item(id, Kind::Note, &text(&mut rng, 4)) };
@@ -793,7 +875,7 @@ mod tests {
             })
             .collect()
         };
-        let put = |all: &[(u32, Option<(Item, Vec<Chunk>)>)]| l.write(all, |_| String::new()).unwrap();
+        let put = |all: &[Whole]| l.write(std::iter::once(Ok(all)), |_| String::new()).unwrap();
         put(&made(0..2000));
         // texts grow longer after what is known of the large part was written down
         l.tidy(&|| true).unwrap();

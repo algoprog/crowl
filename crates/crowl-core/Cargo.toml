@@ -27,6 +27,9 @@ unicode-segmentation = "1"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 zstd = { version = "0.13", features = ["experimental", "zdict_builder"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile = "3"
 rand = "0.9"

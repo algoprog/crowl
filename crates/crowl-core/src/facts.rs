@@ -15,6 +15,7 @@ use memmap2::MmapRaw;
 use parking_lot::{Mutex, RwLock};
 use rayon::prelude::*;
 
+use crate::ahead::Ahead;
 use crate::model::{Kind, Millis};
 use crate::rank::Lifts;
 
@@ -159,7 +160,7 @@ const WIDE: usize = std::mem::size_of::<Zone>();
 const GROW: usize = 16;
 
 /// A file of numbers that is read while it is written to. What is written counts at once for everybody who reads.
-struct Mapped(MmapRaw);
+struct Mapped(MmapRaw, Ahead);
 impl Mapped {
     fn at(&self, byte: usize, n: usize) -> &[AtomicU32] {
         assert!(byte.is_multiple_of(4) && byte + n * 4 <= self.0.len());
@@ -198,6 +199,11 @@ impl View {
     pub fn brief(&self, item: u32) -> Option<Brief> {
         let i = item as usize;
         (i < self.room * ZONE).then(|| self.each.read::<Brief, 5>(HEAD + i * BRIEF)).filter(Brief::live)
+    }
+    /// These items will be asked for soon.
+    pub fn expect(&self, items: impl Iterator<Item = u32>) {
+        let places = items.map(|i| i as usize).filter(|i| *i < self.room * ZONE).map(|i| HEAD + i * BRIEF..HEAD + (i + 1) * BRIEF);
+        self.each.1.expect(places);
     }
     /// What an item is lifted by whatever is asked, as a power of e.
     pub fn lift(&self, item: u32) -> Option<f32> {
@@ -265,7 +271,9 @@ fn mapped(dir: &Path, zones: usize) -> Result<([Arc<Mapped>; 2], usize)> {
         if files[i].0.metadata()?.len() < len {
             files[i].0.set_len(len).context("no room on the disk for what is known of the items")?;
         }
-        Ok(Arc::new(Mapped(MmapRaw::map_raw(&files[i].0)?)))
+        let map = MmapRaw::map_raw(&files[i].0)?;
+        let ahead = Ahead::new(files[i].0.try_clone()?, map.as_ptr());
+        Ok(Arc::new(Mapped(map, ahead)))
     };
     Ok(([map(0)?, map(1)?], room))
 }

@@ -61,7 +61,8 @@ impl Top {
             }
         }
     }
-    fn cut(&mut self) {
+    /// Lets go of what is not among the best, so that `floor` is as high as it can be.
+    pub fn cut(&mut self) {
         // the passages of a book and the moments of a film lie side by side: only one of them counts
         self.hits.sort_unstable_by(|a, b| a.item.cmp(&b.item).then(b.score.total_cmp(&a.score)).then(a.chunk.cmp(&b.chunk)));
         self.hits.dedup_by_key(|h| h.item);

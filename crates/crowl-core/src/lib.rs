@@ -1,5 +1,6 @@
 //! What Crowl keeps and how it searches.
 
+mod ahead;
 mod best;
 pub mod chunk;
 pub mod config;

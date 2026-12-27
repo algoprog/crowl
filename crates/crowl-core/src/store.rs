@@ -195,6 +195,9 @@ pub struct Todo {
     pub item: Item,
 }
 
+/// An item with its passages. One that is gone has none.
+pub type Whole = (u32, Option<(Item, Vec<Chunk>)>);
+
 fn join(v: &[String]) -> String {
     v.iter().map(|s| s.replace('\n', " ")).collect::<Vec<_>>().join("\n")
 }
@@ -461,23 +464,32 @@ impl Store {
         })
     }
 
+    /// What `read` makes of each row that `sql` finds by one of these numbers, in their order. In a large store each may
+    /// lie somewhere else on the disk, so several are looked up at the same time.
+    fn each<T: Send>(&self, sql: &str, want: &[i64], read: impl Fn(&Row, &mut Reader) -> rusqlite::Result<T> + Sync) -> Result<Vec<T>> {
+        /// Looked up by one thread.
+        const SOME: usize = 16;
+        let some = |some: &[i64]| -> Result<Vec<T>> {
+            let mut texts = self.pack.reader();
+            self.reading(|c| {
+                let mut q = c.prepare_cached(sql)?;
+                let mut out = Vec::with_capacity(some.len());
+                for id in some {
+                    out.extend(q.query_row([id], |r| read(r, &mut texts)).optional()?);
+                }
+                Ok(out)
+            })
+        };
+        if want.len() <= SOME { some(want) } else { Ok(want.par_chunks(SOME).map(some).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect()) }
+    }
     pub fn items(&self, want: &[u32]) -> Result<Vec<Item>> {
-        if want.is_empty() {
-            return Ok(vec![]);
-        }
-        let list = ids(&want.iter().map(|i| *i as u64).collect::<Vec<_>>());
-        self.reading(|c| Ok(c.prepare(&format!("SELECT {ITEM} FROM {ITEMS} WHERE i.id IN ({list})"))?.query_map([], item)?.collect::<rusqlite::Result<_>>()?))
+        self.each(&format!("SELECT {ITEM} FROM {ITEMS} WHERE i.id = ?1"), &want.iter().map(|i| *i as i64).collect::<Vec<_>>(), |r, _| item(r))
     }
     pub fn item(&self, id: u32) -> Result<Option<Item>> {
         Ok(self.items(&[id])?.pop())
     }
     pub fn chunks(&self, want: &[u64]) -> Result<Vec<Chunk>> {
-        if want.is_empty() {
-            return Ok(vec![]);
-        }
-        let packed: Vec<(Chunk, Vec<u8>)> = self.reading(|c| Ok(c.prepare(&format!("SELECT {CHUNK} FROM chunks c WHERE c.id IN ({})", ids(want)))?.query_map([], |r| Ok((bare(r)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?))?;
-        // unpacking is most of the work, and is shared
-        Ok(packed.into_par_iter().with_min_len(32).map_init(|| self.pack.reader(), |texts, (c, text)| Chunk { text: texts.read(&text).unwrap_or_default(), ..c }).collect())
+        self.each(&format!("SELECT {CHUNK} FROM chunks c WHERE c.id = ?1"), &want.iter().map(|i| *i as i64).collect::<Vec<_>>(), chunk)
     }
     pub fn chunks_of(&self, item: u32, from: u32, most: u32) -> Result<Vec<Chunk>> {
         let mut texts = self.pack.reader();
@@ -623,19 +635,45 @@ impl Store {
 
     // ---- what the indexes still have to take in
 
-    /// Items whose words are to be written again, with how often they changed so far.
-    pub fn to_words(&self, most: u32) -> Result<Vec<(u32, u32)>> {
-        self.reading(|c| Ok(c.prepare_cached("SELECT item, n FROM to_words LIMIT ?1")?.query_map([most], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?))
+    /// Items after this one whose words are to be written again, with how often they changed so far. At least one, and
+    /// no more than have so many passages together.
+    pub fn to_words(&self, after: u32, most: u32) -> Result<Vec<(u32, u32)>> {
+        self.reading(|c| {
+            let mut q = c.prepare_cached("SELECT item, n, (SELECT count(*) FROM chunks c WHERE c.item = w.item) FROM to_words w WHERE item > ?1 ORDER BY item")?;
+            let mut rows = q.query([after])?;
+            let (mut all, mut passages) = (vec![], 0);
+            while let Some(r) = rows.next()? {
+                passages += r.get::<_, u32>(2)?.max(1);
+                if passages > most && !all.is_empty() {
+                    break;
+                }
+                all.push((r.get(0)?, r.get(1)?));
+            }
+            Ok(all)
+        })
     }
-    /// These items with their passages; those that are gone have none.
-    pub fn whole(&self, ids: &[u32]) -> Result<Vec<(u32, Option<(Item, Vec<Chunk>)>)>> {
-        let mut items: std::collections::HashMap<u32, Item> = self.items(ids)?.into_iter().map(|i| (i.id, i)).collect();
-        ids.iter()
-            .map(|id| match items.remove(id) {
-                Some(i) => Ok((*id, Some((i, self.chunks_of(*id, 0, u32::MAX)?)))),
-                None => Ok((*id, None)),
-            })
-            .collect()
+    /// These items with their passages, in their order.
+    pub fn whole(&self, ids: &[u32]) -> Result<Vec<Whole>> {
+        /// Read by one thread.
+        const SOME: usize = 500;
+        let read = |some: &[u32]| -> Result<Vec<Whole>> {
+            let mut all: std::collections::HashMap<u32, (Item, Vec<Chunk>)> = self.items(some)?.into_iter().map(|i| (i.id, (i, vec![]))).collect();
+            let mut texts = self.pack.reader();
+            self.reading(|c| {
+                let mut q = c.prepare(&format!("SELECT {CHUNK} FROM chunks c WHERE c.item IN ({})", self::ids(&some.iter().map(|i| *i as u64).collect::<Vec<_>>())))?;
+                let mut rows = q.query([])?;
+                while let Some(r) = rows.next()? {
+                    let c = chunk(r, &mut texts)?;
+                    if let Some(i) = all.get_mut(&c.item) {
+                        i.1.push(c);
+                    }
+                }
+                Ok(())
+            })?;
+            all.values_mut().for_each(|i| i.1.sort_by_key(|c| c.ord));
+            Ok(some.iter().map(|id| (*id, all.remove(id))).collect())
+        };
+        Ok(ids.par_chunks(SOME).map(read).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect())
     }
     /// Their words are written. What changed since `to_words` waits for the next time.
     pub fn words_done(&self, done: &[(u32, u32)]) -> Result<()> {
@@ -945,7 +983,7 @@ mod tests {
         assert_eq!((a.put, a.gone.len()), (Put::New, 0));
         let before = s.chunks_of(a.id, 0, 99).unwrap();
         s.embedded(&before.iter().map(|c| c.id).collect::<Vec<_>>(), true).unwrap();
-        s.words_done(&s.to_words(9).unwrap()).unwrap();
+        s.words_done(&s.to_words(0, 9).unwrap()).unwrap();
 
         // the same again: nothing to do
         let b = put(&s, src, doc("/a.pdf", "Lease", &["One two three.", "Rent is due.", "The end."]));
@@ -965,7 +1003,7 @@ mod tests {
         assert_eq!(s.unseen(src, 2).unwrap(), vec![a.id]);
         assert_eq!(s.remove(&[a.id]).unwrap().len(), 3);
         assert!(s.item(a.id).unwrap().is_none() && s.version(src, "/a.pdf").unwrap().is_none());
-        assert!(s.whole(&[s.to_words(9).unwrap()[0].0]).unwrap()[0].1.is_none());
+        assert!(s.whole(&[s.to_words(0, 9).unwrap()[0].0]).unwrap()[0].1.is_none());
         // its numbers are not given to another
         let d = put(&s, src, doc("/b.pdf", "Lease", &["Another one."]));
         assert!(d.id > a.id && s.chunks_of(d.id, 0, 9).unwrap()[0].id > after[1].id);
@@ -1055,7 +1093,7 @@ mod tests {
         let all = ids(s.to_embed(9, None).unwrap());
         assert_eq!(s.embedded(&all[..2], true).unwrap(), Vec::<u64>::new());
         s.embedded(&all[2..], false).unwrap();
-        s.words_done(&s.to_words(9).unwrap()).unwrap();
+        s.words_done(&s.to_words(0, 9).unwrap()).unwrap();
         assert_eq!(s.waiting().unwrap(), (3, 0, 0));
         let noted = |s: &Store| s.to_vectors(0, 9).unwrap().into_iter().collect::<std::collections::BTreeMap<u64, bool>>();
         assert_eq!(noted(&s), [(all[0], false), (all[1], false), (all[2], true)].into());
@@ -1076,7 +1114,7 @@ mod tests {
         assert_eq!((s.tally().unwrap(), s.waiting().unwrap().0), (vec![(src, Kind::Note as u8, 1)], 2));
         drop(s);
         let s = Store::open(&file).unwrap();
-        assert_eq!((s.to_words(9).unwrap(), s.get("words again").unwrap()), (vec![(a.id, 2), (b.id, 1)], None));
+        assert_eq!((s.to_words(0, 9).unwrap(), s.get("words again").unwrap()), (vec![(a.id, 2), (b.id, 1)], None));
 
         // a file of before, which did not count
         s.write.lock().execute_batch("DROP TRIGGER item_came; DROP TRIGGER passage_came; DROP TRIGGER passage_learned; DROP TABLE tally; DROP TABLE totals; PRAGMA user_version = 1;").unwrap();

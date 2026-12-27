@@ -21,7 +21,7 @@ use crate::lexical::{Lexical, Lift, Meant};
 use crate::model::{Chunk, Found, Group, Item, Kind, Media, Millis, now};
 use crate::query::{self, Filter, HintKind, Known, QWord, Query};
 use crate::rank::{self, Lifts, Lookup, Why};
-use crate::store::{Put, Store, Todo, damaged};
+use crate::store::{Put, Store, Todo, Whole, damaged};
 use crate::vectors::{Found as Near, New, Only, Shape, Vectors};
 use crate::worth::{self, Passage};
 
@@ -109,6 +109,9 @@ impl Lift for Allowed {
     }
     fn highest(&self) -> f32 {
         self.facts.highest()
+    }
+    fn expect(&self, items: &mut dyn Iterator<Item = u32>) {
+        self.facts.expect(items);
     }
 }
 
@@ -575,21 +578,31 @@ impl Index {
 
     // ---- words
 
-    /// Puts waiting items into the word index. Returns how many; 0 when all are in.
+    /// Puts waiting items into the word index, so many passages at a time. Returns how many; 0 when all are in.
     pub fn write_words(&self, most: u32) -> Result<usize> {
-        let todo = self.store.to_words(most)?;
-        if todo.is_empty() {
+        /// Where very many wait, those that are read in this time are written down together.
+        const TOGETHER: Duration = Duration::from_secs(3);
+        let (all, tz) = (self.about(), jiff::tz::TimeZone::system());
+        let (began, mut done) = (Instant::now(), vec![]);
+        let mut next = || -> Result<Option<Vec<Whole>>> {
+            let todo = if began.elapsed() < TOGETHER { self.store.to_words(done.last().map_or(0, |d: &(u32, u32)| d.0), most)? } else { vec![] };
+            if todo.is_empty() {
+                return Ok(None);
+            }
+            let some = self.store.whole(&todo.iter().map(|t| t.0).collect::<Vec<_>>())?;
+            done.extend(todo);
+            Ok(Some(some))
+        };
+        self.words.write(std::iter::from_fn(|| next().transpose()), |i| describe(i, &self.source_name(&i.source), &all, &tz))?;
+        if done.is_empty() {
             return Ok(0);
         }
-        let batch = self.store.whole(&todo.iter().map(|t| t.0).collect::<Vec<_>>())?;
-        let (all, tz) = (self.about(), jiff::tz::TimeZone::system());
-        self.words.write(&batch, |i| describe(i, &self.source_name(&i.source), &all, &tz))?;
-        self.store.words_done(&todo)?;
+        self.store.words_done(&done)?;
         self.changed();
         if self.changed_since.load(Ordering::Relaxed) > CHANGES {
             self.written()?;
         }
-        Ok(todo.len())
+        Ok(done.len())
     }
     /// What is said of an item with its words.
     fn about(&self) -> About {
@@ -897,6 +910,7 @@ impl Index {
             }
         }
         // a first rough order, so that only the likely ones are read from the store
+        allowed.expect(&mut cands.keys().copied());
         let top = by_words.first().map_or(1.0, |h| h.score.max(1e-3));
         let mut rough: Vec<(u32, f32)> = cands
             .iter()
@@ -1847,8 +1861,8 @@ mod tests {
         let ix = Index::open(d.path(), Config::default()).unwrap();
         let src = ix.source("files", "Files").unwrap();
         // many words begin so, and each stands in more names than the one that is used
-        for i in 0..180u8 {
-            let word = format!("Sl{}{}", (b'a' + i / 3 % 26) as char, (b'a' + i / 3 / 26) as char);
+        for i in 0..156u8 {
+            let word = format!("Sla{}{}", (b'a' + i / 3 / 26) as char, (b'a' + i / 3 % 26) as char);
             ix.put(src, 1, item(Kind::Document, &format!("/n/{i}"), &word, "nothing of note")).unwrap();
         }
         ix.put(src, 1, Found { uses: 40, used: Some(now()), ..item(Kind::App, "/a/slack", "Slack", "") }).unwrap();
@@ -1866,19 +1880,19 @@ mod tests {
         let write = |text: &str| ix.put(files, 1, item(Kind::Note, "/d/note", "Note", text)).unwrap();
         // changed between the reading of its text and the end of the writing
         write("The key is under the green pot.");
-        let words = ix.store.to_words(9).unwrap();
+        let words = ix.store.to_words(0, 9).unwrap();
         let (todo, turn) = (ix.to_embed(9, None).unwrap(), ix.turn());
         write("The key is with the neighbour.");
         ix.store.words_done(&words).unwrap();
         ix.embedded(turn, &made(&todo)).unwrap();
-        assert_eq!((ix.store.to_words(9).unwrap().len(), ix.to_embed(9, None).unwrap().len()), (1, 1));
+        assert_eq!((ix.store.to_words(0, 9).unwrap().len(), ix.to_embed(9, None).unwrap().len()), (1, 1));
         assert!(!ix.vectors().unwrap().has(todo[0].chunk.id));
         settle(&ix);
         assert_eq!(titles(&ix, "neighbour")[0], "Note");
         // taken out and put back at once
         let id = ix.store.version(files, "/d/note").unwrap().unwrap().0;
         ix.remove(&[id]).unwrap();
-        let words = ix.store.to_words(9).unwrap();
+        let words = ix.store.to_words(0, 9).unwrap();
         write("The key is with the neighbour.");
         ix.store.words_done(&words).unwrap();
         settle(&ix);

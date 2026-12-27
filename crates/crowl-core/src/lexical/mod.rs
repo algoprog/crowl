@@ -33,6 +33,7 @@ use crate::best::Hit;
 use crate::items::Items;
 use crate::model::{Chunk, Item};
 use crate::query::{Filter, Query};
+use crate::store::Whole;
 use crate::words::{CrowlTokenizer, Words};
 
 const TOKENS: &str = "crowl";
@@ -105,6 +106,8 @@ pub trait Lift: Sync {
     fn most(&self, zone: usize) -> Option<f32>;
     /// No item at all is.
     fn highest(&self) -> f32;
+    /// This one will be asked for soon.
+    fn expect(&self, _items: &mut dyn Iterator<Item = u32>) {}
 }
 
 impl Lexical {
@@ -188,11 +191,24 @@ impl Lexical {
         w.as_mut().context("no writer")
     }
 
-    /// Writes items again (or takes them out, when there is nothing with them) and makes the change visible.
-    /// `about`: what is said of an item in words, beside its title and names.
-    pub fn write(&self, items: &[(u32, Option<(Item, Vec<Chunk>)>)], about: impl Fn(&Item) -> String) -> Result<()> {
+    /// Writes items again (or takes them out, when there is nothing with them) and makes the change visible once all of
+    /// them are in, which come some at a time. `about`: what is said of an item in words, beside its title and names.
+    pub fn write<T: AsRef<[Whole]>>(&self, items: impl Iterator<Item = Result<T>>, about: impl Fn(&Item) -> String) -> Result<()> {
+        let mut items = items.peekable();
+        if items.peek().is_none() {
+            return Ok(());
+        }
+        // held until the end: whoever lets go of the writer meanwhile would lose what is not written down yet
         let mut w = self.writer.lock();
         let w = self.writer(&mut w)?;
+        for some in items {
+            self.take_in(w, some?.as_ref(), &about)?;
+        }
+        w.commit()?;
+        self.reload()?;
+        self.make_tops()
+    }
+    fn take_in(&self, w: &IndexWriter, items: &[Whole], about: &impl Fn(&Item) -> String) -> Result<()> {
         for (id, there) in items {
             // all of an item at once, so that its passages stay side by side
             let mut all = vec![UserOperation::Delete(Term::from_field_u64(self.f.item, *id as u64))];
@@ -229,9 +245,7 @@ impl Lexical {
             all.extend(chunks.iter().skip(1).map(|c| one(Some(c), false)));
             w.run(all)?;
         }
-        w.commit()?;
-        self.reload()?;
-        self.make_tops()
+        Ok(())
     }
 
     /// Lets go of the writer's memory, when there is nothing more to write for now.
@@ -534,7 +548,7 @@ pub(crate) mod tests {
             (3, Some((item(3, Kind::App, "Slack"), vec![]))),
             (4, Some((item(4, Kind::Code, "get_user_name.rs"), chunks(4, &["fn get_user_name(id: u64) -> String"])))),
         ];
-        l.write(&all, |i| i.kind.label().to_string()).unwrap();
+        l.write(std::iter::once(Ok(&all)), |i| i.kind.label().to_string()).unwrap();
         (d, l)
     }
     fn ids(l: &Lexical, s: &str) -> Vec<u32> {
@@ -567,7 +581,7 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let (l, _) = Lexical::open(d.path()).unwrap();
         let own = |i: u32| format!("abc{i:04}").chars().map(|c| c.to_digit(10).map_or(c, |d| (b'k' + d as u8) as char)).collect::<String>();
-        let put = |ids: std::ops::Range<u32>| l.write(&ids.map(|i| (i, Some((item(i, Kind::Note, "Entry"), chunks(i, &[&format!("{} {}", own(i), if i % 5 == 0 { "abzug" } else { "other" })]))))).collect::<Vec<_>>(), |_| String::new()).unwrap();
+        let put = |ids: std::ops::Range<u32>| l.write(std::iter::once(Ok(&ids.map(|i| (i, Some((item(i, Kind::Note, "Entry"), chunks(i, &[&format!("{} {}", own(i), if i % 5 == 0 { "abzug" } else { "other" })]))))).collect::<Vec<_>>())), |_| String::new()).unwrap();
         put(1..400);
         let first = || l.starting(&l.ready(), "ab", &[TITLE, BODY]).remove(0);
         // there are too many to go through all of them
@@ -592,7 +606,7 @@ pub(crate) mod tests {
     #[test]
     fn writes_again_and_takes_out() {
         let (d, l) = some();
-        l.write(&[(2, None), (3, Some((item(3, Kind::App, "Signal"), vec![])))], |_| String::new()).unwrap();
+        l.write(std::iter::once(Ok(&[(2, None), (3, Some((item(3, Kind::App, "Signal"), vec![])))])), |_| String::new()).unwrap();
         assert!(ids(&l, "azulejos ").is_empty() && ids(&l, "slack ").is_empty());
         assert_eq!(ids(&l, "sig"), [3]);
         // one part is made of all, with nothing of what is gone, and it can be written to again
@@ -602,9 +616,9 @@ pub(crate) mod tests {
         assert!(parts.len() == 1 && parts[0].num_deleted_docs() == 0 && l.passages() == 5);
         assert_eq!(std::fs::read_dir(d.path()).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "idx")).count(), 1);
         assert!(ids(&l, "sig") == [3] && ids(&l, "azulejos ").is_empty());
-        l.write(&[(5, Some((item(5, Kind::App, "Telegram"), vec![])))], |_| String::new()).unwrap();
+        l.write(std::iter::once(Ok(&[(5, Some((item(5, Kind::App, "Telegram"), vec![])))])), |_| String::new()).unwrap();
         assert_eq!(ids(&l, "tele"), [5]);
-        l.write(&[(5, None)], |_| String::new()).unwrap();
+        l.write(std::iter::once(Ok(&[(5, None)])), |_| String::new()).unwrap();
         l.rest();
         drop(l);
         let (l, new) = Lexical::open(d.path()).unwrap();
@@ -635,7 +649,7 @@ pub(crate) mod tests {
             page(5, "https://example.org/a/report.pdf", "example.org"),
             entry,
         ];
-        let put = |all: &[Item]| l.write(&all.iter().map(|i| (i.id, Some((i.clone(), chunks(i.id, &["one", "two"]))))).collect::<Vec<_>>(), |_| String::new()).unwrap();
+        let put = |all: &[Item]| l.write(std::iter::once(Ok(&all.iter().map(|i| (i.id, Some((i.clone(), chunks(i.id, &["one", "two"]))))).collect::<Vec<_>>())), |_| String::new()).unwrap();
         // in two parts
         put(&all[..3]);
         put(&all[3..]);
@@ -676,7 +690,7 @@ pub(crate) mod tests {
         assert_eq!(having(Filter { places: v(&["documents"]), people: v(&["anna"]), exts: v(&["pdf"]), ..Default::default() }).unwrap(), [1]);
         assert_eq!((having(Filter::default()), having(Filter { places: v(&[" "]), kinds: vec![Kind::Note], ..Default::default() }), places(&["…"])), (None, None, vec![]));
         // as things are now
-        l.write(&[(1, None)], |_| String::new()).unwrap();
+        l.write(std::iter::once(Ok(&[(1, None)])), |_| String::new()).unwrap();
         put(&[file(2, "/Users/anna/Elsewhere/old.txt", "Ben Okafor")]);
         assert_eq!((places(&["documents"]), exts(&["txt"]), people(&["rossi"])), (vec![3], vec![2, 3], vec![]));
     }

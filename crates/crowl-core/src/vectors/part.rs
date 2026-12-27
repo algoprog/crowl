@@ -2,8 +2,8 @@
 //!
 //! The rows are in lists of a few hundred around a middle, those of texts and those of pictures apart, and the lists in
 //! groups around middles of their own. A search compares the question with the middles and then reads only the nearest
-//! lists, some megabytes however large the file is. Nothing of it has to be in memory: the system keeps there what is
-//! used. Only what is gone is noted beside it.
+//! lists, some megabytes however large the file is. All of a list lies in one place, so that the disk is asked for it
+//! once. Nothing of it has to be in memory: the system keeps there what is used. Only what is gone is noted beside it.
 
 use std::fs::{File, OpenOptions};
 use std::ops::Range;
@@ -14,8 +14,9 @@ use anyhow::{Context, Result, ensure};
 use memmap2::{Mmap, MmapMut};
 
 use super::{Block, Question, ROW, Row, Shape, scale, worth};
+use crate::ahead::Ahead;
 
-pub const MAGIC: u64 = 0x4352_4f57_4c50_3031; // "CROWLP01"
+pub const MAGIC: u64 = 0x4352_4f57_4c50_3032; // "CROWLP02"
 /// Bits kept of each number of a middle: there are few of them, and which lists are read hangs on them.
 pub const MIDDLE_BITS: usize = 4;
 /// Passages whose numbers are kept beside each other, for finding one again.
@@ -39,19 +40,17 @@ pub struct Head {
     pub at: [u64; SECTIONS],
     pub size: u64,
 }
-pub const SECTIONS: usize = 11;
-/// For each list what its rows are, then their first layers.
+pub const SECTIONS: usize = 10;
+/// For each list what its rows are, then their first layers, then the other layers of each.
 pub const ROWS: usize = 0;
-/// The other layers of every row.
-pub const REST: usize = 1;
 /// Lists: where each begins, the first layers of their middles, the other layers. The same for groups.
-pub const LISTS: usize = 2;
-pub const GROUPS: usize = 5;
+pub const LISTS: usize = 1;
+pub const GROUPS: usize = 4;
 /// Rows taken here and there: what they are, then all their layers.
-pub const SOME: usize = 8;
+pub const SOME: usize = 7;
 /// Passages by number: the first of each `TOGETHER`, how far each is behind that, and its row.
-pub const CHUNKS: usize = 9;
-pub const CHUNK_ROWS: usize = 10;
+pub const CHUNKS: usize = 8;
+pub const CHUNK_ROWS: usize = 9;
 
 /// The middle of a list or a group.
 #[repr(C)]
@@ -75,6 +74,9 @@ pub struct Middles<'a> {
     first: &'a [u8],
     rest: &'a [u8],
     wide: usize,
+    /// Where they and their first layers are in the file.
+    at: [usize; 2],
+    file: &'a Ahead,
 }
 impl<'a> Middles<'a> {
     pub fn len(&self) -> usize {
@@ -91,6 +93,10 @@ impl<'a> Middles<'a> {
     fn layers(&self, i: usize) -> impl Iterator<Item = &'a [u8]> {
         let more = self.wide * (MIDDLE_BITS - 1);
         std::iter::once(&self.first[i * self.wide..(i + 1) * self.wide]).chain(self.rest[i * more..(i + 1) * more].chunks_exact(self.wide))
+    }
+    /// All of these will be compared soon.
+    pub fn expect(&self, those: impl Iterator<Item = Range<usize>>) {
+        self.file.expect(those.flat_map(|r| [(self.at[0], MIDDLE), (self.at[1], self.wide)].map(|(at, one)| at + r.start * one..at + r.end * one)));
     }
     /// The middle as numbers, as good as its bits allow.
     pub fn numbers(&self, i: usize) -> Vec<f32> {
@@ -140,6 +146,7 @@ pub struct Part {
     wide: usize,
     more: usize,
     file: Mmap,
+    ahead: Ahead,
     path: PathBuf,
     /// A bit for each row that is gone, after a count of them.
     gone: MmapMut,
@@ -164,14 +171,16 @@ pub fn gone_name(number: u32) -> String {
 impl Part {
     pub fn open(dir: &Path, number: u32, stamp: u64, shape: Shape) -> Result<Part> {
         let path = dir.join(name(number));
-        let file = unsafe { Mmap::map(&File::open(&path).with_context(|| format!("cannot open {}", path.display()))?)? };
+        let from = File::open(&path).with_context(|| format!("cannot open {}", path.display()))?;
+        let file = unsafe { Mmap::map(&from)? };
+        let ahead = Ahead::new(from, file.as_ptr());
         ensure!(file.len() >= std::mem::size_of::<Head>(), "{} is cut off", path.display());
         let head = cast::<Head>(&file[..std::mem::size_of::<Head>()])[0];
         ensure!(head.magic == MAGIC && head.stamp == stamp && head.size == file.len() as u64, "{} is not whole", path.display());
         let gone = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(gone_name(number)))?;
         gone.set_len(8 + head.rows.div_ceil(64) * 8)?;
         let wide = shape.layer();
-        Ok(Part { number, head, wide, more: wide * (shape.bits - 1), file, path, gone: unsafe { MmapMut::map_mut(&gone)? } })
+        Ok(Part { number, head, wide, more: wide * (shape.bits - 1), file, ahead, path, gone: unsafe { MmapMut::map_mut(&gone)? } })
     }
 
     pub fn rows(&self) -> usize {
@@ -181,12 +190,23 @@ impl Part {
     pub fn len(&self) -> usize {
         self.rows().saturating_sub(self.gone()[0].load(Ordering::Relaxed) as usize)
     }
-    fn section(&self, which: usize, from: usize, len: usize) -> &[u8] {
+    /// Where some of a section is in the file.
+    fn place(&self, which: usize, from: usize, len: usize) -> Range<usize> {
         let at = self.head.at[which] as usize + from;
-        &self.file[at..at + len]
+        at..at + len
+    }
+    fn section(&self, which: usize, from: usize, len: usize) -> &[u8] {
+        &self.file[self.place(which, from, len)]
     }
     fn middles(&self, which: usize, n: usize) -> Middles<'_> {
-        Middles { each: cast(self.section(which, 0, (n + 1) * MIDDLE)), first: self.section(which + 1, 0, n * self.wide), rest: self.section(which + 2, 0, n * self.wide * (MIDDLE_BITS - 1)), wide: self.wide }
+        Middles {
+            each: cast(self.section(which, 0, (n + 1) * MIDDLE)),
+            first: self.section(which + 1, 0, n * self.wide),
+            rest: self.section(which + 2, 0, n * self.wide * (MIDDLE_BITS - 1)),
+            wide: self.wide,
+            at: [which, which + 1].map(|w| self.head.at[w] as usize),
+            file: &self.ahead,
+        }
     }
     pub fn lists(&self) -> Middles<'_> {
         self.middles(LISTS, self.head.lists as usize)
@@ -200,16 +220,21 @@ impl Part {
         [(h.text_rows, h.rows), (h.text_lists, h.lists), (h.text_groups, h.groups)].map(|(texts, all)| if picture { texts as usize..all as usize } else { 0..texts as usize })
     }
 
-    /// What the rows of a list are, and their first layers.
-    fn firsts(&self, rows: Range<usize>) -> (&[Row], &[u8]) {
-        let n = rows.len();
-        let b = self.section(ROWS, rows.start * (ROW + self.wide), n * (ROW + self.wide));
-        (cast(&b[..n * ROW]), &b[n * ROW..])
+    /// Where all of a list is.
+    fn all_of(&self, rows: &Range<usize>) -> Range<usize> {
+        let one = ROW + self.wide + self.more;
+        self.place(ROWS, rows.start * one, rows.len() * one)
+    }
+    /// These lists will be looked at soon.
+    pub fn expect(&self, lists: impl Iterator<Item = usize>) {
+        let all = self.lists();
+        self.ahead.expect(lists.map(|l| self.all_of(&all.of(l))));
     }
     pub fn list(&self, l: usize) -> Block<'_> {
         let rows = self.lists().of(l);
-        let (each, first) = self.firsts(rows.clone());
-        Block { rows: each, first, rest: self.section(REST, rows.start * self.more, rows.len() * self.more), of: Some((self, rows.start)) }
+        let (each, layers) = self.file[self.all_of(&rows)].split_at(rows.len() * ROW);
+        let (first, rest) = layers.split_at(rows.len() * self.wide);
+        Block { rows: cast(each), first, rest, of: Some((self, rows.start)) }
     }
     /// The list that has a row, and at which place.
     pub fn having(&self, row: usize) -> (Block<'_>, usize) {
@@ -223,7 +248,10 @@ impl Part {
         let n = super::sampled(of.len());
         let (before, all) = (if picture { super::sampled(of.start) } else { 0 }, super::sampled(self.of(false)[0].len()) + super::sampled(self.of(true)[0].len()));
         let one = self.wide + self.more;
-        (cast(self.section(SOME, before * ROW, n * ROW)), self.section(SOME, all * ROW + before * one, n * one))
+        let both = [(before * ROW, n * ROW), (all * ROW + before * one, n * one)].map(|(from, len)| self.place(SOME, from, len));
+        self.ahead.expect(both.iter().cloned());
+        let [rows, layers] = both.map(|b| &self.file[b]);
+        (cast(rows), layers)
     }
 
     // ---- what is gone
