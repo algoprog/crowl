@@ -2,6 +2,7 @@
 //! cargo run --release -p crowl-core --example scale -- fill SET_DIR INDEX_DIR ROWS
 //! cargo run --release -p crowl-core --example scale -- tidy SET_DIR INDEX_DIR
 //! cargo run --release -p crowl-core --example scale -- ask SET_DIR INDEX_DIR [QUESTIONS] [settings as JSON]
+//! When ROWS are more than the set has, the others are put together from two of its passages each.
 //! SET_DIR holds corpus.jsonl, queries.jsonl and qrels/test.tsv as BEIR has them, docs.ids and queries.ids, and the
 //! vectors one after the other as half floats, docs.f16 and queries.f16 (docs/bench/README.md says where from).
 
@@ -28,6 +29,49 @@ impl Floats {
     }
     fn row(&self, i: usize) -> Vec<f32> {
         self.all[i * self.dims * 2..(i + 1) * self.dims * 2].chunks_exact(2).map(|x| f16::from_le_bytes([x[0], x[1]]).to_f32()).collect()
+    }
+}
+
+/// The passages of a set, and beyond them as many as are wanted, each put together from two of the set.
+struct Passages {
+    all: memmap2::Mmap,
+    /// Where each begins.
+    at: Vec<usize>,
+    vectors: Floats,
+}
+impl Passages {
+    fn open(set: &str) -> anyhow::Result<Passages> {
+        let all = unsafe { memmap2::Mmap::map(&std::fs::File::open(format!("{set}/corpus.jsonl"))?)? };
+        let mut at = vec![0];
+        at.extend(all.iter().enumerate().filter(|(_, b)| **b == b'\n').map(|(i, _)| i + 1).filter(|i| *i < all.len()));
+        Ok(Passages { vectors: Floats::open(&format!("{set}/docs.f16"), at.len())?, all, at })
+    }
+    fn of(&self, i: usize) -> (usize, Option<usize>) {
+        let n = self.at.len();
+        (i % n, (i >= n).then(|| hash64(&["other", &i.to_string()]) as usize % n))
+    }
+    fn one(&self, i: usize) -> anyhow::Result<[String; 2]> {
+        let d: Value = serde_json::Deserializer::from_slice(&self.all[self.at[i]..]).into_iter().next().unwrap_or(Ok(Value::Null))?;
+        Ok(["title", "text"].map(|k| d[k].as_str().unwrap_or_default().to_string()))
+    }
+    fn title_and_text(&self, i: usize) -> anyhow::Result<[String; 2]> {
+        let (a, b) = self.of(i);
+        let [title, mut text] = self.one(a)?;
+        if let Some(b) = b {
+            let half = |t: &str| t[..t.len() / 2 + (t.len() / 2..t.len()).take_while(|i| !t.is_char_boundary(*i)).count()].rfind(' ').unwrap_or(0);
+            text.truncate(half(&text));
+            let other = self.one(b)?[1].clone();
+            text += &other[half(&other)..];
+        }
+        Ok([title, text])
+    }
+    fn vector(&self, i: usize) -> Vec<f32> {
+        let (a, b) = self.of(i);
+        let mut v = self.vectors.row(a);
+        if let Some(b) = b {
+            v.iter_mut().zip(self.vectors.row(b)).for_each(|(x, y)| *x = 0.6 * *x + 0.4 * y);
+        }
+        v
     }
 }
 
@@ -76,23 +120,21 @@ fn name(of: u64) -> String {
 
 fn fill(set: &str, dir: &Path, rows: usize) -> anyhow::Result<()> {
     let ix = Index::open(dir, Config::default())?;
-    let docs = Floats::open(&format!("{set}/docs.f16"), BufReader::new(std::fs::File::open(format!("{set}/docs.ids"))?).lines().count())?;
-    ix.set_model("test", docs.dims)?;
+    let docs = Passages::open(set)?;
+    ix.set_model("test", docs.vectors.dims)?;
     let sources = [ix.source("files", "Files")?, ix.source("mail", "Mail")?, ix.source("notes", "Notes")?];
     let (t, start) = (Instant::now(), now());
-    let from = ix.items();
-    for (i, l) in BufReader::new(std::fs::File::open(format!("{set}/corpus.jsonl"))?).lines().enumerate().take(rows).skip(from) {
-        let d: Value = serde_json::from_str(&l?)?;
-        let s = |k: &str| d[k].as_str().unwrap_or_default().to_string();
+    for i in ix.items()..rows {
+        let [title, text] = docs.title_and_text(i)?;
         let h = hash64(&[&i.to_string()]);
         let (kind, src) = [(Kind::Document, 0), (Kind::Document, 0), (Kind::Document, 0), (Kind::Mail, 1), (Kind::Note, 2)][(h % 5) as usize];
-        let mut f = Found::new(kind, i.to_string(), s("title"));
+        let mut f = Found::new(kind, i.to_string(), title);
         f.place = name(h >> 8 & 0x7ff);
         f.author = format!("{} {}", name(h >> 20 & 0x3f), name(h >> 26 & 0x1f));
         f.people = vec![f.author.clone()];
         // over ten years, more of the last ones
         f.modified = Some(start - (((h >> 32) as f64 / u32::MAX as f64).powi(2) * 3650.0 * 86_400_000.0) as i64);
-        f.parts = vec![Part::text(s("text"))];
+        f.parts = vec![Part::text(text)];
         ix.put(sources[src], 1, f)?;
         if i % 100_000 == 99_999 {
             println!("{} kept, {:.0} s", i + 1, t.elapsed().as_secs_f32());
@@ -116,7 +158,7 @@ fn fill(set: &str, dir: &Path, rows: usize) -> anyhow::Result<()> {
             break;
         }
         learned += todo.len();
-        ix.embedded(ix.turn(), &todo.iter().map(|t| (t.chunk.id, t.item.id, false, t.item.ext.parse().ok().map(|i: usize| docs.row(i)))).collect::<Vec<_>>())?;
+        ix.embedded(ix.turn(), &todo.iter().map(|t| (t.chunk.id, t.item.id, false, t.item.ext.parse().ok().map(|i| docs.vector(i)))).collect::<Vec<_>>())?;
     }
     println!("kept in {:.0} s, {words} worded in {:.0} s ({:.2} million cycles each), {learned} learned in {:.0} s · {}", kept.as_secs_f32(), worded.as_secs_f32(), w / words.max(1) as f64, (t.elapsed() - worded - kept).as_secs_f32(), memory());
     let t = Instant::now();

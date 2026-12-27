@@ -8,43 +8,42 @@ use std::ops::Range;
 
 /// A mapped file, of which places can be asked for before they are looked at.
 pub struct Ahead {
-    // here the system takes such advice for a mapping too, but waits for one place before it goes on to the next
+    /// Where the file lies in memory.
+    from: usize,
     #[cfg(target_os = "macos")]
     file: File,
-    /// Where the file lies in memory.
-    #[cfg(not(target_os = "macos"))]
-    from: usize,
 }
 
 impl Ahead {
     /// `from`: where all of the file is mapped. It has to stay so while anything is asked for.
-    #[expect(unused_variables, reason = "a system wants the one or the other")]
     pub fn new(file: File, from: *const u8) -> Ahead {
+        #[cfg(not(target_os = "macos"))]
+        drop(file);
         Ahead {
+            from: from as usize,
             #[cfg(target_os = "macos")]
             file,
-            #[cfg(not(target_os = "macos"))]
-            from: from as usize,
         }
     }
 
     /// These places in the file will be looked at soon.
-    #[cfg(target_os = "macos")]
-    pub fn expect(&self, places: impl Iterator<Item = Range<usize>>) {
-        use std::os::fd::AsRawFd;
-        for p in places {
-            let place = libc::radvisory { ra_offset: p.start as i64, ra_count: p.len().min(i32::MAX as usize) as i32 };
-            unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_RDADVISE, &place) };
-        }
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     pub fn expect(&self, places: impl Iterator<Item = Range<usize>>) {
         use std::sync::OnceLock;
         static PAGE: OnceLock<usize> = OnceLock::new();
         let page = *PAGE.get_or_init(|| usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096).max(1));
         for p in places {
-            let from = (self.from + p.start) / page * page;
-            unsafe { libc::madvise(from as *mut _, self.from + p.end - from, libc::MADV_WILLNEED) };
+            let (from, to) = ((self.from + p.start) / page * page, self.from + p.end);
+            // of a mapping macOS brings one page while the caller goes on, but of several it waits for the disk. Asked
+            // for by the file it does not, but there threads that ask at the same time wait for each other
+            #[cfg(target_os = "macos")]
+            if to - from > page {
+                use std::os::fd::AsRawFd;
+                let place = libc::radvisory { ra_offset: p.start as i64, ra_count: p.len().min(i32::MAX as usize) as i32 };
+                unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_RDADVISE, &place) };
+                continue;
+            }
+            unsafe { libc::madvise(from as *mut _, to - from, libc::MADV_WILLNEED) };
         }
     }
     #[cfg(windows)]
