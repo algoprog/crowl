@@ -15,18 +15,21 @@ use crate::lexical::Meant;
 use crate::md;
 use crate::model::{Item, Kind, Millis};
 use crate::query::{HintKind, Query, is_of};
-use crate::store::{Brief, PINNED, STARRED};
+use crate::facts::{Brief, OPENED, OPENING, PINNED, STARRED, UNDATED, USED, Zone};
 use crate::vectors::Spread;
 use crate::words::Words;
 
 const DAY: f32 = 86_400_000.0;
 
-/// The ranking settings, ready to use.
+/// The ranking settings, ready to use for some time.
 pub struct Lifts {
     r: Ranking,
+    now: Millis,
     sources: Vec<f32>,
     kinds: Vec<f32>,
     half_life: Vec<f32>,
+    /// The most of those sources that share a bit in what is told of many items together.
+    shared: [f32; 32],
 }
 
 /// A weight of 0 to 2 as a lift: 1 changes nothing.
@@ -36,15 +39,20 @@ fn as_lift(w: f32) -> f32 {
 
 impl Lifts {
     /// `sources`: the ids of the sources, by their number.
-    pub fn new(r: &Ranking, sources: &[(u16, String)]) -> Lifts {
+    pub fn new(r: &Ranking, sources: &[(u16, String)], now: Millis) -> Lifts {
         let mut by = vec![0.0; sources.iter().map(|s| s.0 as usize + 1).max().unwrap_or(0)];
         for (n, id) in sources {
             // "browser:chrome" also goes by "browser"
             let w = r.sources.get(id).or_else(|| r.sources.get(id.split(':').next().unwrap_or(id)));
             by[*n as usize] = w.map_or(0.0, |w| as_lift(*w));
         }
+        // a source that came since then counts as usual
+        let mut shared = [0f32; 32];
+        by.iter().enumerate().for_each(|(n, l)| shared[n & 31] = shared[n & 31].max(*l));
         let other = r.half_life_days.get("other").copied().unwrap_or(180.0);
         Lifts {
+            now,
+            shared,
             sources: by,
             kinds: Kind::ALL.iter().map(|k| r.kinds.get(k.id()).or_else(|| r.kinds.get(k.group().id())).map_or(0.0, |w| as_lift(*w))).collect(),
             half_life: Kind::ALL.iter().map(|k| r.half_life_days.get(k.id()).copied().unwrap_or(other).max(0.1)).collect(),
@@ -53,8 +61,11 @@ impl Lifts {
     }
 
     /// What an item is lifted by whatever is asked, as a power of e.
-    pub fn standing(&self, b: &Brief, now: Millis) -> f32 {
-        let mut s = self.r.used * 0.32 * use_of(b, now) + self.r.fresh * 0.24 * self.newness(b, now);
+    pub fn standing(&self, b: &Brief) -> f32 {
+        let mut s = self.r.fresh * 0.24 * newness((self.now - b.date()).abs(), self.half_life.get(b.kind as usize).copied().unwrap_or(180.0));
+        if b.uses > 0 || b.opens > 0 {
+            s += self.r.used * 0.32 * much(use_of(b, self.now));
+        }
         if b.flags & PINNED != 0 {
             s += self.r.pinned * 0.4;
         }
@@ -64,18 +75,37 @@ impl Lifts {
         s + self.sources.get(b.src as usize).copied().unwrap_or(0.0) + self.kinds.get(b.kind as usize).copied().unwrap_or(0.0)
     }
 
-    fn newness(&self, b: &Brief, now: Millis) -> f32 {
-        // what is to come soon is as new as what was lately
-        let age = (now - b.date()).abs() as f32 / DAY;
-        0.5f32.powf(age / self.half_life.get(b.kind as usize).copied().unwrap_or(180.0))
+    /// No item of this zone is lifted more.
+    pub fn most(&self, z: &Zone) -> f32 {
+        let of_kinds = |all: &[f32], other: f32| (0..32).filter(|k| z.kinds >> k & 1 == 1).map(|k| all.get(k).copied().unwrap_or(other)).fold(f32::MIN, f32::max);
+        let age = if z.newest() <= self.now { self.now - z.newest() } else { (z.oldest() - self.now).max(0) };
+        // a weight below 0 lifts none
+        [
+            self.r.fresh * 0.24 * newness(age, of_kinds(&self.half_life, 180.0)),
+            self.r.used * 0.32 * much(z.uses(self.now)),
+            if z.flags & PINNED != 0 { self.r.pinned * 0.4 } else { 0.0 },
+            if z.flags & STARRED != 0 { self.r.pinned * 0.12 } else { 0.0 },
+        ]
+        .iter()
+        .map(|l| l.max(0.0))
+        .sum::<f32>()
+            + (0..32).filter(|s| z.sources >> s & 1 == 1).map(|s| self.shared[s]).fold(f32::MIN, f32::max)
+            + of_kinds(&self.kinds, 0.0)
     }
 }
 
-/// How much something is used, 0 to about 1: often counts less and less, and all of it fades.
+/// 1 for what is of now, whether it is past or to come, and half of it after so many days.
+fn newness(age: Millis, half_life: f32) -> f32 {
+    0.5f32.powf(age as f32 / DAY / half_life)
+}
+/// How often something was used, where each time fades.
 fn use_of(b: &Brief, now: Millis) -> f32 {
-    let fade = |at: Millis, days: f32| if at == 0 { 0.4 } else { 0.5f32.powf((now - at).max(0) as f32 / DAY / days) };
-    let n = b.uses as f32 * fade(b.used(), 30.0) + 3.0 * b.opens as f32 * fade(b.opened(), 45.0);
-    ((1.0 + n).ln() / 61f32.ln()).min(1.2)
+    let fade = |at: Millis, days: f32| if at == 0 { UNDATED } else { newness((now - at).max(0), days) };
+    b.uses as f32 * fade(b.used(), USED) + OPENING * b.opens as f32 * fade(b.opened(), OPENED)
+}
+/// How much that is, 0 to about 1: often counts less and less.
+fn much(uses: f32) -> f32 {
+    ((1.0 + uses).ln() / 61f32.ln()).min(1.2)
 }
 
 /// Why something is where it is, for people.
@@ -546,17 +576,17 @@ mod tests {
     #[test]
     fn use_and_newness_lift_within_limits() {
         let now = crate::model::now();
-        let l = Lifts::new(&Ranking::default(), &[(1, "files".into()), (2, "slack".into())]);
+        let l = Lifts::new(&Ranking::default(), &[(1, "files".into()), (2, "slack".into())], now);
         let day = 86_400_000;
         let b = |uses, used, date| Brief::new(Kind::Document, 1, 0, date, uses, used, 0, 0);
-        let (old, new, used) = (l.standing(&b(0, 0, now - 900 * day), now), l.standing(&b(0, 0, now), now), l.standing(&b(40, now - day, now - 900 * day), now));
+        let (old, new, used) = (l.standing(&b(0, 0, now - 900 * day)), l.standing(&b(0, 0, now)), l.standing(&b(40, now - day, now - 900 * day)));
         assert!(old < new && old < used && used < 0.5 && new < 0.3);
         let mut r = Ranking::default();
         r.sources.insert("slack".into(), 0.0);
         r.kinds.insert("document".into(), 2.0);
-        let l = Lifts::new(&r, &[(1, "files".into()), (2, "slack".into())]);
-        assert!(l.standing(&b(0, 0, 0), now) > 0.4);
-        assert!(l.standing(&Brief::new(Kind::Message, 2, 0, now, 0, 0, 0, 0), now) < -1.0);
+        let l = Lifts::new(&r, &[(1, "files".into()), (2, "slack".into())], now);
+        assert!(l.standing(&b(0, 0, 0)) > 0.4);
+        assert!(l.standing(&Brief::new(Kind::Message, 2, 0, now, 0, 0, 0, 0)) < -1.0);
     }
 
     #[test]

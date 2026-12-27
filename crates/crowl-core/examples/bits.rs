@@ -3,7 +3,7 @@
 //! SET_DIR has qrels/test.tsv; VEC_DIR has docs.f32, docs.ids, queries.f32, queries.ids (crowl-embed's example "corpus").
 use std::collections::HashMap;
 
-use crowl_core::vectors::{New, Shape, Vectors};
+use crowl_core::vectors::{New, Only, Shape, Vectors};
 use rayon::prelude::*;
 
 fn main() -> anyhow::Result<()> {
@@ -52,9 +52,9 @@ fn main() -> anyhow::Result<()> {
         for (bits, turned, quick) in [(8, true, false), (4, true, false), (4, true, true), (4, false, false), (3, true, false), (2, true, false), (2, true, true), (2, false, false), (1, true, false), (1, false, false)] {
             if (bits == 8 || bits == 3 || !turned) && dims != 768 { continue }
             let shape = Shape { dims, bits, turned };
-            let (v, _) = Vectors::open(&tmp, "x", shape)?;
-            v.put(&docs.chunks_exact(full).enumerate().map(|(i, x)| New { chunk: i as u64 + 1, item: i as u32, picture: false, vector: x }).collect::<Vec<_>>())?;
-            let f: Vec<Vec<usize>> = queries.chunks_exact(full).map(|q| v.search(q, 100, quick, &|_| true).texts.iter().map(|h| h.item as usize).collect()).collect();
+            let (v, _) = Vectors::open(&tmp, "x", shape, &|_| (0, 0))?;
+            v.put(&docs.chunks_exact(full).enumerate().map(|(i, x)| New { chunk: i as u64 + 1, item: i as u32, picture: false, src: 0, kind: 0, vector: x }).collect::<Vec<_>>())?;
+            let f: Vec<Vec<usize>> = queries.chunks_exact(full).map(|q| v.search(q, 100, quick, &Only::ALL).texts.iter().map(|h| h.item as usize).collect()).collect();
             println!("{:28} {:>7} {:>9.4} {:>8.4} {:>8.4}", format!("{dims} x {bits} bits{}{}", if turned { "" } else { ", not turned" }, if quick { ", quick" } else { "" }), shape.bytes(), ndcg(&f), same(&f, 10), same(&f, 100));
             drop(v);
         }

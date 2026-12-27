@@ -3,9 +3,12 @@
 //!
 //! It is kept small: texts are packed with a learned dictionary, an item is found by a number made from its name
 //! instead of a second copy of the name, and an address that is also the name is kept once.
+//!
+//! It may hold very much. So whatever is asked often is found by an index or counted as it changes, and what has to go
+//! through everything does so in steps, each of which counts.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, ensure};
 use parking_lot::Mutex;
@@ -14,6 +17,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, param
 use serde_json::{Map, Value};
 
 use crate::chunk::Piece;
+use crate::facts::{Brief, LOOKS, PINNED, STARRED};
 use crate::model::{Chunk, Found, Item, Kind, Media, Millis, hash64, now};
 use crate::pack::{Pack, Reader};
 
@@ -47,7 +51,7 @@ CREATE TABLE IF NOT EXISTS items (
   scan INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS items_src ON items (src);
-CREATE INDEX IF NOT EXISTS items_labelled ON items (labelled) WHERE labelled = 0;
+CREATE INDEX IF NOT EXISTS items_to_label ON items (max(ifnull(used, 0), ifnull(opened, 0), added)) WHERE labelled = 0;
 CREATE TABLE IF NOT EXISTS chunks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   item INTEGER NOT NULL,
@@ -61,8 +65,8 @@ CREATE TABLE IF NOT EXISTS chunks (
 );
 CREATE INDEX IF NOT EXISTS chunks_item ON chunks (item, ord);
 CREATE INDEX IF NOT EXISTS chunks_due ON chunks (media IS NOT NULL, state) WHERE state < 1;
-DROP INDEX IF EXISTS chunks_todo;
 CREATE INDEX IF NOT EXISTS chunks_media ON chunks (item) WHERE media IS NOT NULL;
+CREATE INDEX IF NOT EXISTS chunks_kept ON chunks (media) WHERE media >= 'kept:' AND media < 'kept;';
 CREATE TABLE IF NOT EXISTS to_words (item INTEGER PRIMARY KEY, n INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS sources (
   id INTEGER PRIMARY KEY,
@@ -81,13 +85,55 @@ CREATE TABLE IF NOT EXISTS picks (
 CREATE TABLE IF NOT EXISTS asked (words TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS dictionaries (id INTEGER PRIMARY KEY, data BLOB NOT NULL);
+
+CREATE TABLE IF NOT EXISTS tally (src INTEGER NOT NULL, kind INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (src, kind)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS totals (id INTEGER PRIMARY KEY, passages INTEGER NOT NULL, waiting INTEGER NOT NULL, words INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS to_facts (item INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS to_vectors (chunk INTEGER PRIMARY KEY, gone INTEGER NOT NULL);
+
+CREATE TRIGGER IF NOT EXISTS item_came AFTER INSERT ON items BEGIN
+  INSERT INTO tally VALUES (new.src, new.kind, 1) ON CONFLICT DO UPDATE SET n = n + 1;
+  INSERT OR IGNORE INTO to_facts VALUES (new.id);
+END;
+CREATE TRIGGER IF NOT EXISTS item_went AFTER DELETE ON items BEGIN
+  UPDATE tally SET n = n - 1 WHERE src = old.src AND kind = old.kind;
+  INSERT OR IGNORE INTO to_facts VALUES (old.id);
+END;
+CREATE TRIGGER IF NOT EXISTS item_changed AFTER UPDATE OF kind, created, modified, uses, used, opens, opened, starred, pinned ON items BEGIN
+  INSERT OR IGNORE INTO to_facts VALUES (new.id);
+END;
+CREATE TRIGGER IF NOT EXISTS item_other AFTER UPDATE OF kind ON items WHEN new.kind <> old.kind BEGIN
+  UPDATE tally SET n = n - 1 WHERE src = old.src AND kind = old.kind;
+  INSERT INTO tally VALUES (new.src, new.kind, 1) ON CONFLICT DO UPDATE SET n = n + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS passage_came AFTER INSERT ON chunks BEGIN
+  UPDATE totals SET passages = passages + 1, waiting = waiting + (new.state < 1);
+END;
+CREATE TRIGGER IF NOT EXISTS passage_went AFTER DELETE ON chunks BEGIN
+  UPDATE totals SET passages = passages - 1, waiting = waiting - (old.state < 1);
+  INSERT OR REPLACE INTO to_vectors SELECT old.id, 1 WHERE old.state < 2;
+END;
+CREATE TRIGGER IF NOT EXISTS passage_learned AFTER UPDATE OF state ON chunks WHEN old.state = 1 OR (old.state < 1) <> (new.state < 1) BEGIN
+  UPDATE totals SET waiting = waiting + (new.state < 1) - (old.state < 1);
+  INSERT OR REPLACE INTO to_vectors SELECT new.id, new.state <> 1 WHERE new.state > 0;
+END;
+CREATE TRIGGER IF NOT EXISTS words_wait AFTER INSERT ON to_words BEGIN UPDATE totals SET words = words + 1; END;
+CREATE TRIGGER IF NOT EXISTS words_done AFTER DELETE ON to_words BEGIN UPDATE totals SET words = words - 1; END;
+";
+/// What the database counts and notes by itself from this form on is counted once for one that did not.
+const COUNT: &str = "
+DROP INDEX IF EXISTS items_labelled;
+DROP INDEX IF EXISTS chunks_todo;
+DELETE FROM tally;
+INSERT INTO tally SELECT src, kind, count(*) FROM items GROUP BY 1, 2;
+INSERT OR REPLACE INTO totals SELECT 1, (SELECT count(*) FROM chunks), (SELECT count(*) FROM chunks WHERE state < 1), (SELECT count(*) FROM to_words);
 ";
 
 /// Notes that the words of an item are to be written again. Each change counts, so that one which comes in while they
 /// are being written is not taken for written.
 const TO_WORDS: &str = "INSERT INTO to_words (item) VALUES (?1) ON CONFLICT DO UPDATE SET n = n + 1";
 /// The form of the tables, kept with them.
-const FORM: i32 = 1;
+const FORM: i32 = 2;
 
 // What became of a passage's vector (`chunks.state`). Below 1 it waits.
 const WAITS: u8 = 0;
@@ -97,14 +143,31 @@ const CANNOT: u8 = 2;
 const LEFT: u8 = 3;
 /// The same, said by whoever handed it in: it stays so whatever the settings say.
 const WORDS_ONLY: u8 = 4;
+macro_rules! turn {
+    () => {
+        "(SELECT min(ifnull(nullif(max(ifnull(i.modified, 0), ifnull(i.created, 0), ifnull(i.used, 0)), 0), i.added) / 60000, 134217727) FROM items i WHERE i.id = chunks.item) - 134217728 * CASE WHEN chunks.ord = 0 OR chunks.place = 'overview' THEN 1 ELSE 2 END"
+    };
+}
 /// When it is a passage's turn, highest first: the beginning and the overview of each item, so that all can soon be
 /// found by what they are about, and then the rest; each time what was changed or used last comes first. In minutes
 /// before the year 2225.
-const TURN: &str = "(SELECT min(ifnull(nullif(max(ifnull(i.modified, 0), ifnull(i.created, 0), ifnull(i.used, 0)), 0), i.added) / 60000, 134217727) FROM items i WHERE i.id = chunks.item) - 134217728 * CASE WHEN chunks.ord = 0 OR chunks.place = 'overview' THEN 1 ELSE 2 END";
+const TURN: &str = turn!();
+const EMBED_AGAIN: &str = concat!("UPDATE chunks SET state = ", turn!(), " WHERE state IN (1, 2) AND id > ?1 AND id <= ?2");
+
+/// A file of so many bytes is not written anew as a whole.
+const LARGE: u64 = 4 << 30;
+
+/// What sometimes has to be done to everything, for items or passages from one number to another.
+const AGAIN: [(&str, &str); 3] = [
+    ("words again", "INSERT INTO to_words (item) SELECT id FROM items WHERE id > ?1 AND id <= ?2 ON CONFLICT DO UPDATE SET n = n + 1"),
+    ("label again", "UPDATE items SET labelled = 0 WHERE labelled <> 3 AND id > ?1 AND id <= ?2"),
+    ("embed again", EMBED_AGAIN),
+];
 
 pub struct Store {
     write: Mutex<Connection>,
     read: Vec<Mutex<Connection>>,
+    turn: AtomicUsize,
     pack: Pack,
     damaged: AtomicBool,
 }
@@ -130,55 +193,6 @@ pub struct PutDone {
 pub struct Todo {
     pub chunk: Chunk,
     pub item: Item,
-}
-
-/// The little about each item that ordering needs. All of them are kept in memory, so it is packed: 20 bytes, with
-/// times in minutes.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Brief {
-    pub kind: u8,
-    pub flags: u8,
-    pub src: u16,
-    date: i32,
-    used: u32,
-    opened: u32,
-    pub uses: u16,
-    pub opens: u16,
-}
-pub const STARRED: u8 = 1;
-pub const PINNED: u8 = 2;
-/// There is such an item.
-pub const LIVE: u8 = 4;
-/// There is a picture of it: a photo, a page that was looked at, a picture in it.
-pub const LOOKS: u8 = 8;
-const MINUTE: Millis = 60_000;
-
-impl Brief {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(kind: Kind, src: u16, flags: u8, date: Millis, uses: u32, used: Millis, opens: u32, opened: Millis) -> Brief {
-        Brief {
-            kind: kind as u8,
-            flags: flags | LIVE,
-            src,
-            date: (date / MINUTE).clamp(i32::MIN as i64, i32::MAX as i64) as i32,
-            used: (used / MINUTE).clamp(0, u32::MAX as i64) as u32,
-            opened: (opened / MINUTE).clamp(0, u32::MAX as i64) as u32,
-            uses: uses.min(u16::MAX as u32) as u16,
-            opens: opens.min(u16::MAX as u32) as u16,
-        }
-    }
-    pub fn live(&self) -> bool {
-        self.flags & LIVE != 0
-    }
-    pub fn date(&self) -> Millis {
-        self.date as Millis * MINUTE
-    }
-    pub fn used(&self) -> Millis {
-        self.used as Millis * MINUTE
-    }
-    pub fn opened(&self) -> Millis {
-        self.opened as Millis * MINUTE
-    }
 }
 
 fn join(v: &[String]) -> String {
@@ -233,7 +247,7 @@ pub fn damaged(e: &anyhow::Error) -> bool {
 impl Store {
     pub fn open(file: &Path) -> Result<Store> {
         let set = |c: &Connection| -> Result<()> {
-            c.execute_batch(" PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA mmap_size = 1073741824; PRAGMA cache_size = -16384; PRAGMA busy_timeout = 8000; PRAGMA wal_autocheckpoint = 256;")?;
+            c.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA mmap_size = 2147418112; PRAGMA cache_size = -8192; PRAGMA busy_timeout = 8000; PRAGMA wal_autocheckpoint = 256;")?;
             c.set_prepared_statement_cache_capacity(64);
             Ok(())
         };
@@ -243,9 +257,9 @@ impl Store {
         set(&write)?;
         let form: i32 = write.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(form <= FORM, "This index was made by a newer Crowl. Update Crowl to go on with it.");
-        write.execute_batch(SCHEMA)?;
-        write.pragma_update(None, "user_version", FORM)?;
-        let read = (0..4)
+        write.execute_batch(&format!("BEGIN; {SCHEMA} {} PRAGMA user_version = {FORM}; COMMIT;", if form < FORM { COUNT } else { "" })).inspect_err(|_| _ = write.execute_batch("ROLLBACK;"))?;
+        // as many as can look something up at once
+        let read = (0..std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(4, 16))
             .map(|_| {
                 let c = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
                 set(&c)?;
@@ -257,7 +271,11 @@ impl Store {
             let (id, data) = d?;
             pack.add(id, zstd::decode_all(&data[..])?);
         }
-        Ok(Store { write: Mutex::new(write), read, pack, damaged: AtomicBool::new(false) })
+        let s = Store { write: Mutex::new(write), read, turn: AtomicUsize::new(0), pack, damaged: AtomicBool::new(false) };
+        for (what, _) in AGAIN {
+            s.go_on_with(what)?;
+        }
+        Ok(s)
     }
 
     /// Whether every page of the file is as it should be. Reads all of it.
@@ -282,7 +300,7 @@ impl Store {
                 return self.heed(f(&c));
             }
         }
-        self.heed(f(&self.read[0].lock()))
+        self.heed(f(&self.read[self.turn.fetch_add(1, Ordering::Relaxed) % self.read.len()].lock()))
     }
     fn writing<T>(&self, f: impl FnOnce(&Transaction) -> Result<T>) -> Result<T> {
         let mut c = self.write.lock();
@@ -464,35 +482,46 @@ impl Store {
         self.reading(|c| Ok(c.prepare_cached(&format!("SELECT {CHUNK} FROM chunks c WHERE c.item = ?1 AND c.ord >= ?2 ORDER BY c.ord LIMIT ?3"))?.query_map([item, from, most], |r| chunk(r, &mut texts))?.collect::<rusqlite::Result<_>>()?))
     }
 
-    /// The numbers of an item's passages, without reading them.
-    pub fn passages_of(&self, item: u32) -> Result<Vec<u64>> {
-        self.reading(|c| Ok(c.prepare_cached("SELECT id FROM chunks WHERE item = ?1")?.query_map([item], |r| Ok(r.get::<_, i64>(0)? as u64))?.collect::<rusqlite::Result<_>>()?))
-    }
-
-    /// All items in brief, by their number.
-    pub fn briefs(&self) -> Result<Vec<Brief>> {
+    /// The numbers of these items' passages, without reading them. None when there are more than `most`.
+    pub fn passages_of(&self, items: &[u32], most: usize) -> Result<Option<Vec<u64>>> {
         self.reading(|c| {
-            let most: Option<u32> = c.query_row("SELECT max(id) FROM items", [], |r| r.get(0))?;
-            let mut all = vec![Brief::default(); most.map_or(0, |m| m as usize + 1)];
-            let mut q = c.prepare("SELECT id, kind, src, starred, pinned, created, modified, added, uses, ifnull(used, 0), opens, ifnull(opened, 0) FROM items")?;
-            let mut rows = q.query([])?;
-            while let Some(r) = rows.next()? {
-                all[r.get::<_, u32>(0)? as usize] = brief(r, 1)?;
-            }
-            let mut q = c.prepare("SELECT DISTINCT item FROM chunks WHERE media IS NOT NULL")?;
-            let mut rows = q.query([])?;
-            while let Some(r) = rows.next()? {
-                if let Some(b) = all.get_mut(r.get::<_, u32>(0)? as usize) {
-                    b.flags |= LOOKS;
+            let mut q = c.prepare_cached("SELECT id FROM chunks WHERE item = ?1")?;
+            let mut all = vec![];
+            for i in items {
+                let mut rows = q.query([i])?;
+                while let Some(r) = rows.next()? {
+                    all.push(r.get::<_, i64>(0)? as u64);
+                }
+                if all.len() > most {
+                    return Ok(None);
                 }
             }
-            Ok(all)
+            Ok(Some(all))
         })
+    }
+
+    /// Tells of all items in brief, some twice: the second time says it all.
+    pub fn each_brief(&self, tell: &mut dyn FnMut(u32, Brief)) -> Result<()> {
+        self.reading(|c| {
+            const ALL: &str = "SELECT id, kind, src, starred, pinned, created, modified, added, uses, ifnull(used, 0), opens, ifnull(opened, 0) FROM items i";
+            for (which, looks) in [("", 0), (" WHERE EXISTS (SELECT 1 FROM chunks c WHERE c.item = i.id AND c.media IS NOT NULL)", LOOKS)] {
+                let mut q = c.prepare(&format!("{ALL}{which}"))?;
+                let mut rows = q.query([])?;
+                while let Some(r) = rows.next()? {
+                    tell(r.get(0)?, brief(r, 1)?.with(looks));
+                }
+            }
+            Ok(())
+        })
+    }
+    /// The highest number of an item.
+    pub fn last_item(&self) -> Result<u32> {
+        self.reading(|c| Ok(c.query_row("SELECT max(id) FROM items", [], |r| r.get::<_, Option<u32>>(0))?.unwrap_or(0)))
     }
     pub fn brief(&self, id: u32) -> Result<Brief> {
         // through the writer, which has just changed it
         let c = self.write.lock();
-        let b = c.prepare_cached("SELECT kind, src, starred, pinned, created, modified, added, uses, ifnull(used, 0), opens, ifnull(opened, 0), EXISTS (SELECT 1 FROM chunks WHERE item = ?1 AND media IS NOT NULL) FROM items WHERE id = ?1")?.query_row([id], |r| Ok(Brief { flags: brief(r, 0)?.flags | if r.get(11)? { LOOKS } else { 0 }, ..brief(r, 0)? })).optional()?;
+        let b = c.prepare_cached("SELECT kind, src, starred, pinned, created, modified, added, uses, ifnull(used, 0), opens, ifnull(opened, 0), EXISTS (SELECT 1 FROM chunks WHERE item = ?1 AND media IS NOT NULL) FROM items WHERE id = ?1")?.query_row([id], |r| Ok(brief(r, 0)?.with(if r.get(11)? { LOOKS } else { 0 }))).optional()?;
         Ok(b.unwrap_or_default())
     }
 
@@ -504,9 +533,13 @@ impl Store {
     pub fn listed(&self, sql: &str, args: &[String]) -> Result<Vec<Item>> {
         self.reading(|c| Ok(c.prepare(&format!("SELECT {ITEM} FROM items i JOIN sources s ON s.id = i.src WHERE {sql}"))?.query_map(rusqlite::params_from_iter(args), item)?.collect::<rusqlite::Result<_>>()?))
     }
+    /// The same by the source's number.
+    pub fn tally(&self) -> Result<Vec<(u16, u8, usize)>> {
+        self.reading(|c| Ok(c.prepare_cached("SELECT src, kind, n FROM tally WHERE n > 0")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as usize)))?.collect::<rusqlite::Result<_>>()?))
+    }
     /// How many of each source and kind.
     pub fn counts(&self) -> Result<Vec<(String, Kind, u32)>> {
-        self.reading(|c| Ok(c.prepare_cached("SELECT s.name, i.kind, count(*) FROM items i JOIN sources s ON s.id = i.src GROUP BY 1, 2")?.query_map([], |r| Ok((r.get(0)?, Kind::from_u8(r.get(1)?), r.get(2)?)))?.collect::<rusqlite::Result<_>>()?))
+        self.reading(|c| Ok(c.prepare_cached("SELECT s.name, t.kind, t.n FROM tally t JOIN sources s ON s.id = t.src WHERE t.n > 0 ORDER BY 1, 2")?.query_map([], |r| Ok((r.get(0)?, Kind::from_u8(r.get(1)?), r.get(2)?)))?.collect::<rusqlite::Result<_>>()?))
     }
     /// The first picture of an item, for its small picture.
     pub fn media_of(&self, item: u32) -> Result<Option<Media>> {
@@ -516,9 +549,10 @@ impl Store {
     pub fn media_beside(&self, c: &Chunk) -> Result<Option<Media>> {
         self.reading(|db| Ok(db.prepare_cached("SELECT media FROM chunks WHERE item = ?1 AND ord < ?2 AND place = ?3 AND media IS NOT NULL ORDER BY ord DESC LIMIT 1")?.query_row(params![c.item, c.ord, c.place], |r| r.get::<_, String>(0)).optional()?.as_deref().and_then(Media::parse)))
     }
-    /// Media kept by Crowl that some item still uses.
-    pub fn kept_media(&self) -> Result<Vec<String>> {
-        self.reading(|c| Ok(c.prepare("SELECT substr(media, 6) FROM chunks WHERE media LIKE 'kept:%'")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?))
+    /// Whether some item still uses this picture that Crowl keeps.
+    pub fn uses_kept(&self, name: &str) -> Result<bool> {
+        // both ends as in the index `chunks_kept`
+        self.reading(|c| Ok(c.prepare_cached("SELECT EXISTS (SELECT 1 FROM chunks WHERE media = ?1 AND media >= 'kept:' AND media < 'kept;')")?.query_row([Media::Kept(name.into()).code()], |r| r.get(0))?))
     }
 
     // ---- use
@@ -555,7 +589,7 @@ impl Store {
         self.writing(|t| Ok(t.execute("INSERT INTO asked (words, n, at) VALUES (?1, 1, ?2) ON CONFLICT DO UPDATE SET n = n + 1, at = ?2", params![words, now()])?)).map(drop)
     }
     pub fn forget_use(&self) -> Result<()> {
-        self.writing(|t| Ok(t.execute_batch("DELETE FROM picks; DELETE FROM asked; UPDATE items SET opens = 0, opened = NULL;")?))
+        self.writing(|t| Ok(t.execute_batch("DELETE FROM picks; DELETE FROM asked; UPDATE items SET opens = 0, opened = NULL WHERE opens > 0 OR opened IS NOT NULL;")?))
     }
     pub fn pin(&self, id: u32, on: bool) -> Result<()> {
         self.writing(|t| Ok(t.execute("UPDATE items SET pinned = ?2 WHERE id = ?1", params![id, on])?)).map(drop)
@@ -586,7 +620,7 @@ impl Store {
         })
     }
     pub fn label_again(&self) -> Result<()> {
-        self.writing(|t| Ok(t.execute("UPDATE items SET labelled = 0 WHERE labelled <> 3", [])?)).map(drop)
+        self.again("label again")
     }
 
     // ---- what the indexes still have to take in
@@ -615,13 +649,44 @@ impl Store {
         })
     }
     pub fn words_again(&self) -> Result<()> {
-        self.writing(|t| Ok(t.execute_batch("INSERT INTO to_words (item) SELECT id FROM items WHERE true ON CONFLICT DO UPDATE SET n = n + 1")?))
+        self.again("words again")
+    }
+
+    fn again(&self, what: &str) -> Result<()> {
+        self.set(what, "0")?;
+        self.go_on_with(what)
+    }
+    /// Goes on with something that was begun and has to be done to everything. How far it is counts with each step, so
+    /// it is finished also when Crowl was stopped half way.
+    fn go_on_with(&self, what: &str) -> Result<()> {
+        const STEP: i64 = 20_000;
+        let Some((name, sql)) = AGAIN.iter().find(|a| a.0 == what) else { return Ok(()) };
+        let mut at = match self.get(name)? {
+            Some(at) => at.parse::<i64>().unwrap_or(0),
+            None => return Ok(()),
+        };
+        loop {
+            let last: i64 = self.reading(|c| Ok(c.query_row("SELECT max(ifnull((SELECT max(id) FROM items), 0), ifnull((SELECT max(id) FROM chunks), 0))", [], |r| r.get(0))?))?;
+            self.writing(|t| {
+                t.prepare_cached(sql)?.execute([at, at + STEP])?;
+                at += STEP;
+                Ok(if at < last { t.execute("UPDATE kv SET v = ?2 WHERE k = ?1", params![name, at.to_string()])? } else { t.execute("DELETE FROM kv WHERE k = ?1", [name])? })
+            })?;
+            if at >= last {
+                return Ok(());
+            }
+        }
     }
 
     /// What waits for a vector, in its turn: only pictures, only texts, or both.
     pub fn to_embed(&self, most: u32, pictures: Option<bool>) -> Result<Vec<Todo>> {
-        // as in the index `chunks_due`, or SQLite would look through everything
-        let only = pictures.map_or(String::new(), |p| format!("AND (c.media IS NOT NULL) = {}", p as u8));
+        // one after the other, each as in the index `chunks_due`: for both at once SQLite would look through everything
+        let Some(pictures) = pictures else {
+            let (mut texts, pictures) = (self.to_embed(most, Some(false))?, self.to_embed(most, Some(true))?);
+            texts.extend(pictures);
+            return Ok(texts);
+        };
+        let only = format!("AND (c.media IS NOT NULL) = {}", pictures as u8);
         self.reading(|c| {
             let mut texts = self.pack.reader();
             let sql = format!("SELECT {CHUNK}, {ITEM} FROM chunks c JOIN items i ON i.id = c.item JOIN sources s ON s.id = i.src WHERE c.state < 1 {only} ORDER BY c.state DESC, c.id DESC LIMIT ?1");
@@ -662,11 +727,33 @@ impl Store {
         })
     }
     pub fn embed_again(&self) -> Result<()> {
-        self.writing(|t| Ok(t.execute(&format!("UPDATE chunks SET state = {TURN} WHERE state IN ({HAS}, {CANNOT})"), [])?)).map(drop)
+        self.again("embed again")
     }
-    /// Passages said to have a vector.
-    pub fn with_vector(&self) -> Result<Vec<u64>> {
-        self.reading(|c| Ok(c.prepare("SELECT id FROM chunks WHERE state = 1")?.query_map([], |r| r.get::<_, i64>(0))?.map(|r| r.map(|c| c as u64)).collect::<rusqlite::Result<_>>()?))
+    /// The next passages after this one, and which of them are said to have a vector.
+    pub fn with_vector(&self, after: u64, most: u32) -> Result<Vec<(u64, bool)>> {
+        self.reading(|c| Ok(c.prepare_cached("SELECT id, state = 1 FROM chunks WHERE id > ?1 ORDER BY id LIMIT ?2")?.query_map(params![after as i64, most], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?))
+    }
+    /// Those of these passages that are said to have a vector.
+    pub fn having_vector(&self, chunks: &[u64]) -> Result<Vec<u64>> {
+        self.reading(|c| {
+            let mut q = c.prepare_cached("SELECT 1 FROM chunks WHERE id = ?1 AND state = 1")?;
+            Ok(chunks.iter().copied().filter(|c| q.exists([*c as i64]).unwrap_or(false)).collect())
+        })
+    }
+
+    // ---- what lies in files beside the store
+
+    /// Items that changed since what is known of them was last written down for sure.
+    pub fn to_facts(&self, after: i64, most: u32) -> Result<Vec<u32>> {
+        self.reading(|c| Ok(c.prepare_cached("SELECT item FROM to_facts WHERE item > ?1 ORDER BY item LIMIT ?2")?.query_map(params![after, most], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?))
+    }
+    /// Passages that got a vector (false) or were to lose it (true) since the vectors were last written down for sure.
+    pub fn to_vectors(&self, after: u64, most: u32) -> Result<Vec<(u64, bool)>> {
+        self.reading(|c| Ok(c.prepare_cached("SELECT chunk, gone FROM to_vectors WHERE chunk > ?1 ORDER BY chunk LIMIT ?2")?.query_map(params![after as i64, most], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?))
+    }
+    /// They are written down now.
+    pub fn written(&self, vectors: bool) -> Result<()> {
+        self.writing(|t| Ok(t.execute_batch(if vectors { "DELETE FROM to_facts; DELETE FROM to_vectors;" } else { "DELETE FROM to_facts;" })?))
     }
     /// Whether something of an item still waits for a vector.
     pub fn waits(&self, item: u32) -> Result<bool> {
@@ -687,7 +774,8 @@ impl Store {
     }
     /// (all passages, those waiting for a vector, items waiting for their words)
     pub fn waiting(&self) -> Result<(u64, u64, u64)> {
-        self.reading(|c| Ok(c.query_row("SELECT (SELECT count(*) FROM chunks), (SELECT count(*) FROM chunks WHERE state < 1), (SELECT count(*) FROM to_words)", [], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64)))?))
+        let n = |r: &Row, at: usize| Ok::<_, rusqlite::Error>(r.get::<_, i64>(at)?.max(0) as u64);
+        self.reading(|c| Ok(c.prepare_cached("SELECT passages, waiting, words FROM totals")?.query_row([], |r| Ok((n(r, 0)?, n(r, 1)?, n(r, 2)?)))?))
     }
 
     // ---- small things
@@ -703,7 +791,8 @@ impl Store {
         Ok(self.write.lock().execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?)
     }
     pub fn compact(&self) -> Result<()> {
-        self.write.lock().execute_batch("PRAGMA incremental_vacuum; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;")?;
+        // so many pages at once at most: moving them takes a while
+        self.write.lock().execute_batch("PRAGMA incremental_vacuum(50000); PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;")?;
         Ok(())
     }
 
@@ -720,9 +809,15 @@ impl Store {
         let (some, all): (Vec<Chunk>, i64) = {
             let mut texts = self.pack.reader();
             self.reading(|c| {
-                let n: i64 = c.query_row("SELECT count(*) FROM chunks", [], |r| r.get(0))?;
-                let step = (n / 6000).max(1) * (came / n.max(1)).max(1);
-                let some = c.prepare(&format!("SELECT {CHUNK} FROM chunks c WHERE c.id % ?1 = 0 LIMIT 8000"))?.query_map([step], |r| chunk(r, &mut texts))?.collect::<rusqlite::Result<_>>()?;
+                // the next one after so many numbers each time
+                let mut q = c.prepare(&format!("SELECT {CHUNK} FROM chunks c WHERE c.id >= ?1 ORDER BY c.id LIMIT 1"))?;
+                let step = (came / 7000).max(1);
+                let mut some: Vec<Chunk> = vec![];
+                let mut at = 1;
+                while let Some(c) = q.query_row([at], |r| chunk(r, &mut texts)).optional()? {
+                    at = (at + step).max(c.id as i64 + 1);
+                    some.push(c);
+                }
                 Ok((some, c.query_row("SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()", [], |r| r.get(0))?))
             })?
         };
@@ -766,12 +861,16 @@ impl Store {
             at = last;
             self.set("packed", &format!("{now} {at}"))?;
         }
-        // made in a file of its own first: there may be more of it than there is memory
+        // made in a file of its own first: there may be more of it than there is memory. Nothing can be written meanwhile,
+        // so in a very large one the gaps stay until something new fills them
         let c = self.write.lock();
-        if let Err(e) = c.execute_batch("PRAGMA temp_store = FILE; VACUUM;") {
-            tracing::warn!("the gaps in the store stay: {e}");
+        let size: u64 = c.query_row("SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()", [], |r| r.get::<_, i64>(0))? as u64;
+        if size < LARGE {
+            if let Err(e) = c.execute_batch("PRAGMA temp_store = FILE; VACUUM;") {
+                tracing::warn!("the gaps in the store stay: {e}");
+            }
+            c.execute_batch("PRAGMA temp_store = MEMORY;")?;
         }
-        c.execute_batch("PRAGMA temp_store = MEMORY;")?;
         drop(c);
         self.set("packed", &format!("{now} {DONE}"))
     }
@@ -946,6 +1045,53 @@ mod tests {
     }
 
     #[test]
+    fn counts_and_notes_what_changes_by_itself() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("a.db");
+        let s = Store::open(&file).unwrap();
+        let (src, other) = (s.source("files").unwrap(), s.source("mail").unwrap());
+        let a = put(&s, src, doc("/a.md", "Fern", &["Water it twice a week.", "It likes the shade."]));
+        let b = put(&s, other, doc("/b.md", "Ivy", &["It climbs."]));
+        assert_eq!((s.waiting().unwrap(), s.to_facts(-1, 9).unwrap()), ((3, 3, 2), vec![a.id, b.id]));
+        let ids = |todo: Vec<Todo>| todo.into_iter().map(|t| t.chunk.id).collect::<Vec<_>>();
+        let all = ids(s.to_embed(9, None).unwrap());
+        assert_eq!(s.embedded(&all[..2], true).unwrap(), Vec::<u64>::new());
+        s.embedded(&all[2..], false).unwrap();
+        s.words_done(&s.to_words(9).unwrap()).unwrap();
+        assert_eq!(s.waiting().unwrap(), (3, 0, 0));
+        let noted = |s: &Store| s.to_vectors(0, 9).unwrap().into_iter().collect::<std::collections::BTreeMap<u64, bool>>();
+        assert_eq!(noted(&s), [(all[0], false), (all[1], false), (all[2], true)].into());
+        s.written(true).unwrap();
+        assert!(noted(&s).is_empty() && s.to_facts(-1, 9).unwrap().is_empty());
+        // seen again: nothing changed. Said to be of another kind: it is counted there
+        s.seen(src, 2, &["/a.md".into()]).unwrap();
+        assert!(s.to_facts(-1, 9).unwrap().is_empty());
+        let c = put(&s, src, Found { kind: Some(Kind::Note), ..doc("/a.md", "Fern", &["Water it once a week.", "It likes the shade."]) });
+        assert_eq!((c.id, s.counts().unwrap()), (a.id, vec![("files".into(), Kind::Note, 1), ("mail".into(), Kind::Document, 1)]));
+        assert_eq!((s.waiting().unwrap(), s.to_facts(-1, 9).unwrap()), ((3, 2, 1), vec![a.id]));
+        assert!(noted(&s).values().all(|gone| *gone));
+        // all of it once more, also when it was stopped half way
+        s.embed_again().unwrap();
+        assert_eq!(s.waiting().unwrap(), (3, 3, 1));
+        s.set("words again", "0").unwrap();
+        s.remove(&[b.id]).unwrap();
+        assert_eq!((s.tally().unwrap(), s.waiting().unwrap().0), (vec![(src, Kind::Note as u8, 1)], 2));
+        drop(s);
+        let s = Store::open(&file).unwrap();
+        assert_eq!((s.to_words(9).unwrap(), s.get("words again").unwrap()), (vec![(a.id, 2), (b.id, 1)], None));
+
+        // a file of before, which did not count
+        s.write.lock().execute_batch("DROP TRIGGER item_came; DROP TRIGGER passage_came; DROP TRIGGER passage_learned; DROP TABLE tally; DROP TABLE totals; PRAGMA user_version = 1;").unwrap();
+        s.write.lock().execute("INSERT INTO items (key, src, ext, kind, title, open, place, author, people, added, version, hash, mime, size, uses, starred, extra) SELECT 1, src, 'x', 3, title, open, place, author, people, added, version, hash, mime, size, uses, starred, extra FROM items", []).unwrap();
+        s.write.lock().execute("UPDATE chunks SET state = 1 WHERE ord = 0", []).unwrap();
+        drop(s);
+        let s = Store::open(&file).unwrap();
+        assert_eq!((s.tally().unwrap(), s.waiting().unwrap()), (vec![(src, 3, 1), (src, Kind::Note as u8, 1)], (2, 1, 2)));
+        put(&s, src, doc("/c.md", "Moss", &["It is green."]));
+        assert_eq!(s.waiting().unwrap(), (3, 2, 3));
+    }
+
+    #[test]
     fn remembers_use_and_picks() {
         let d = tempfile::tempdir().unwrap();
         let s = Store::open(&d.path().join("a.db")).unwrap();
@@ -960,7 +1106,7 @@ mod tests {
         s.pin(a.id, true).unwrap();
         let b = s.brief(a.id).unwrap();
         assert_eq!((b.live(), b.opens, b.flags & PINNED), (true, 2, PINNED));
-        assert_eq!(s.briefs().unwrap()[a.id as usize], b);
+        s.each_brief(&mut |i, is| assert_eq!((i, is), (a.id, b))).unwrap();
         assert_eq!(s.set_uses(src, &[("/a.pdf".into(), 9, Some(5))]).unwrap(), [a.id]);
         assert!(s.set_uses(src, &[("/a.pdf".into(), 9, Some(5))]).unwrap().is_empty());
         // a label by the user stays

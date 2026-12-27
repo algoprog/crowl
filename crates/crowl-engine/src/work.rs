@@ -376,7 +376,7 @@ mod erased {
 
 /// Takes what is due in a lane and reads it, until Crowl ends.
 pub fn lane(e: Arc<Engine>, lane: Lane) {
-    crate::meaning::in_background();
+    crowl_core::in_background();
     while let Some((job, touched, whole, stop)) = e.board.take(&e, lane) {
         e.tell_status();
         let (mut whole_next, mut again) = (false, None);

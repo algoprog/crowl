@@ -17,6 +17,8 @@ rayon.workspace = true
 memmap2.workspace = true
 tracing.workspace = true
 half = "2"
+fs4 = { version = "1", default-features = false, features = ["sync"] }
+rand = { version = "0.9", default-features = false, features = ["small_rng", "std"] }
 jiff = "0.2"
 rusqlite = { version = "0.44", features = ["bundled", "functions"] }
 tantivy = { version = "0.27", default-features = false, features = ["mmap", "lz4-compression"] }
@@ -28,6 +30,7 @@ zstd = { version = "0.13", features = ["experimental", "zdict_builder"] }
 [dev-dependencies]
 tempfile = "3"
 rand = "0.9"
+libc = "0.2"
 
 [[example]]
 name = "speed"

@@ -103,7 +103,7 @@ pub fn work() -> Result<()> {
         }
     });
     std::thread::spawn(move || {
-        in_background();
+        crowl_core::in_background();
         let mut learns: Option<Embedder> = None;
         let mut looked = Instant::now();
         loop {
@@ -152,25 +152,6 @@ pub fn work() -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// Tells the system that this thread's work can wait for others'.
-pub fn in_background() {
-    #[cfg(target_os = "macos")]
-    unsafe {
-        unsafe extern "C" {
-            fn pthread_set_qos_class_self_np(class: u32, relative: i32) -> i32;
-        }
-        // "utility": may use the efficient cores, and gives way to what the user does
-        pthread_set_qos_class_self_np(0x11, 0);
-    }
-    #[cfg(target_os = "linux")]
-    unsafe {
-        unsafe extern "C" {
-            fn nice(by: i32) -> i32;
-        }
-        nice(10);
-    }
 }
 
 // ---- in the engine

@@ -261,6 +261,7 @@ impl Engine {
         }
         run("words", crate::background::words)?;
         run("vectors", crate::background::vectors)?;
+        run("sorting", crate::background::sorting)?;
         run("labels", crate::background::labels)?;
         run("minutes", crate::background::minutes)?;
         Ok(e)
@@ -274,8 +275,8 @@ impl Engine {
         self.ending.now();
         self.board.stop_all();
         self.bell.ring();
-        for v in self.guests.open().iter().map(|g| &g.ix).chain([&self.ix]).filter_map(Index::vectors) {
-            _ = v.flush();
+        for ix in self.guests.open().iter().map(|g| &g.ix).chain([&self.ix]) {
+            _ = ix.written();
         }
         *self.meaning.write() = None;
     }

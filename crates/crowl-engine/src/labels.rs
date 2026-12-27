@@ -36,9 +36,7 @@ impl ByMeaning {
         }
         let texts: Vec<String> = c.labels.categories.iter().map(|k| format!("{}{}", c.meaning.query_prefix, category_text(k))).collect();
         let vectors: Vec<(String, Vec<f32>)> = c.labels.categories.iter().map(|k| k.name.clone()).zip(m.texts(texts).ok()?).filter_map(|(n, v)| Some((n, v?))).collect();
-        // from here and there
-        let all = v.chunks();
-        let some: Vec<Vec<f32>> = all.iter().step_by((all.len() / 600).max(1)).filter_map(|c| v.vector(*c)).collect();
+        let some = v.some(600);
         let usual = vectors
             .iter()
             .map(|(_, k)| {
@@ -47,7 +45,7 @@ impl ByMeaning {
                 (mean, (s.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / s.len() as f32).sqrt().max(0.02))
             })
             .collect();
-        Some(ByMeaning { of: format!("{:?}", c.labels.categories), vectors, usual, from: all.len() })
+        Some(ByMeaning { of: format!("{:?}", c.labels.categories), vectors, usual, from: v.len() })
     }
 
     pub fn fits(&self, e: &Engine, c: &Config) -> bool {

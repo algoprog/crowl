@@ -835,8 +835,10 @@ name = "crowl-core"
 version = "0.2.1"
 dependencies = [
  "anyhow",
+ "fs4 1.1.1",
  "half",
  "jiff",
+ "libc",
  "memmap2",
  "parking_lot",
  "rand 0.9.5",

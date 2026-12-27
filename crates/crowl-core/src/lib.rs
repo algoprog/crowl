@@ -2,6 +2,7 @@
 
 pub mod chunk;
 pub mod config;
+pub mod facts;
 pub mod index;
 pub mod lexical;
 pub mod md;
@@ -32,6 +33,25 @@ pub fn said(e: &anyhow::Error) -> String {
         }
     }
     all
+}
+
+/// Tells the system that this thread's work can wait for others'.
+pub fn in_background() {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        unsafe extern "C" {
+            fn pthread_set_qos_class_self_np(class: u32, relative: i32) -> i32;
+        }
+        // "utility": may use the efficient cores, and gives way to what the user does
+        pthread_set_qos_class_self_np(0x11, 0);
+    }
+    #[cfg(target_os = "linux")]
+    unsafe {
+        unsafe extern "C" {
+            fn nice(by: i32) -> i32;
+        }
+        nice(10);
+    }
 }
 
 #[cfg(test)]

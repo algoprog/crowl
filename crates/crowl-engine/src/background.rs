@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 use crowl_core::config::Category;
 use crowl_core::index::Index;
 use crowl_core::store::Todo;
-use crowl_core::{Kind, Media, now, said};
+use crowl_core::{Kind, Media, in_background, now, said};
 
 use crate::engine::Engine;
-use crate::meaning::{Ended, Meaning, in_background};
+use crate::meaning::{Ended, Meaning};
 use crate::pictures::Thumbs;
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -193,6 +193,30 @@ fn look(e: &Engine, m: &Meaning, ix: &Index, turn: u64, todo: Vec<Todo>) -> anyh
     Ok(made.len())
 }
 
+/// Keeps the vectors quick to search where there are very many.
+pub fn sorting(e: Arc<Engine>) {
+    in_background();
+    while !e.ending.is() {
+        for ix in [&e.ix].into_iter().chain(e.guests.open().iter().map(|g| &g.ix)) {
+            loop {
+                match ix.sort(false, &|| !e.ending.is()) {
+                    Ok(true) if !e.ending.is() => {}
+                    Ok(_) => break,
+                    Err(err) => {
+                        // they are found all the same, only not as quickly
+                        tracing::warn!("the vectors stay as they are: {err:#}");
+                        break;
+                    }
+                }
+            }
+        }
+        let t = Instant::now();
+        while t.elapsed() < 60 * SECOND && !e.ending.is() {
+            std::thread::sleep(SECOND);
+        }
+    }
+}
+
 /// Sorts items into categories and gives them keywords.
 pub fn labels(e: Arc<Engine>) {
     in_background();
@@ -306,11 +330,10 @@ pub fn tidy(e: &Engine, go_on: &(dyn Fn() -> bool + Sync)) -> anyhow::Result<()>
 }
 /// One index: the user's, or an app's.
 pub fn tidy_one(ix: &Index, thumbs: &Thumbs, go_on: &(dyn Fn() -> bool + Sync)) -> anyhow::Result<()> {
-    let used: std::collections::HashSet<String> = ix.store.kept_media()?.into_iter().collect();
     for f in std::fs::read_dir(ix.kept()).into_iter().flatten().flatten() {
         // new ones may belong to an item that is about to be kept
         let old = f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > 3600 * SECOND);
-        if old && f.file_name().to_str().is_some_and(|n| !used.contains(n)) {
+        if old && let Some(name) = f.file_name().to_str() && !ix.store.uses_kept(name)? {
             std::fs::remove_file(f.path())?;
         }
     }

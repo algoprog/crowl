@@ -1,0 +1,232 @@
+//! Fills an index with very many real passages and measures all that could grow slower with their number.
+//! cargo run --release -p crowl-core --example scale -- fill SET_DIR INDEX_DIR ROWS
+//! cargo run --release -p crowl-core --example scale -- ask SET_DIR INDEX_DIR [QUESTIONS] [settings as JSON]
+//! SET_DIR holds corpus.jsonl, queries.jsonl and qrels/test.tsv as BEIR has them, docs.ids and queries.ids, and the
+//! vectors one after the other as half floats, docs.f16 and queries.f16 (docs/bench/README.md says where from).
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use crowl_core::index::{Index, Request};
+use crowl_core::model::hash64;
+use crowl_core::{Config, Found, Group, Kind, Part, now};
+use half::f16;
+use serde_json::{Value, json};
+
+struct Floats {
+    all: memmap2::Mmap,
+    dims: usize,
+}
+impl Floats {
+    fn open(file: &str, rows: usize) -> anyhow::Result<Floats> {
+        let all = unsafe { memmap2::Mmap::map(&std::fs::File::open(file)?)? };
+        Ok(Floats { dims: all.len() / 2 / rows.max(1), all })
+    }
+    fn row(&self, i: usize) -> Vec<f32> {
+        self.all[i * self.dims * 2..(i + 1) * self.dims * 2].chunks_exact(2).map(|x| f16::from_le_bytes([x[0], x[1]]).to_f32()).collect()
+    }
+}
+
+fn lines(f: String) -> anyhow::Result<Vec<String>> {
+    Ok(std::fs::read_to_string(f)?.lines().map(String::from).collect())
+}
+fn ms(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1e3
+}
+/// Megabytes that are this program's own, and with the files it has open in memory.
+fn memory() -> String {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        let mut r: libc::rusage_info_v4 = std::mem::zeroed();
+        libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, (&raw mut r).cast());
+        format!("{:.0} MB of its own, {:.0} MB with the files it reads", r.ri_phys_footprint as f64 / 1e6, r.ri_resident_size as f64 / 1e6)
+    }
+    #[cfg(not(target_os = "macos"))]
+    std::fs::read_to_string("/proc/self/status").unwrap_or_default().lines().filter(|l| l.starts_with("RssAnon") || l.starts_with("VmRSS")).collect::<Vec<_>>().join(", ")
+}
+/// A made-up name, the same each time.
+fn name(of: u64) -> String {
+    const A: [&str; 16] = ["zor", "qua", "vex", "blen", "krip", "mool", "drax", "plin", "gurn", "swib", "trov", "yelk", "frun", "chos", "wamp", "jib"];
+    let mut s: String = (0..3).map(|i| A[(of >> (i * 4)) as usize % 16]).collect();
+    s[..1].make_ascii_uppercase();
+    s
+}
+
+fn fill(set: &str, dir: &Path, rows: usize) -> anyhow::Result<()> {
+    let ix = Index::open(dir, Config::default())?;
+    let docs = Floats::open(&format!("{set}/docs.f16"), BufReader::new(std::fs::File::open(format!("{set}/docs.ids"))?).lines().count())?;
+    ix.set_model("test", docs.dims)?;
+    let sources = [ix.source("files", "Files")?, ix.source("mail", "Mail")?, ix.source("notes", "Notes")?];
+    let (t, start) = (Instant::now(), now());
+    let from = ix.items();
+    for (i, l) in BufReader::new(std::fs::File::open(format!("{set}/corpus.jsonl"))?).lines().enumerate().take(rows).skip(from) {
+        let d: Value = serde_json::from_str(&l?)?;
+        let s = |k: &str| d[k].as_str().unwrap_or_default().to_string();
+        let h = hash64(&[&i.to_string()]);
+        let (kind, src) = [(Kind::Document, 0), (Kind::Document, 0), (Kind::Document, 0), (Kind::Mail, 1), (Kind::Note, 2)][(h % 5) as usize];
+        let mut f = Found::new(kind, i.to_string(), s("title"));
+        f.place = name(h >> 8 & 0x7ff);
+        f.author = format!("{} {}", name(h >> 20 & 0x3f), name(h >> 26 & 0x1f));
+        f.people = vec![f.author.clone()];
+        // over ten years, more of the last ones
+        f.modified = Some(start - (((h >> 32) as f64 / u32::MAX as f64).powi(2) * 3650.0 * 86_400_000.0) as i64);
+        f.parts = vec![Part::text(s("text"))];
+        ix.put(sources[src], 1, f)?;
+        if i % 100_000 == 99_999 {
+            println!("{} kept, {:.0} s", i + 1, t.elapsed().as_secs_f32());
+        }
+    }
+    let kept = t.elapsed();
+    let mut words = 0;
+    loop {
+        let n = ix.write_words(2000)?;
+        words += n;
+        if n == 0 {
+            break;
+        }
+    }
+    ix.rest()?;
+    let worded = t.elapsed() - kept;
+    let mut learned = 0;
+    loop {
+        let todo = ix.to_embed(4000, Some(false))?;
+        if todo.is_empty() {
+            break;
+        }
+        learned += todo.len();
+        ix.embedded(ix.turn(), &todo.iter().map(|t| (t.chunk.id, t.item.id, false, t.item.ext.parse().ok().map(|i: usize| docs.row(i)))).collect::<Vec<_>>())?;
+    }
+    println!("kept in {:.0} s, {words} worded in {:.0} s, {learned} learned in {:.0} s · {}", kept.as_secs_f32(), worded.as_secs_f32(), (t.elapsed() - worded - kept).as_secs_f32(), memory());
+    let t = Instant::now();
+    ix.tidy(&|| true)?;
+    println!("tidied in {:.0} s · {}", t.elapsed().as_secs_f32(), memory());
+    Ok(())
+}
+
+fn half(v: &mut [f64]) -> String {
+    v.sort_by(f64::total_cmp);
+    if v.is_empty() { "-".into() } else { format!("{:.1} ms ({:.1})", v[v.len() / 2], v[v.len() * 95 / 100]) }
+}
+
+fn ask(set: &str, dir: &Path, most: usize, patch: &Value) -> anyhow::Result<()> {
+    // before anything else has warmed up
+    let begun = memory();
+    let t = Instant::now();
+    let config = Config::default().patched(patch)?;
+    let ix = Index::open(dir, config.clone())?;
+    let opened = ms(t);
+    let asked = lines(format!("{set}/queries.ids"))?;
+    let vectors = Floats::open(&format!("{set}/queries.f16"), asked.len())?;
+    ix.set_model("test", vectors.dims)?;
+    println!("opened in {opened:.0} ms, its vectors in {:.0} ms · before: {begun} · now: {}", ms(t) - opened, memory());
+    let time = |what: &str, f: &dyn Fn() -> String| {
+        let t = Instant::now();
+        let said = f();
+        let first = ms(t);
+        let mut all: Vec<f64> = (0..5).map(|_| { let t = Instant::now(); f(); ms(t) }).collect();
+        println!("  {what:<28} {} · at first {first:.1} ms{}", half(&mut all), if said.is_empty() { String::new() } else { format!(" · {said}") });
+    };
+    println!("what the window asks for all the time, middle time (slowest twentieth):");
+    time("how many items", &|| ix.items().to_string());
+    time("how many of each kind", &|| format!("{} rows", ix.store.counts().map_or(0, |c| c.len())));
+    time("what waits", &|| format!("{:?}", ix.store.waiting().unwrap_or_default()));
+    time("room on the disk", &|| format!("{:?} MB", ix.size().map(|s| s / 1_000_000)));
+    time("what to label next", &|| format!("{} items", ix.store.to_label(64).map_or(0, |c| c.len())));
+    time("lifts worked out again", &|| { ix.refresh_lifts(); String::new() });
+
+    let texts: HashMap<String, String> = lines(format!("{set}/queries.jsonl"))?.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).map(|q| (q["_id"].as_str().unwrap_or_default().to_string(), q["text"].as_str().unwrap_or_default().to_string())).collect();
+    let questions: Vec<(&str, Vec<f32>)> = asked.iter().enumerate().take(most).map(|(i, q)| (texts[q].as_str(), vectors.row(i))).collect();
+    let run = |what: &str, n: usize, make: &(dyn Fn(&str, usize) -> Request + Sync), by_meaning: bool| -> anyhow::Result<()> {
+        let (mut all, mut words, mut near) = (vec![], vec![], vec![]);
+        let mut found = 0;
+        for (i, (q, v)) in questions.iter().enumerate().take(n) {
+            let t = Instant::now();
+            let a = ix.search(&make(q, i), by_meaning.then_some(v.as_slice()))?;
+            all.push(ms(t));
+            words.push(a.took[0] as f64);
+            near.push(a.took[1] as f64);
+            found += a.results.len();
+        }
+        println!("  {what:<28} {:<20} words {:<18} meaning {:<18} {:.0} results", half(&mut all), half(&mut words), half(&mut near), found as f64 / n.min(questions.len()) as f64);
+        Ok(())
+    };
+    let plain = |q: &str| Request { text: q.to_string(), limit: 40, ..Default::default() };
+    println!("one search after the other, middle time (slowest twentieth):");
+    let few = 200;
+    run("words", few, &|q, _| plain(q), false)?;
+    run("words and meaning", few, &|q, _| plain(q), true)?;
+    run("again, all in memory", few, &|q, _| plain(q), true)?;
+    run("the first three letters", few, &|q, _| Request { text: q.split(' ').max_by_key(|w| w.len()).unwrap_or(q).chars().take(3).collect(), typing: true, limit: 40, ..Default::default() }, false)?;
+    run("one letter", few / 4, &|q, _| Request { text: q.chars().take(1).collect(), typing: true, limit: 40, ..Default::default() }, false)?;
+    run("the last word still typed", few, &|q, _| Request { text: q.chars().take(q.chars().count() * 3 / 4).collect(), typing: true, limit: 40, ..Default::default() }, false)?;
+    run("a slip", few, &|q, _| { let w = q.split(' ').max_by_key(|w| w.len()).unwrap_or(q); let c: Vec<char> = w.chars().collect(); let m = c.len() / 2; plain(&c.iter().enumerate().map(|(i, x)| if i == m { c[i - 1] } else if i + 1 == m { c[i + 1] } else { *x }).collect::<String>()) }, false)?;
+    run("only mail", few, &|q, _| { let mut r = plain(q); r.filter.groups = vec![Group::Mail]; r }, true)?;
+    run("only of last week", few, &|q, _| { let mut r = plain(q); r.filter.after = Some(now() - 7 * 86_400_000); r }, true)?;
+    run("only of one of 2000 people", few, &|q, i| { let mut r = plain(q); r.filter.people = vec![format!("{} {}", name(i as u64 & 0x3f), name(i as u64 >> 1 & 0x1f))]; r }, true)?;
+    run("only of one place", few, &|q, i| { let mut r = plain(q); r.filter.places = vec![name(i as u64)]; r }, true)?;
+    run("nothing typed", 20, &|_, _| plain(""), false)?;
+    run("nothing typed, only mail", 20, &|_, _| { let mut r = plain(""); r.filter.groups = vec![Group::Mail]; r }, false)?;
+    let mut like = vec![];
+    for i in 0..20 {
+        let t = Instant::now();
+        ix.similar(i * 97 + 1, &Default::default(), 20)?;
+        like.push(ms(t));
+    }
+    println!("  {:<28} {}", "more like one", half(&mut like));
+
+    // many at once: how many get done
+    for (what, by_meaning) in [("words and meaning", true), ("words", false)] {
+        let (next, t) = (AtomicUsize::new(0), Instant::now());
+        std::thread::scope(|s| {
+            for _ in 0..16 {
+                s.spawn(|| {
+                    while t.elapsed() < Duration::from_secs(4) {
+                        let (q, v) = &questions[next.fetch_add(1, Ordering::Relaxed) % questions.len()];
+                        ix.search(&plain(q), by_meaning.then_some(v.as_slice())).ok();
+                    }
+                });
+            }
+        });
+        println!("sixteen at once, {what}: {:.0} a second", next.load(Ordering::Relaxed) as f64 / t.elapsed().as_secs_f64());
+    }
+    println!("memory: {}", memory());
+
+    // how good it is: use, age and place left out, which the set knows nothing of
+    let number: HashMap<String, usize> = BufReader::new(std::fs::File::open(format!("{set}/docs.ids"))?).lines().enumerate().filter_map(|(i, l)| Some((l.ok()?, i))).collect();
+    let mut right: HashMap<String, Vec<String>> = HashMap::new();
+    for l in lines(format!("{set}/qrels/test.tsv"))?.iter().skip(1) {
+        let x: Vec<&str> = l.split('\t').collect();
+        right.entry(x[0].into()).or_default().push(number.get(x[1]).map_or(String::new(), |n| n.to_string()));
+    }
+    for (what, more) in [("words", json!({"meaning": 0})), ("meaning", json!({"words": 0})), ("both", json!({}))] {
+        let mut r = json!({"ranking": {"used": 0, "fresh": 0, "variety": 0}});
+        r["ranking"].as_object_mut().into_iter().for_each(|o| o.extend(more.as_object().cloned().unwrap_or_default()));
+        ix.set_config(config.patched(&r)?)?;
+        let t = Instant::now();
+        let scores: Vec<(f64, f64)> = {
+            use rayon::prelude::*;
+            asked.par_iter().take(questions.len()).zip(&questions).map(|(id, (q, v))| {
+                let want = &right[id];
+                let a = ix.search(&Request { text: q.to_string(), limit: 10, ..Default::default() }, Some(v)).map(|a| a.results).unwrap_or_default();
+                let gain = |at: usize| 1.0 / (at as f64 + 2.0).log2();
+                let hits: Vec<usize> = a.iter().enumerate().filter(|(_, h)| want.contains(&h.item.ext)).map(|x| x.0).collect();
+                (hits.iter().map(|i| gain(*i)).sum::<f64>() / (0..want.len().min(10)).map(gain).sum::<f64>(), hits.len() as f64 / want.len().min(10) as f64)
+            }).collect()
+        };
+        let n = scores.len() as f64;
+        println!("{what:<8} nDCG@10 {:.4} · recall@10 {:.1}% · {} questions in {:.1} s", scores.iter().map(|s| s.0).sum::<f64>() / n, scores.iter().map(|s| s.1).sum::<f64>() / n * 100.0, scores.len(), t.elapsed().as_secs_f32());
+    }
+    Ok(())
+}
+
+fn main() -> anyhow::Result<()> {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    let n = |i: usize, or: usize| a.get(i).and_then(|x| x.parse().ok()).unwrap_or(or);
+    match a.first().map(String::as_str) {
+        Some("fill") => fill(&a[1], Path::new(&a[2]), n(3, 1_000_000)),
+        _ => ask(&a[1], Path::new(&a[2]), n(3, 1000), &a.get(4).map_or(Ok(json!({})), |p| serde_json::from_str(p))?),
+    }
+}
