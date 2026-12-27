@@ -2,6 +2,7 @@
 //! passages are gone through window by window. What the lists say of those in one is added up in place, which takes a few
 //! steps of the processor for each entry, and only what can still be among the best is looked at closer.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -29,6 +30,8 @@ pub const FIELDS: usize = 4;
 const WINDOW: usize = 4096;
 /// With so many entries to add up, several threads share the work, each taking so many passages at a time.
 const MUCH: u64 = 400_000;
+/// So many words are looked up in a part or in several before another thread helps.
+const LOOKED_UP: usize = 256;
 const SHARE: u32 = 1 << 20;
 /// What a word met in one more field counts, beside the field where it counts most.
 const BESIDE: f32 = 0.1;
@@ -44,9 +47,16 @@ pub struct Ready {
     lengths: [[f32; 256]; FIELDS],
     /// What the last filters let through, the latest one last.
     passing: Mutex<Vec<(String, Arc<Items>)>>,
+    fields: [Field; FIELDS],
+    /// Where the lists of the last words are.
+    lists: Mutex<HashMap<(usize, String), Lists>>,
 }
-/// So many of these are kept, while they take no more memory than this.
+/// Where the list of a word in a field is, in each part.
+type Lists = Arc<[Option<TermInfo>]>;
+/// So many filters are kept, while what they let through takes no more memory than this.
 const KEPT: (usize, usize) = (8, 32 << 20);
+/// And so many words, each in all parts.
+const WORDS: usize = 20_000;
 struct Part {
     fields: [Arc<InvertedIndexReader>; FIELDS],
     marks: Arc<InvertedIndexReader>,
@@ -94,7 +104,7 @@ impl Ready {
             let usual = n as f32 / passages.max(1) as f32;
             std::array::from_fn(|code| SOON * (1.0 - LONG + LONG * FieldNormReader::id_to_fieldnorm(code as u8) as f32 / usual.max(1e-3)))
         });
-        Ok(Ready { searcher, parts, lengths, passing: Mutex::default() })
+        Ok(Ready { searcher, parts, lengths, passing: Mutex::default(), fields, lists: Mutex::default() })
     }
 
     /// The items that pass what a filter asks of the marks. None: it asks nothing of them.
@@ -117,13 +127,36 @@ impl Ready {
     fn passages(&self) -> u64 {
         self.parts.iter().map(|p| p.passages as u64).sum()
     }
+    /// The passages of each part, and its words by field.
+    pub fn parts(&self) -> impl Iterator<Item = (u32, &[Arc<InvertedIndexReader>; FIELDS])> {
+        self.parts.iter().map(|p| (p.passages, &p.fields))
+    }
+
+    fn lists(&self, field: usize, word: &str) -> Result<Lists> {
+        let of = (field, word.to_string());
+        if let Some(l) = self.lists.lock().get(&of) {
+            return Ok(l.clone());
+        }
+        let term = Term::from_field_text(self.fields[field], word);
+        let lists: Lists = self.parts.iter().map(|p| p.fields[field].get_term_info(&term)).collect::<std::io::Result<_>>()?;
+        let mut kept = self.lists.lock();
+        if kept.len() * self.parts.len() > WORDS {
+            kept.clear();
+        }
+        kept.insert(of, lists.clone());
+        Ok(lists)
+    }
+    /// How many passages have a word in a field.
+    pub fn having(&self, field: usize, word: &str) -> u64 {
+        self.lists(field, word).map_or(0, |l| l.iter().flatten().map(|l| l.doc_freq as u64).sum())
+    }
 
     /// The best passage of each of the `most` best items.
-    pub fn best(&self, asked: &Asked, fields: [Field; FIELDS], most: usize, lift: &dyn Lift) -> Result<Vec<Hit>> {
-        // where the lists are, by part, in the order of `ways`
+    pub fn best(&self, asked: &Asked, most: usize, lift: &dyn Lift) -> Result<Vec<Hit>> {
+        // where the lists are, in the order of `ways`
         let ways: Vec<&Way> = asked.words.iter().chain(&asked.must).flatten().chain(&asked.without).collect();
-        let lists: Vec<Vec<Option<TermInfo>>> = self.parts.iter().map(|p| ways.iter().map(|w| p.fields[w.field].get_term_info(&Term::from_field_text(fields[w.field], &w.word))).collect::<std::io::Result<_>>()).collect::<std::io::Result<_>>()?;
-        let entries = |i: usize| lists.iter().filter_map(|l| l[i].as_ref()).map(|l| l.doc_freq as u64).sum::<u64>();
+        let lists: Vec<Lists> = ways.par_iter().with_min_len((LOOKED_UP / self.parts.len().max(1)).max(1)).map(|w| self.lists(w.field, &w.word)).collect::<Result<_>>()?;
+        let entries = |i: usize| lists[i].iter().flatten().map(|l| l.doc_freq as u64).sum::<u64>();
         // a word that is nearly everywhere says nothing
         let all = self.passages();
         let worth: Vec<f32> = ways.iter().enumerate().map(|(i, w)| w.worth * (SOON + 1.0) * (rarity(all, entries(i)) / 0.1).min(1.0)).collect();
@@ -138,7 +171,7 @@ impl Ready {
             let mut n = 0;
             let mut open = |w: &Way| -> Result<Option<List>> {
                 n += 1;
-                let Some(l) = &lists[part][n - 1] else { return Ok(None) };
+                let Some(l) = &lists[n - 1][part] else { return Ok(None) };
                 let blocks = p.fields[w.field].read_block_postings_from_terminfo(l, IndexRecordOption::WithFreqs)?;
                 Ok(Some(List::new(blocks, p.lengths[w.field].as_ref(), &self.lengths[w.field], worth[n - 1], from)))
             };

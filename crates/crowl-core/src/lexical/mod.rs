@@ -6,11 +6,12 @@
 //! in a passage is not kept (that would double the size): `rank` looks at the passage itself.
 
 mod add;
+mod common;
 mod grow;
 mod marks;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -21,9 +22,11 @@ use tantivy::indexer::{IndexWriterOptions, UserOperation};
 use tantivy::query::FuzzyTermQuery;
 use tantivy::schema::{FAST, Field, IndexRecordOption, NumericOptions, Schema, TextFieldIndexing, TextOptions};
 use tantivy::tokenizer::TextAnalyzer;
-use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, Searcher, SegmentReader, TantivyDocument, Term};
+use tantivy::store::{Compressor, ZstdCompressor};
+use tantivy::{Index, IndexReader, IndexSettings, IndexWriter, ReloadPolicy, Searcher, SegmentReader, TantivyDocument, Term};
 
 use add::{Asked, FIELDS, Ready, Way};
+use common::Common;
 
 use crate::best::Hit;
 use crate::items::Items;
@@ -67,6 +70,9 @@ pub struct Lexical {
     index: Index,
     reader: IndexReader,
     ready: RwLock<Arc<Ready>>,
+    /// The words that most passages have, and the file they are kept in.
+    common: RwLock<Option<Common>>,
+    common_in: PathBuf,
     writer: Mutex<Option<IndexWriter>>,
     f: Fields,
 }
@@ -125,13 +131,16 @@ impl Lexical {
             body: s.add_text_field("body", text(IndexRecordOption::WithFreqs, true)),
             marks: s.add_text_field("marks", TextOptions::default().set_indexing_options(TextFieldIndexing::default().set_tokenizer(MARKS).set_index_option(IndexRecordOption::WithFreqsAndPositions).set_fieldnorms(false))),
         };
-        let mut index = Index::open_or_create(MmapDirectory::open(dir)?, s.build())?;
+        // nothing is kept as it was handed in, but even of nothing the index keeps a few bytes for each passage
+        let settings = IndexSettings { docstore_compression: Compressor::Zstd(ZstdCompressor::default()), ..Default::default() };
+        let mut index = Index::builder().schema(s.build()).settings(settings).open_or_create(MmapDirectory::open(dir)?)?;
         index.tokenizers().register(TOKENS, TextAnalyzer::from(CrowlTokenizer::default()));
         index.tokenizers().register(MARKS, TextAnalyzer::from(marks::Cutter::default()));
         index.set_multithread_executor(std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8))?;
         let reader = index.reader_builder().reload_policy(ReloadPolicy::Manual).try_into()?;
         let ready = Ready::new(reader.searcher(), f.all(), f.marks)?;
-        Ok(Lexical { index, reader, ready: RwLock::new(Arc::new(ready)), writer: Mutex::new(None), f })
+        let common_in = dir.join("common");
+        Ok(Lexical { index, reader, ready: RwLock::new(Arc::new(ready)), common: RwLock::new(Common::read(&common_in)), common_in, writer: Mutex::new(None), f })
     }
 
     fn ready(&self) -> Arc<Ready> {
@@ -214,7 +223,9 @@ impl Lexical {
     pub fn tidy(&self, go_on: &(dyn Fn() -> bool + Sync)) -> Result<()> {
         // what is becoming one already comes first
         self.rest();
-        for some in grow::worth_it(&self.index.searchable_segment_metas()?) {
+        // apart from the loop: the files of a part stay as long as anything speaks of it
+        let all = grow::worth_it(&self.index.searchable_segment_metas()?);
+        for some in all {
             if !go_on() {
                 break;
             }
@@ -227,6 +238,10 @@ impl Lexical {
             gone.wait()?;
         }
         self.rest();
+        let new = Common::make(self.common.read().as_ref(), &self.ready(), &self.common_in)?;
+        if new.is_some() {
+            *self.common.write() = new;
+        }
         Ok(())
     }
 
@@ -248,11 +263,9 @@ impl Lexical {
     /// What each typed word can stand for in this index.
     pub fn meant(&self, q: &Query) -> Vec<Meant> {
         let ready = self.ready();
-        let s = &ready.searcher;
-        let all = s.num_docs().max(1) as f32;
-        let fields = [self.f.title, self.f.names, self.f.about, self.f.body];
-        // how many entries have it, in the field where most do
-        let count = |w: &str| fields.iter().map(|f| s.doc_freq(&Term::from_field_text(*f, w)).unwrap_or(0)).max().unwrap_or(0) as f32;
+        let all = ready.searcher.num_docs().max(1) as f32;
+        // how many passages have it, in the field where most do
+        let count = |w: &str| (0..FIELDS).map(|f| ready.having(f, w)).max().unwrap_or(0) as f32;
         let telling = |n: f32| (1.0 + (all - n + 0.5).max(0.5) / (n + 0.5)).ln().max(0.1);
         q.words
             .iter()
@@ -261,7 +274,7 @@ impl Lexical {
                 let mut m = Meant { words: vec![(w.stem.clone(), 1.0)], weight: telling(itself), guessed: false };
                 let typed = w.raw.chars().count();
                 if w.open && typed >= 1 {
-                    let more = self.starting(s, &w.raw, if typed == 1 { &fields[..2] } else { &fields });
+                    let more = self.starting(&ready, &w.raw, if typed == 1 { &[TITLE, NAMES] } else { &[TITLE, NAMES, ABOUT, BODY] });
                     let mut n = itself;
                     for (word, c) in more.into_iter().filter(|(x, _)| *x != w.stem).take(40) {
                         // the more of the word is typed, the surer
@@ -277,7 +290,7 @@ impl Lexical {
                         m.words.extend(w.parts.iter().map(|p| (p.clone(), 0.8 / w.parts.len() as f32)));
                         m.weight = telling(1.0);
                     } else if typed >= 4 && !w.raw.contains(|c: char| c.is_ascii_digit()) {
-                        let near = self.near(s, &w.stem, &[self.f.title, self.f.names, self.f.body]);
+                        let near = self.near(&ready.searcher, &w.stem, &[self.f.title, self.f.names, self.f.body]);
                         if !near.is_empty() {
                             m.weight = telling(near.iter().map(|n| count(&n.0)).sum());
                             m.words.extend(near);
@@ -296,22 +309,23 @@ impl Lexical {
     }
 
     /// Words that start like this, the most common first.
-    fn starting(&self, s: &Searcher, start: &str, fields: &[Field]) -> Vec<(String, u32)> {
+    fn starting(&self, ready: &Ready, start: &str, fields: &[usize]) -> Vec<(String, u32)> {
+        /// Enough to choose from.
+        const ENOUGH: usize = 60;
+        /// Of a rarer start, words gone through in a part.
+        const LOOKED_AT: usize = if cfg!(test) { 40 } else { 6000 };
         let mut found: HashMap<String, u32> = HashMap::new();
-        let end = {
-            let mut e = start.as_bytes().to_vec();
-            if let Some(l) = e.last_mut() {
-                *l = l.saturating_add(1);
+        let common = self.common.read();
+        for f in fields {
+            let known: Vec<(&str, u32)> = common.iter().flat_map(|c| c.starting(*f, start)).collect();
+            if known.len() >= ENOUGH {
+                known.into_iter().for_each(|(w, n)| *found.entry(w.to_string()).or_default() += n);
+                continue;
             }
-            e
-        };
-        for seg in s.segment_readers() {
-            for f in fields {
-                let Ok(inv) = seg.inverted_index(*f) else { continue };
-                let Ok(mut words) = inv.terms().range().ge(start.as_bytes()).lt(&end).into_stream() else { continue };
-                // enough to choose from; two letters can start very many words
-                let mut left = 6000;
-                while left > 0 && words.advance() {
+            for (_, words) in ready.parts() {
+                let Ok(mut words) = words[*f].terms().range().ge(start).into_stream() else { continue };
+                let mut left = LOOKED_AT;
+                while left > 0 && words.advance() && words.key().starts_with(start.as_bytes()) {
                     left -= 1;
                     if let Ok(w) = std::str::from_utf8(words.key()) {
                         let n = words.value().doc_freq;
@@ -327,7 +341,7 @@ impl Lexical {
         }
         let mut v: Vec<(String, u32)> = found.into_iter().collect();
         v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        v.truncate(60);
+        v.truncate(ENOUGH);
         v
     }
 
@@ -373,12 +387,12 @@ impl Lexical {
             must: q.phrases.iter().flatten().map(|w| [TITLE, NAMES, BODY].map(|f| way(f, w, 1.0)).into()).collect(),
             without: q.without.iter().flat_map(|w| [TITLE, NAMES, ABOUT, BODY].map(|f| way(f, w, 1.0))).collect(),
         };
-        self.ready().best(&asked, self.f.all(), most, lift)
+        self.ready().best(&asked, most, lift)
     }
 
     /// Words that start like this, for completing what is typed.
     pub fn complete(&self, start: &str, most: usize) -> Vec<String> {
-        self.starting(&self.ready().searcher, start, &[self.f.title, self.f.names]).into_iter().take(most).map(|x| x.0).collect()
+        self.starting(&self.ready(), start, &[TITLE, NAMES]).into_iter().take(most).map(|x| x.0).collect()
     }
 
     /// The words that set a text apart from the rest: many in it, few elsewhere. `own`: only those that also stand in
@@ -492,6 +506,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn of_very_many_words_the_common_ones_are_tried() {
+        let d = tempfile::tempdir().unwrap();
+        let (l, _) = Lexical::open(d.path()).unwrap();
+        let own = |i: u32| format!("abc{i:04}").chars().map(|c| c.to_digit(10).map_or(c, |d| (b'k' + d as u8) as char)).collect::<String>();
+        let put = |ids: std::ops::Range<u32>| l.write(&ids.map(|i| (i, Some((item(i, Kind::Note, "Entry"), chunks(i, &[&format!("{} {}", own(i), if i % 5 == 0 { "abzug" } else { "other" })]))))).collect::<Vec<_>>(), |_| String::new()).unwrap();
+        put(1..400);
+        let first = || l.starting(&l.ready(), "ab", &[TITLE, BODY]).remove(0);
+        // there are too many to go through all of them
+        assert_ne!(first().0, "abzug");
+        l.tidy(&|| true).unwrap();
+        assert_eq!(first(), ("abzug".into(), 79));
+        assert_eq!(ids(&l, "ab").iter().filter(|i| *i % 5 == 0).count(), 10);
+        // made again when much came in, and still there after a new start
+        put(400..420);
+        l.tidy(&|| true).unwrap();
+        assert_eq!(first().1, 79);
+        put(420..600);
+        l.tidy(&|| true).unwrap();
+        assert_eq!(first().1, 119);
+        drop(l);
+        let (l, _) = Lexical::open(d.path()).unwrap();
+        assert_eq!(l.starting(&l.ready(), "ab", &[TITLE, BODY]).remove(0), ("abzug".into(), 119));
+        // what the list does not have is looked for in the index
+        assert_eq!(ids(&l, &own(123)), [123]);
+    }
+
+    #[test]
     fn writes_again_and_takes_out() {
         let (d, l) = some();
         l.write(&[(2, None), (3, Some((item(3, Kind::App, "Signal"), vec![])))], |_| String::new()).unwrap();
@@ -502,6 +543,7 @@ pub(crate) mod tests {
         l.tidy(&|| true).unwrap();
         let parts = l.index.searchable_segment_metas().unwrap();
         assert!(parts.len() == 1 && parts[0].num_deleted_docs() == 0 && l.passages() == 5);
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "idx")).count(), 1);
         assert!(ids(&l, "sig") == [3] && ids(&l, "azulejos ").is_empty());
         l.write(&[(5, Some((item(5, Kind::App, "Telegram"), vec![])))], |_| String::new()).unwrap();
         assert_eq!(ids(&l, "tele"), [5]);

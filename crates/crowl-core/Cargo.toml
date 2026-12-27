@@ -21,7 +21,7 @@ fs4 = { version = "1", default-features = false, features = ["sync"] }
 rand = { version = "0.9", default-features = false, features = ["small_rng", "std"] }
 jiff = "0.2"
 rusqlite = { version = "0.44", features = ["bundled", "functions"] }
-tantivy = { version = "0.27", default-features = false, features = ["mmap", "lz4-compression"] }
+tantivy = { version = "0.27", default-features = false, features = ["mmap", "zstd-compression"] }
 unicode-normalization = "0.1"
 unicode-segmentation = "1"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
