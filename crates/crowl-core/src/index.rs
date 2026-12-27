@@ -102,12 +102,13 @@ impl Lift for Allowed {
     fn lift(&self, item: u32) -> Option<f32> {
         self.facts.brief(item).filter(|b| self.passes(item, b)).map(|b| self.facts.lifts.standing(&b).exp())
     }
-    // a little more than it is, for what is lost in reckoning
     fn most(&self, zone: usize) -> Option<f32> {
-        (zone < self.facts.zones() && self.zone(zone, &self.facts.zone(zone)).is_some()).then(|| (self.facts.most(zone) + 1e-6).exp())
+        // this is asked for very many zones, mostly with nothing to ask of them
+        let any = self.kinds == u32::MAX && self.sources.is_none() && !self.asks();
+        (zone < self.facts.zones() && (any || self.zone(zone, &self.facts.zone(zone)).is_some())).then(|| self.facts.most(zone)).filter(|m| *m > 0.0)
     }
     fn highest(&self) -> f32 {
-        (self.facts.highest() + 1e-6).exp()
+        self.facts.highest()
     }
 }
 
@@ -490,6 +491,15 @@ impl Index {
     pub fn refresh_lifts(&self) {
         self.facts.lift(Lifts::new(&self.config().ranking, &self.sources.read(), now()));
     }
+    /// Looks again at what is used most, so that it is found by the first letters of its name, however many words begin
+    /// with these.
+    pub fn refresh_often(&self) -> Result<()> {
+        const MOST: usize = 1000;
+        let ids: Vec<u32> = self.foremost(&self.allowed(&Filter::default())?, false, true, MOST).into_iter().map(|x| x.1).collect();
+        let items: HashMap<u32, Item> = self.store.items(&ids)?.into_iter().map(|i| (i.id, i)).collect();
+        self.words.set_often(ids.iter().filter_map(|i| Some(items.get(i)?.title.as_str())));
+        Ok(())
+    }
     fn note(&self, id: u32) -> Result<()> {
         self.changed_since.fetch_add(1, Ordering::Relaxed);
         self.facts.note(id, || self.store.brief(id))
@@ -741,6 +751,7 @@ impl Index {
     /// `go_on` says no, and is taken up again the next time.
     pub fn tidy(&self, go_on: &(dyn Fn() -> bool + Sync)) -> Result<()> {
         self.refresh_lifts();
+        self.refresh_often()?;
         if let Some(v) = self.vectors() {
             if let Err(e) = (|| { while go_on() && self.sort(true, go_on)? {} Ok::<_, anyhow::Error>(()) })() {
                 tracing::warn!("the vectors stay as they are: {e:#}");
@@ -1061,16 +1072,10 @@ impl Index {
         }
     }
 
-    /// Nothing to look for, only filters (or nothing at all): the newest, or the most used.
-    fn browse(&self, q: &Query, filter: Filter, allowed: &Allowed, limit: usize) -> Result<Answer> {
-        let c = self.config();
-        let newest = !filter.is_empty() || c.look.start_with == "recent";
-        let bare = filter.is_empty();
-        if filter.is_empty() && c.look.start_with == "nothing" {
-            return Ok(Answer::default());
-        }
-        let (t, most) = (now(), limit * 3);
-        let facts = &allowed.facts;
+    /// The items worth most when nothing is looked for, the best first: the newest, or what is used most. `bare`: of all
+    /// there are.
+    fn foremost(&self, allowed: &Allowed, newest: bool, bare: bool, most: usize) -> Vec<(f64, u32)> {
+        let (t, facts) = (now(), &allowed.facts);
         let pinned = |flags: u8| if flags & PINNED != 0 { 1e6 } else { 0.0 };
         let lately = |last: Millis| if last > 0 { 2.0 * 0.5f64.powf((t - last).max(0) as f64 / 86_400_000.0 / 7.0) } else { 0.0 };
         let worth = |b: &Brief| {
@@ -1082,29 +1087,37 @@ impl Index {
             Some(if newest { b.date().min(t + 86_400_000) as f64 / 60_000.0 + pinned(b.flags) } else { facts.lifts.standing(b) as f64 + lately(last) })
         };
         let mut all: Vec<(f64, u32)> = vec![];
-        let take = |all: &mut Vec<(f64, u32)>| {
-            if all.len() > most {
-                all.select_nth_unstable_by(most, |a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
-                all.truncate(most);
-            }
-        };
         // the neighbours of which one can be worth most come first, until no other can be among the best
-        let mut zones: Vec<(f64, usize)> = allowed.zones(|n, z, _| (if newest { z.newest().min(t + 86_400_000) as f64 / 60_000.0 + pinned(z.flags) } else { facts.most(n) as f64 + 1e-6 + lately(z.last()) }, n));
+        let mut zones: Vec<(f64, usize)> = allowed.zones(|n, z, _| (if newest { z.newest().min(t + 86_400_000) as f64 / 60_000.0 + pinned(z.flags) } else { facts.most(n).ln() as f64 + 1e-6 + lately(z.last()) }, n));
         zones.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
         let mut at = 0;
         while at < zones.len() {
             let round = &zones[at..(at + at.max(32)).min(zones.len())];
             all.par_extend(round.par_iter().flat_map_iter(|(_, n)| allowed.here(*n).filter_map(|(i, b)| Some((worth(&b)?, i)))));
-            take(&mut all);
+            if all.len() > most {
+                all.select_nth_unstable_by(most, |a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
+                all.truncate(most);
+            }
             at += round.len();
             let least = if all.len() < most { f64::MIN } else { all.iter().map(|a| a.0).fold(f64::MAX, f64::min) };
             if zones.get(at).is_some_and(|z| z.0 < least) {
                 break;
             }
         }
-        let of = if allowed.asks() { allowed.count() } else { self.store.tally()?.iter().filter(|(s, k, _)| allowed.kinds >> k & 1 == 1 && allowed.has(*s)).map(|t| t.2).sum() };
-        take(&mut all);
         all.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
+        all
+    }
+
+    /// Nothing to look for, only filters (or nothing at all): the newest, or the most used.
+    fn browse(&self, q: &Query, filter: Filter, allowed: &Allowed, limit: usize) -> Result<Answer> {
+        let c = self.config();
+        let newest = !filter.is_empty() || c.look.start_with == "recent";
+        let bare = filter.is_empty();
+        if filter.is_empty() && c.look.start_with == "nothing" {
+            return Ok(Answer::default());
+        }
+        let all = self.foremost(allowed, newest, bare, limit * 3);
+        let of = if allowed.asks() { allowed.count() } else { self.store.tally()?.iter().filter(|(s, k, _)| allowed.kinds >> k & 1 == 1 && allowed.has(*s)).map(|t| t.2).sum() };
         let mut items: HashMap<u32, Item> = self.store.items(&all.iter().map(|x| x.1).collect::<Vec<_>>())?.into_iter().map(|i| (i.id, i)).collect();
         let hits: Vec<Hit> = all
             .into_iter()
@@ -1826,6 +1839,24 @@ mod tests {
         assert_eq!(start[0].item.title, "Report 9.txt");
         ix.store.note_asked("report 9").unwrap();
         assert_eq!(ix.complete("rep", 3).unwrap()[..2], ["report", "report 9"]);
+    }
+
+    #[test]
+    fn what_is_used_most_is_found_by_its_first_letters() {
+        let d = tempfile::tempdir().unwrap();
+        let ix = Index::open(d.path(), Config::default()).unwrap();
+        let src = ix.source("files", "Files").unwrap();
+        // many words begin so, and each stands in more names than the one that is used
+        for i in 0..180u8 {
+            let word = format!("Sl{}{}", (b'a' + i / 3 % 26) as char, (b'a' + i / 3 / 26) as char);
+            ix.put(src, 1, item(Kind::Document, &format!("/n/{i}"), &word, "nothing of note")).unwrap();
+        }
+        ix.put(src, 1, Found { uses: 40, used: Some(now()), ..item(Kind::App, "/a/slack", "Slack", "") }).unwrap();
+        while ix.write_words(100).unwrap() > 0 {}
+        assert!(!titles(&ix, "sl").contains(&"Slack".to_string()));
+        ix.refresh_often().unwrap();
+        assert_eq!(titles(&ix, "sl")[0], "Slack");
+        assert!(titles(&ix, "sl").len() > 30 && titles(&ix, "sla")[0] == "Slack");
     }
 
     #[test]

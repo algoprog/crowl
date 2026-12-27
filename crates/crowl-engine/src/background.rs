@@ -254,7 +254,8 @@ pub fn labels(e: Arc<Engine>) {
 /// What is done now and then.
 pub fn minutes(e: Arc<Engine>) {
     let mut last_tidy = now();
-    let mut last_lifts = now();
+    // the first time soon after the start
+    let mut last_lifts = 0;
     let mut ticks = 0u64;
     while !e.ending.is() {
         std::thread::sleep(Duration::from_millis(330));
@@ -302,6 +303,9 @@ pub fn minutes(e: Arc<Engine>) {
         if now() - last_lifts > 1_800_000 {
             last_lifts = now();
             e.ix.refresh_lifts();
+            if let Err(err) = e.ix.refresh_often() {
+                tracing::warn!("what is used most is not known: {err:#}");
+            }
         }
         let free = e.hold().is_none() && !e.board.reading() && e.away();
         if now() - last_tidy > 6 * 3_600_000 && free || now() - last_tidy > 48 * 3_600_000 {

@@ -33,7 +33,7 @@ use crate::best::Hit;
 use crate::items::Items;
 use crate::model::{Chunk, Item};
 use crate::query::{Filter, Query};
-use crate::words::CrowlTokenizer;
+use crate::words::{CrowlTokenizer, Words};
 
 const TOKENS: &str = "crowl";
 const MARKS: &str = "marks";
@@ -69,6 +69,9 @@ const ABOUT: usize = 2;
 const BODY: usize = 3;
 /// So many passages with the words that a few letters may stand for are enough to choose from.
 const PLENTY: f32 = 2e6;
+/// Of the names of what is used most, so many words are tried for a few letters, and so many are looked at in each name.
+const OFTEN: usize = 10;
+const OF_A_NAME: usize = 8;
 const WORTH: [f32; FIELDS] = [3.0, 2.0, 0.7, 1.0];
 
 pub struct Lexical {
@@ -77,6 +80,8 @@ pub struct Lexical {
     ready: RwLock<Arc<Ready>>,
     /// The words that most passages have.
     common: RwLock<Option<Common>>,
+    /// The words in the names of what is used most, in their order, each with how many are used more.
+    often: RwLock<Vec<(String, u32)>>,
     dir: PathBuf,
     writer: Mutex<Option<IndexWriter>>,
     f: Fields,
@@ -144,7 +149,7 @@ impl Lexical {
         index.set_multithread_executor(std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8))?;
         let reader = index.reader_builder().reload_policy(ReloadPolicy::Manual).try_into()?;
         let ready = Ready::new(reader.searcher(), f.all(), f.marks, None, dir)?;
-        Ok(Lexical { index, reader, ready: RwLock::new(Arc::new(ready)), common: RwLock::new(Common::read(&dir.join(COMMON))), dir: dir.to_path_buf(), writer: Mutex::new(None), f })
+        Ok(Lexical { index, reader, ready: RwLock::new(Arc::new(ready)), common: RwLock::new(Common::read(&dir.join(COMMON))), often: RwLock::default(), dir: dir.to_path_buf(), writer: Mutex::new(None), f })
     }
 
     fn ready(&self) -> Arc<Ready> {
@@ -279,6 +284,25 @@ impl Lexical {
         self.ready().passing(f)
     }
 
+    /// Takes in what is used most, by name, the most used first. A few letters are tried as these words too, however
+    /// many others begin so and are more common.
+    pub fn set_often<'a>(&self, names: impl Iterator<Item = &'a str>) {
+        let mut words = vec![];
+        for (n, name) in names.enumerate() {
+            words.extend(Words::of(name).iter().take(OF_A_NAME).map(|w| (w.text.to_string(), n as u32)));
+        }
+        words.sort_unstable();
+        words.dedup_by(|a, b| a.0 == b.0);
+        *self.often.write() = words;
+    }
+    fn often(&self, start: &str) -> Vec<String> {
+        let all = self.often.read();
+        let from = all.partition_point(|w| w.0.as_str() < start);
+        let mut some: Vec<&(String, u32)> = all[from..].iter().take_while(|w| w.0.starts_with(start)).collect();
+        some.sort_unstable_by_key(|w| w.1);
+        some.into_iter().take(OFTEN).map(|w| w.0.clone()).collect()
+    }
+
     /// What each typed word can stand for in this index.
     pub fn meant(&self, q: &Query) -> Vec<Meant> {
         let ready = self.ready();
@@ -293,6 +317,8 @@ impl Lexical {
                 let mut m = Meant { words: vec![(w.stem.clone(), 1.0)], weight: telling(itself), guessed: false };
                 let typed = w.raw.chars().count();
                 if w.open && typed >= 1 {
+                    // the more of a word is typed, the surer
+                    let sure = |word: &str| 0.72 + 0.23 * typed as f32 / word.chars().count().max(1) as f32;
                     let more = self.starting(&ready, &w.raw, if typed == 1 { &[TITLE, NAMES] } else { &[TITLE, NAMES, ABOUT, BODY] });
                     let mut n = itself;
                     for (word, c) in more.into_iter().filter(|(x, _)| *x != w.stem).take(40) {
@@ -300,10 +326,15 @@ impl Lexical {
                         if n > PLENTY {
                             break;
                         }
-                        // the more of the word is typed, the surer
-                        let typed_part = typed as f32 / word.chars().count().max(1) as f32;
-                        m.words.push((word, 0.72 + 0.23 * typed_part));
+                        let sure = sure(&word);
+                        m.words.push((word, sure));
                         n += c as f32;
+                    }
+                    for word in self.often(&w.raw) {
+                        if m.words.iter().all(|x| x.0 != word) {
+                            let sure = sure(&word);
+                            m.words.push((word, sure));
+                        }
                     }
                     m.weight = telling(n.min(all));
                 }

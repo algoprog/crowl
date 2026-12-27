@@ -187,7 +187,7 @@ pub struct View {
     /// Zones there is room for.
     room: usize,
     pub lifts: Arc<Lifts>,
-    /// What an item of each zone is lifted by at most, worked out when somebody asks.
+    /// By how many times an item of each zone is lifted at most, worked out when somebody asks.
     most: Vec<AtomicU32>,
     /// What any item is: behind a number that goes up with each change, so that nobody writes down what no longer holds.
     highest: AtomicU64,
@@ -209,23 +209,24 @@ impl View {
     pub fn zone(&self, n: usize) -> Zone {
         self.zones.read::<Zone, 9>(HEAD + n * WIDE)
     }
-    /// What an item of this zone is lifted by at most.
+    /// By how many times an item of this zone is lifted at most. 0: there is none in it.
     pub fn most(&self, n: usize) -> f32 {
         let known = self.most[n].load(Ordering::Relaxed);
         if known != UNKNOWN {
             return f32::from_bits(known);
         }
-        let most = self.lifts.most(&self.zone(n));
+        // a little more than it is, for what is lost in reckoning
+        let most = (self.lifts.most(&self.zone(n)) + 1e-6).exp();
         self.most[n].store(most.to_bits(), Ordering::Relaxed);
         most
     }
-    /// What any item is lifted by at most.
+    /// By how many times any item is lifted at most.
     pub fn highest(&self) -> f32 {
         let was = self.highest.load(Ordering::Acquire);
         if was as u32 != UNKNOWN {
             return f32::from_bits(was as u32);
         }
-        let most = (0..self.room).into_par_iter().with_min_len(4096).map(|n| self.most(n)).reduce(|| f32::MIN, f32::max);
+        let most = (0..self.room).into_par_iter().with_min_len(4096).map(|n| self.most(n)).reduce(|| 0.0, f32::max);
         // unless something changed meanwhile
         _ = self.highest.compare_exchange(was, was & !(UNKNOWN as u64) | most.to_bits() as u64, Ordering::AcqRel, Ordering::Relaxed);
         most
@@ -419,19 +420,19 @@ mod tests {
         let v = f.view();
         let mut close = 0;
         for z in 0..200 {
-            let most = v.each(z).map(|(i, _)| v.lift(i).unwrap()).fold(f32::MIN, f32::max);
-            assert!(v.most(z) >= most - 1e-5, "{} is less than {most}", v.most(z));
-            close += (v.most(z) - most < 0.25) as usize;
+            let most = v.each(z).map(|(i, _)| v.lift(i).unwrap()).fold(f32::MIN, f32::max).exp();
+            assert!(v.most(z) >= most * 0.99999, "{} is less than {most}", v.most(z));
+            close += (v.most(z) < most * 1.28) as usize;
             let (one, all) = (v.zone(z), v.each(z).collect::<Vec<_>>());
             assert!(all.iter().all(|(_, b)| one.kinds >> b.kind & 1 == 1 && one.sources >> b.src & 1 == 1 && b.date() >= one.oldest() && b.date() <= one.newest() && b.used().max(b.opened()) <= one.last()));
         }
         assert!(close > 80, "{close}");
         // what is lifted by other settings
         f.lift(Lifts::new(&Ranking { used: 0.0, fresh: 0.0, pinned: 0.0, ..Default::default() }, &[], now()));
-        assert!(f.view().most(3) == 0.0 && v.most(3) > 0.0);
+        assert!((f.view().most(3) - 1.0).abs() < 1e-5 && v.most(3) > 1.0);
         // what is taken out counts no more
         let last: Vec<u32> = v.each(5).map(|x| x.0).collect();
         last.iter().for_each(|i| f.note(*i, || Ok(Brief::default())).unwrap());
-        assert_eq!((v.zone(5).live, v.zone(5).kinds), (0, 0));
+        assert_eq!((v.zone(5).live, v.zone(5).kinds, f.view().most(5)), (0, 0, 0.0));
     }
 }

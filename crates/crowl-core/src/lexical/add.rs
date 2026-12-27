@@ -219,21 +219,13 @@ impl Ready {
     }
     /// How many passages have a word in a field.
     pub fn having(&self, field: usize, word: &str) -> u64 {
-        self.lists(field, word).map_or(0, |l| l.iter().flatten().map(|l| l.doc_freq as u64).sum())
+        self.lists(field, word).map_or(0, |l| entries(&l))
     }
 
     /// The best passage of each of the `most` best items.
     pub fn best(&self, asked: &Asked, most: usize, lift: &dyn Lift) -> Result<Vec<Hit>> {
-        let ways: Vec<&Way> = asked.words.iter().chain(&asked.must).flatten().chain(&asked.without).collect();
-        let of = |w: &&Way| self.lists(w.field, &w.word);
-        let lists: Vec<Lists> = if ways.len() * self.parts.len() > LOOKED_UP { ways.par_iter().map(of).collect::<Result<_>>()? } else { ways.iter().map(of).collect::<Result<_>>()? };
-        let entries = |i: usize| lists[i].iter().flatten().map(|l| l.doc_freq as u64).sum::<u64>();
-        // a word that is nearly everywhere says nothing
-        let all = self.passages();
-        let worth: Vec<f32> = ways.iter().enumerate().map(|(i, w)| w.worth * (SOON + 1.0) * (rarity(all, entries(i)) / 0.1).min(1.0)).collect();
-        let much = (0..ways.len()).map(entries).sum::<u64>() > MUCH;
-
-        let s = Search { ready: self, asked, lists: &lists, worth: &worth, lift, highest: lift.highest(), most: most.max(1), best: Mutex::new(Top::new(most.max(1))), floor: AtomicU32::new(0) };
+        let s = self.search(asked, most, lift)?;
+        let much = s.lists.iter().map(entries).sum::<u64>() > MUCH;
         let (large, others): (Vec<usize>, Vec<usize>) = (0..self.parts.len()).partition(|i| s.worth_it(*i));
         let shares: Vec<(usize, u32, u32)> = others
             .into_iter()
@@ -253,6 +245,19 @@ impl Ready {
         let best = s.best.into_inner().done();
         Ok(best.into_iter().map(|h| Hit { chunk: self.parts[(h.chunk >> 32) as usize].chunks.first(h.chunk as u32).unwrap_or(0), ..h }).collect())
     }
+    fn search<'a>(&'a self, asked: &'a Asked, most: usize, lift: &'a dyn Lift) -> Result<Search<'a>> {
+        let ways: Vec<&Way> = asked.words.iter().chain(&asked.must).flatten().chain(&asked.without).collect();
+        let of = |w: &&Way| self.lists(w.field, &w.word);
+        let lists: Vec<Lists> = if ways.len() * self.parts.len() > LOOKED_UP { ways.par_iter().map(of).collect::<Result<_>>()? } else { ways.iter().map(of).collect::<Result<_>>()? };
+        // a word that is nearly everywhere says nothing
+        let all = self.passages();
+        let worth = ways.iter().zip(&lists).map(|(w, l)| w.worth * (SOON + 1.0) * (rarity(all, entries(l)) / 0.1).min(1.0)).collect();
+        Ok(Search { ready: self, asked, lists, worth, lift, highest: lift.highest(), most: most.max(1), best: Mutex::new(Top::new(most.max(1))), floor: AtomicU32::new(0) })
+    }
+}
+/// How many passages a word has, in all parts.
+fn entries(lists: &Lists) -> u64 {
+    lists.iter().flatten().map(|l| l.doc_freq as u64).sum()
 }
 
 /// A search while it goes on.
@@ -260,8 +265,8 @@ struct Search<'a> {
     ready: &'a Ready,
     asked: &'a Asked,
     /// Where the lists of each way are, and what it is worth, in the order of `words`, `must` and `without`.
-    lists: &'a [Lists],
-    worth: &'a [f32],
+    lists: Vec<Lists>,
+    worth: Vec<f32>,
     lift: &'a dyn Lift,
     /// No item at all is lifted more.
     highest: f32,
@@ -376,10 +381,7 @@ impl<'a> Search<'a> {
     }
     /// Goes through those stretches of large parts that can hold one of the best.
     fn where_it_matters(&self, parts: &[usize]) -> Result<()> {
-        // bounds are whole numbers: as many as there is room for to the most a passage can count
-        let grown = |i: &usize| self.ready.parts[*i].tops.iter().flat_map(|t| t.grown(&self.ready.usual)).fold(1.0, f32::max);
-        let (all, most) = self.counts();
-        let unit = tops::FULL / (all.max(most) * parts.iter().map(grown).fold(1.0, f32::max)).max(f32::MIN_POSITIVE);
+        let unit = self.unit(parts);
         // a single part needs no other threads
         let mut bounds: Vec<Bounds> = if let [one] = parts { vec![self.bounds(*one, unit)?] } else { parts.par_iter().map(|i| self.bounds(*i, unit)).collect::<Result<_>>()? };
         let promise = tops::Promise::of(&bounds);
@@ -398,6 +400,12 @@ impl<'a> Search<'a> {
             }
             (upto, n) = (above, n * THEN);
         }
+    }
+    /// Bounds are whole numbers. So many of them stand for 1: as many as there is room for.
+    fn unit(&self, parts: &[usize]) -> f32 {
+        let grown = |i: &usize| self.ready.parts[*i].tops.iter().flat_map(|t| t.grown(&self.ready.usual)).fold(1.0, f32::max);
+        let (all, most) = self.counts();
+        tops::FULL / (all.max(most) * parts.iter().map(grown).fold(1.0, f32::max)).max(f32::MIN_POSITIVE)
     }
     /// What a passage of each stretch of a part counts at most, lifted, in parts of the most there can be.
     fn bounds(&self, part: usize, unit: f32) -> Result<Bounds> {
@@ -684,13 +692,15 @@ mod tests {
         }
     }
 
-    /// The same as `Ready::best`, passage by passage, with nothing left out or put together.
-    fn plainly(r: &Ready, asked: &Asked, most: usize, lift: &dyn Lift) -> Vec<f32> {
+    /// Of each part, what each word counts in each passage that fits, with the item it is of.
+    type Plain = Vec<Vec<(DocId, u32, Vec<f32>)>>;
+    /// Reckoned passage by passage, with nothing left out or put together.
+    fn plainly(r: &Ready, asked: &Asked) -> Plain {
         let readers = r.searcher.segment_readers();
         let all: u64 = readers.iter().map(|s| s.max_doc() as u64).sum();
         let usual = r.fields.map(|f| readers.iter().map(|s| s.inverted_index(f).unwrap().total_num_tokens()).sum::<u64>() as f32 / all as f32);
         let term = |w: &Way| Term::from_field_text(r.fields[w.field], &w.word);
-        let mut best: BTreeMap<u32, f32> = BTreeMap::new();
+        let mut plain = vec![];
         for s in readers {
             // what each way counts in each passage where it is
             let of = |w: &Way| -> BTreeMap<DocId, f32> {
@@ -709,24 +719,59 @@ mod tests {
             let ways = |all: &[Vec<Way>]| all.iter().map(|w| w.iter().map(|w| (w.field, of(w))).collect::<Vec<_>>()).collect::<Vec<_>>();
             let (words, must, without) = (ways(&asked.words), ways(&asked.must), asked.without.iter().map(of).collect::<Vec<_>>());
             let items = s.fast_fields().u64("item").unwrap();
-            for d in (0..s.max_doc()).filter(|d| !s.is_deleted(*d)) {
-                let sum: f32 = words.iter().map(|w| {
+            let fits = |d: &DocId| !s.is_deleted(*d) && must.iter().all(|m| m.iter().any(|x| x.1.contains_key(d))) && !without.iter().any(|x| x.contains_key(d));
+            plain.push((0..s.max_doc()).filter(fits).map(|d| {
+                let counts = words.iter().map(|w| {
                     let by: Vec<f32> = (0..FIELDS).map(|f| w.iter().filter(|x| x.0 == f).filter_map(|x| x.1.get(&d)).copied().fold(0.0, f32::max)).collect();
                     let most = by.iter().copied().fold(0.0, f32::max);
                     most + 0.1 * (by.iter().sum::<f32>() - most)
-                }).sum();
-                let item = items.first(d).unwrap() as u32;
-                let fits = must.iter().all(|m| m.iter().any(|x| x.1.contains_key(&d))) && !without.iter().any(|x| x.contains_key(&d));
-                if let Some(l) = lift.lift(item).filter(|_| sum > 0.0 && fits) {
-                    let b = best.entry(item).or_default();
-                    *b = b.max(sum * l);
-                }
+                });
+                (d, items.first(d).unwrap() as u32, counts.collect())
+            }).collect());
+        }
+        plain
+    }
+    fn best(plain: &Plain, most: usize, lift: &dyn Lift) -> Vec<f32> {
+        let mut best: BTreeMap<u32, f32> = BTreeMap::new();
+        for (_, item, counts) in plain.iter().flatten() {
+            let sum: f32 = counts.iter().sum();
+            if let Some(l) = lift.lift(*item).filter(|_| sum > 0.0) {
+                let b = best.entry(*item).or_default();
+                *b = b.max(sum * l);
             }
         }
         let mut best: Vec<f32> = best.into_values().collect();
         best.sort_by(|a, b| b.total_cmp(a));
         best.truncate(most);
         best
+    }
+    /// No stretch of a part says less than one of its passages counts, neither of all words nor of those after each one.
+    /// Tells how much more they say, taking all together: the sum of what they say, and of what they could.
+    fn stretches_hold(s: &Search, part: usize, plain: &Plain, round: usize) -> (f32, f32) {
+        let mut n = 0;
+        let there = |w: &Vec<Way>| {
+            n += w.len();
+            s.lists[n - w.len()..n].iter().any(|l| l[part].is_some())
+        };
+        let there: Vec<bool> = s.asked.words.iter().map(there).collect();
+        let unit = s.unit(&[part]);
+        let says = s.bounds(part, unit).unwrap();
+        let Some(told) = s.told(part, |row, counts, _| Ok((row, counts))).unwrap() else { return (0.0, 0.0) };
+        let mut rest = Rest::of(told.words);
+        let mut could: BTreeMap<usize, f32> = BTreeMap::new();
+        for (d, item, counts) in &plain[part] {
+            let (stretch, Some(l)) = (*d as usize / STRETCH, s.lift.lift(*item)) else { continue };
+            let counts: Vec<f32> = counts.iter().zip(&there).filter(|x| *x.1).map(|x| *x.0).collect();
+            let all = counts.iter().sum::<f32>() * l / s.highest * unit;
+            assert!(says.most[stretch] as f32 >= all, "round {round}, passage {d}: {} is less than {all}", says.most[stretch]);
+            for (i, after) in rest.at(stretch, says.others[stretch]).iter().enumerate() {
+                let all: f32 = counts[i + 1..].iter().sum();
+                assert!(after * 1.00001 >= all, "round {round}, passage {d}, after word {i}: {after} is less than {all}");
+            }
+            let c = could.entry(stretch).or_default();
+            *c = c.max(all);
+        }
+        (could.keys().map(|s| says.most[*s] as f32).sum(), could.values().sum())
     }
 
     #[test]
@@ -763,7 +808,7 @@ mod tests {
         assert_eq!(zones(&large.items, large.passages), large.tops.as_ref().unwrap().zones());
 
         let mut rng = StdRng::seed_from_u64(11);
-        let mut by_tops = 0;
+        let (mut by_tops, mut said) = (0, (0.0, 0.0));
         for round in 0..300 {
             let common = |rng: &mut StdRng| {
                 let of = if rng.random_bool(0.7) { 12 } else { 150 };
@@ -784,13 +829,22 @@ mod tests {
             }
             let (most, lifts) = ([1, 5, 40, 3000][rng.random_range(0..4)], Lifts(lifts));
             let found: Vec<f32> = r.best(&asked, most, &lifts).unwrap().iter().map(|h| h.score).collect();
-            let plain = plainly(&r, &asked, most, &lifts);
-            assert_eq!(found.len(), plain.len(), "round {round}");
-            assert!(found.iter().zip(&plain).all(|(a, b)| (a - b).abs() < 1e-4 * b), "round {round}: {found:?} {plain:?}");
-            let lists: Vec<Lists> = asked.words.iter().chain(&asked.must).flatten().chain(&asked.without).map(|w| r.lists(w.field, &w.word).unwrap()).collect();
-            let s = Search { ready: &r, asked: &asked, lists: &lists, worth: &[], lift: &lifts, highest: 1.0, most, best: Mutex::new(Top::new(1)), floor: AtomicU32::new(0) };
-            by_tops += (0..r.parts.len()).filter(|i| s.worth_it(*i)).count();
+            let plain = plainly(&r, &asked);
+            let best = best(&plain, most, &lifts);
+            assert_eq!(found.len(), best.len(), "round {round}");
+            assert!(found.iter().zip(&best).all(|(a, b)| (a - b).abs() < 1e-4 * b), "round {round}: {found:?} {best:?}");
+            let s = r.search(&asked, most, &lifts).unwrap();
+            for part in (0..r.parts.len()).filter(|i| s.worth_it(*i)) {
+                let (says, could) = stretches_hold(&s, part, &plain, round);
+                by_tops += 1;
+                if round % 20 == 0 {
+                    // nothing is left out, and none stands out
+                    said = (said.0 + says, said.1 + could);
+                }
+            }
         }
         assert!(by_tops > 200, "{by_tops}");
+        // and they do not say much more, or they would be of no use
+        assert!(said.0 < 2.2 * said.1, "{said:?}");
     }
 }
