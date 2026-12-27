@@ -1111,7 +1111,7 @@ impl Index {
                 .filter_map(|n| {
                     let z = facts.zone(n);
                     allowed.zone(&z)?;
-                    Some((if newest { z.newest().min(t + 86_400_000) as f64 / 60_000.0 + pinned(z.flags) } else { facts.most(n) as f64 + 1e-5 + lately(z.last()) }, n))
+                    Some((if newest { z.newest().min(t + 86_400_000) as f64 / 60_000.0 + pinned(z.flags) } else { facts.most(n) as f64 + 1e-6 + lately(z.last()) }, n))
                 })
                 .collect();
             zones.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
@@ -1127,7 +1127,7 @@ impl Index {
                 }
             }
         }
-        let of = allowed.count();
+        let of = if allowed.asks() { allowed.count() } else { self.store.tally()?.iter().filter(|(s, k, _)| allowed.kinds >> k & 1 == 1 && allowed.has(*s)).map(|t| t.2).sum() };
         take(&mut all);
         all.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
         let mut items: HashMap<u32, Item> = self.store.items(&all.iter().map(|x| x.1).collect::<Vec<_>>())?.into_iter().map(|i| (i.id, i)).collect();

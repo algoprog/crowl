@@ -203,6 +203,8 @@ fn split(s: &str) -> Vec<String> {
 }
 
 const ITEM: &str = "i.id, s.name, i.ext, i.kind, i.title, i.open, i.place, i.author, i.people, i.created, i.modified, i.added, i.mime, i.size, i.uses, i.used, i.opens, i.opened, i.starred, i.pinned, i.category, i.keywords, i.summary, i.extra, i.hash";
+/// CROSS: the items are found first. Of the few sources SQLite would rather go through all that is in each.
+const ITEMS: &str = "items i CROSS JOIN sources s ON s.id = i.src";
 fn item(r: &Row) -> rusqlite::Result<Item> {
     item_at(r, 0)
 }
@@ -464,7 +466,7 @@ impl Store {
             return Ok(vec![]);
         }
         let list = ids(&want.iter().map(|i| *i as u64).collect::<Vec<_>>());
-        self.reading(|c| Ok(c.prepare(&format!("SELECT {ITEM} FROM items i JOIN sources s ON s.id = i.src WHERE i.id IN ({list})"))?.query_map([], item)?.collect::<rusqlite::Result<_>>()?))
+        self.reading(|c| Ok(c.prepare(&format!("SELECT {ITEM} FROM {ITEMS} WHERE i.id IN ({list})"))?.query_map([], item)?.collect::<rusqlite::Result<_>>()?))
     }
     pub fn item(&self, id: u32) -> Result<Option<Item>> {
         Ok(self.items(&[id])?.pop())
@@ -531,7 +533,7 @@ impl Store {
     }
     /// Items by a order of the store's own: for the first screen, the wall's timeline and exports.
     pub fn listed(&self, sql: &str, args: &[String]) -> Result<Vec<Item>> {
-        self.reading(|c| Ok(c.prepare(&format!("SELECT {ITEM} FROM items i JOIN sources s ON s.id = i.src WHERE {sql}"))?.query_map(rusqlite::params_from_iter(args), item)?.collect::<rusqlite::Result<_>>()?))
+        self.reading(|c| Ok(c.prepare(&format!("SELECT {ITEM} FROM {ITEMS} WHERE {sql}"))?.query_map(rusqlite::params_from_iter(args), item)?.collect::<rusqlite::Result<_>>()?))
     }
     /// The same by the source's number.
     pub fn tally(&self) -> Result<Vec<(u16, u8, usize)>> {
@@ -689,7 +691,7 @@ impl Store {
         let only = format!("AND (c.media IS NOT NULL) = {}", pictures as u8);
         self.reading(|c| {
             let mut texts = self.pack.reader();
-            let sql = format!("SELECT {CHUNK}, {ITEM} FROM chunks c JOIN items i ON i.id = c.item JOIN sources s ON s.id = i.src WHERE c.state < 1 {only} ORDER BY c.state DESC, c.id DESC LIMIT ?1");
+            let sql = format!("SELECT {CHUNK}, {ITEM} FROM chunks c CROSS JOIN items i ON i.id = c.item CROSS JOIN sources s ON s.id = i.src WHERE c.state < 1 {only} ORDER BY c.state DESC, c.id DESC LIMIT ?1");
             let mut q = c.prepare_cached(&sql)?;
             let mut rows = q.query([most])?;
             let mut out = vec![];

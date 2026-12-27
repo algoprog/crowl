@@ -22,8 +22,9 @@ const IN_A_ROW: usize = 6;
 pub fn read(e: &Engine, out: &mut Intake, again: &mut Option<Millis>) -> Result<Done> {
     let c = e.ix.config();
     let often = c.browsers.read_pages == "often";
-    let which = format!("i.kind IN ({}, {}) AND (i.starred = 1 OR i.kind = {} {})", Kind::Page as u8, Kind::Bookmark as u8, Kind::Bookmark as u8, if often { "OR i.uses >= 5" } else { "" });
-    let mut want: Vec<(String, u32)> = e.ix.store.listed(&which, &[])?.into_iter().filter(|i| c.browsers.on.contains(&i.source)).map(|i| (if i.open.is_empty() { i.ext } else { i.open }, i.uses)).filter(|(u, _)| u.starts_with("http")).collect();
+    let of: Vec<String> = c.browsers.on.iter().filter_map(|b| e.ix.store.source_of(b).transpose()).collect::<Result<Vec<_>>>()?.iter().map(u16::to_string).collect();
+    let which = format!("i.src IN ({}) AND i.kind IN ({}, {}) AND (i.starred = 1 OR i.kind = {} {})", of.join(","), Kind::Page as u8, Kind::Bookmark as u8, Kind::Bookmark as u8, if often { "OR i.uses >= 5" } else { "" });
+    let mut want: Vec<(String, u32)> = e.ix.store.listed(&which, &[])?.into_iter().map(|i| (if i.open.is_empty() { i.ext } else { i.open }, i.uses)).filter(|(u, _)| u.starts_with("http")).collect();
     // each once, the most used first
     want.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
     want.dedup_by(|a, b| a.0 == b.0);

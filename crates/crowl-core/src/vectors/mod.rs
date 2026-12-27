@@ -574,8 +574,8 @@ const MOST: usize = 4096;
 const MANY_LISTS: usize = 1 << 15;
 const NEAR_GROUPS: usize = 256;
 /// Lists are read until the best row of the next would have to be that many deviations better than usual to be among
-/// so many of the best.
-const FAR: f64 = 2.5;
+/// so many of the best. With 2.5 it reads half as much, and finds 1 in 80 fewer of the right ones (docs/bench/scale.txt).
+const FAR: f64 = 3.5;
 const SURE_OF: usize = 50;
 /// So long one thread works alone.
 const ALONE: Duration = Duration::from_micros(250);

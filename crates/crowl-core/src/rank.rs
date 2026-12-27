@@ -96,7 +96,17 @@ impl Lifts {
 
 /// 1 for what is of now, whether it is past or to come, and half of it after so many days.
 fn newness(age: Millis, half_life: f32) -> f32 {
-    0.5f32.powf(age as f32 / DAY / half_life)
+    halved(age as f32 / DAY / half_life)
+}
+/// 1 halved so many times, right to about 6 places. It is asked for many thousands of items in each search, for which
+/// `powf` takes too long.
+#[inline]
+fn halved(times: f32) -> f32 {
+    let whole = times.ceil().min(120.0);
+    let more = (whole - times).max(0.0);
+    // 2 to the power of `more`, 0 to 1
+    let part = 1.0 + more * (0.693_153_1 + more * (0.240_153_6 + more * (0.055_826_32 + more * (0.008_989_34 + more * 0.001_877_577))));
+    part * f32::from_bits((127 - whole as u32) << 23)
 }
 /// How often something was used, where each time fades.
 fn use_of(b: &Brief, now: Millis) -> f32 {
@@ -571,6 +581,15 @@ mod tests {
         assert!(sure(0.17, &s) < 0.01 && sure(0.45, &s) < 0.3 && sure(0.70, &s) > 0.8);
         let pictures = Spread { count: 10_000, others: 10_000, mean: 0.05, deviation: 0.03 };
         assert!(sure(0.25, &pictures) > 0.7 && sure(0.25, &s) < 0.05);
+    }
+
+    #[test]
+    fn halving_is_quick_and_right() {
+        for i in 0..4000 {
+            let t = i as f32 * 0.03;
+            assert!((halved(t) / 0.5f32.powf(t) - 1.0).abs() < 2e-6, "{t}");
+        }
+        assert!(halved(0.0) == 1.0 && halved(1e9) < 1e-30);
     }
 
     #[test]

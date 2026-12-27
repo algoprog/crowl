@@ -1,5 +1,6 @@
 //! Fills an index with very many real passages and measures all that could grow slower with their number.
 //! cargo run --release -p crowl-core --example scale -- fill SET_DIR INDEX_DIR ROWS
+//! cargo run --release -p crowl-core --example scale -- tidy SET_DIR INDEX_DIR
 //! cargo run --release -p crowl-core --example scale -- ask SET_DIR INDEX_DIR [QUESTIONS] [settings as JSON]
 //! SET_DIR holds corpus.jsonl, queries.jsonl and qrels/test.tsv as BEIR has them, docs.ids and queries.ids, and the
 //! vectors one after the other as half floats, docs.f16 and queries.f16 (docs/bench/README.md says where from).
@@ -46,6 +47,24 @@ fn memory() -> String {
     }
     #[cfg(not(target_os = "macos"))]
     std::fs::read_to_string("/proc/self/status").unwrap_or_default().lines().filter(|l| l.starts_with("RssAnon") || l.starts_with("VmRSS")).collect::<Vec<_>>().join(", ")
+}
+/// How much the processor worked for this program, in millions of cycles (elsewhere than on a Mac in milliseconds): unlike
+/// the time that passed, it hardly depends on what else runs.
+fn worked() -> f64 {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        let mut r: libc::rusage_info_v4 = std::mem::zeroed();
+        libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, (&raw mut r).cast());
+        r.ri_cycles as f64 / 1e6
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    unsafe {
+        let mut u: libc::rusage = std::mem::zeroed();
+        libc::getrusage(libc::RUSAGE_SELF, &mut u);
+        [u.ru_utime, u.ru_stime].iter().map(|t| t.tv_sec as f64 * 1e3 + t.tv_usec as f64 / 1e3).sum()
+    }
+    #[cfg(not(unix))]
+    0.0
 }
 /// A made-up name, the same each time.
 fn name(of: u64) -> String {
@@ -126,8 +145,10 @@ fn ask(set: &str, dir: &Path, most: usize, patch: &Value) -> anyhow::Result<()> 
         let t = Instant::now();
         let said = f();
         let first = ms(t);
+        let w = worked();
         let mut all: Vec<f64> = (0..5).map(|_| { let t = Instant::now(); f(); ms(t) }).collect();
-        println!("  {what:<28} {} · at first {first:.1} ms{}", half(&mut all), if said.is_empty() { String::new() } else { format!(" · {said}") });
+        let w = (worked() - w) / 5.0;
+        println!("  {what:<28} {} · {w:.1} million cycles · at first {first:.1} ms{}", half(&mut all), if said.is_empty() { String::new() } else { format!(" · {said}") });
     };
     println!("what the window asks for all the time, middle time (slowest twentieth):");
     time("how many items", &|| ix.items().to_string());
@@ -142,6 +163,7 @@ fn ask(set: &str, dir: &Path, most: usize, patch: &Value) -> anyhow::Result<()> 
     let run = |what: &str, n: usize, make: &(dyn Fn(&str, usize) -> Request + Sync), by_meaning: bool| -> anyhow::Result<()> {
         let (mut all, mut words, mut near) = (vec![], vec![], vec![]);
         let mut found = 0;
+        let w = worked();
         for (i, (q, v)) in questions.iter().enumerate().take(n) {
             let t = Instant::now();
             let a = ix.search(&make(q, i), by_meaning.then_some(v.as_slice()))?;
@@ -150,7 +172,8 @@ fn ask(set: &str, dir: &Path, most: usize, patch: &Value) -> anyhow::Result<()> 
             near.push(a.took[1] as f64);
             found += a.results.len();
         }
-        println!("  {what:<28} {:<20} words {:<18} meaning {:<18} {:.0} results", half(&mut all), half(&mut words), half(&mut near), found as f64 / n.min(questions.len()) as f64);
+        let n = n.min(questions.len()) as f64;
+        println!("  {what:<28} {:<20} words {:<18} meaning {:<18} {:>5.1} million cycles, {:.0} results", half(&mut all), half(&mut words), half(&mut near), (worked() - w) / n, found as f64 / n);
         Ok(())
     };
     let plain = |q: &str| Request { text: q.to_string(), limit: 40, ..Default::default() };
@@ -206,16 +229,19 @@ fn ask(set: &str, dir: &Path, most: usize, patch: &Value) -> anyhow::Result<()> 
         r["ranking"].as_object_mut().into_iter().for_each(|o| o.extend(more.as_object().cloned().unwrap_or_default()));
         ix.set_config(config.patched(&r)?)?;
         let t = Instant::now();
-        let scores: Vec<(f64, f64)> = {
-            use rayon::prelude::*;
-            asked.par_iter().take(questions.len()).zip(&questions).map(|(id, (q, v))| {
+        let next = AtomicUsize::new(0);
+        let scores = parking_lot::Mutex::new(vec![]);
+        let some = || {
+            while let Some((id, (q, v))) = { let i = next.fetch_add(1, Ordering::Relaxed); asked.get(i).zip(questions.get(i)) } {
                 let want = &right[id];
                 let a = ix.search(&Request { text: q.to_string(), limit: 10, ..Default::default() }, Some(v)).map(|a| a.results).unwrap_or_default();
                 let gain = |at: usize| 1.0 / (at as f64 + 2.0).log2();
                 let hits: Vec<usize> = a.iter().enumerate().filter(|(_, h)| want.contains(&h.item.ext)).map(|x| x.0).collect();
-                (hits.iter().map(|i| gain(*i)).sum::<f64>() / (0..want.len().min(10)).map(gain).sum::<f64>(), hits.len() as f64 / want.len().min(10) as f64)
-            }).collect()
+                scores.lock().push((hits.iter().map(|i| gain(*i)).sum::<f64>() / (0..want.len().min(10)).map(gain).sum::<f64>(), hits.len() as f64 / want.len().min(10) as f64));
+            }
         };
+        std::thread::scope(|s| (0..8).for_each(|_| _ = s.spawn(some)));
+        let scores: Vec<(f64, f64)> = scores.into_inner();
         let n = scores.len() as f64;
         println!("{what:<8} nDCG@10 {:.4} · recall@10 {:.1}% · {} questions in {:.1} s", scores.iter().map(|s| s.0).sum::<f64>() / n, scores.iter().map(|s| s.1).sum::<f64>() / n * 100.0, scores.len(), t.elapsed().as_secs_f32());
     }
@@ -227,6 +253,14 @@ fn main() -> anyhow::Result<()> {
     let n = |i: usize, or: usize| a.get(i).and_then(|x| x.parse().ok()).unwrap_or(or);
     match a.first().map(String::as_str) {
         Some("fill") => fill(&a[1], Path::new(&a[2]), n(3, 1_000_000)),
+        Some("tidy") => {
+            let ix = Index::open(Path::new(&a[2]), Config::default())?;
+            ix.set_model("test", Floats::open(&format!("{}/queries.f16", a[1]), lines(format!("{}/queries.ids", a[1]))?.len())?.dims)?;
+            let (t, w) = (Instant::now(), worked());
+            ix.tidy(&|| true)?;
+            println!("tidied in {:.0} s, {:.0} billion cycles · {}", t.elapsed().as_secs_f32(), (worked() - w) / 1e3, memory());
+            Ok(())
+        }
         _ => ask(&a[1], Path::new(&a[2]), n(3, 1000), &a.get(4).map_or(Ok(json!({})), |p| serde_json::from_str(p))?),
     }
 }
