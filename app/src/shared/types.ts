@@ -53,7 +53,6 @@ export interface Hit {
   chunk: number
   ord: number
   place: string
-  passages: number
   picture: boolean
   date: number
   score: number

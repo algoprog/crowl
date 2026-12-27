@@ -8,7 +8,7 @@
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
 use memmap2::MmapRaw;
@@ -189,6 +189,8 @@ pub struct View {
     pub lifts: Arc<Lifts>,
     /// What an item of each zone is lifted by at most, worked out when somebody asks.
     most: Vec<AtomicU32>,
+    /// What any item is: behind a number that goes up with each change, so that nobody writes down what no longer holds.
+    highest: AtomicU64,
 }
 const UNKNOWN: u32 = u32::MAX;
 
@@ -217,6 +219,17 @@ impl View {
         self.most[n].store(most.to_bits(), Ordering::Relaxed);
         most
     }
+    /// What any item is lifted by at most.
+    pub fn highest(&self) -> f32 {
+        let was = self.highest.load(Ordering::Acquire);
+        if was as u32 != UNKNOWN {
+            return f32::from_bits(was as u32);
+        }
+        let most = (0..self.room).into_par_iter().with_min_len(4096).map(|n| self.most(n)).reduce(|| f32::MIN, f32::max);
+        // unless something changed meanwhile
+        _ = self.highest.compare_exchange(was, was & !(UNKNOWN as u64) | most.to_bits() as u64, Ordering::AcqRel, Ordering::Relaxed);
+        most
+    }
     /// The items of a zone.
     pub fn each(&self, zone: usize) -> impl Iterator<Item = (u32, Brief)> + '_ {
         (zone * ZONE..(zone + 1) * ZONE).map(|i| (i as u32, self.each.read::<Brief, 5>(HEAD + i * BRIEF))).filter(|(_, b)| b.live())
@@ -225,6 +238,7 @@ impl View {
         let all: Vec<Brief> = (zone * ZONE..(zone + 1) * ZONE).map(|i| self.each.read::<Brief, 5>(HEAD + i * BRIEF)).collect();
         self.zones.write::<Zone, 9>(HEAD + zone * WIDE, &Zone::of(&all));
         self.most[zone].store(UNKNOWN, Ordering::Relaxed);
+        _ = self.highest.fetch_update(Ordering::AcqRel, Ordering::Relaxed, |h| Some(((h >> 32) + 1) << 32 | UNKNOWN as u64));
     }
 }
 
@@ -261,7 +275,7 @@ impl Facts {
     pub fn open(dir: &Path, stamp: u32, lifts: Lifts) -> Result<(Facts, bool)> {
         let ([each, zones], room) = mapped(dir, 0)?;
         let there = [&each, &zones].iter().all(|m| m.at(0, 2)[0].load(Ordering::Relaxed) == MAGIC && m.at(0, 2)[1].load(Ordering::Relaxed) == stamp) && stamp != 0;
-        let view = View { each, zones, room, lifts: Arc::new(lifts), most: unknown(room) };
+        let view = View { each, zones, room, lifts: Arc::new(lifts), most: unknown(room), highest: AtomicU64::new(UNKNOWN as u64) };
         Ok((Facts { dir: dir.to_path_buf(), now: RwLock::new(Arc::new(view)), writing: Mutex::new(()) }, there))
     }
 
@@ -305,7 +319,7 @@ impl Facts {
     pub fn lift(&self, lifts: Lifts) {
         let _one = self.writing.lock();
         let v = self.view();
-        *self.now.write() = Arc::new(View { each: v.each.clone(), zones: v.zones.clone(), room: v.room, lifts: Arc::new(lifts), most: unknown(v.room) });
+        *self.now.write() = Arc::new(View { each: v.each.clone(), zones: v.zones.clone(), room: v.room, lifts: Arc::new(lifts), most: unknown(v.room), highest: AtomicU64::new(UNKNOWN as u64) });
     }
 
     /// Writes everything down to the disk.
@@ -321,7 +335,7 @@ impl Facts {
             return Ok(v);
         }
         let ([each, by_zone], room) = mapped(&self.dir, zones.max(v.room + v.room / 8 + GROW))?;
-        let new = View { each, zones: by_zone, room, lifts: v.lifts.clone(), most: unknown(room) };
+        let new = View { each, zones: by_zone, room, lifts: v.lifts.clone(), most: unknown(room), highest: AtomicU64::new(UNKNOWN as u64) };
         // zones nobody was in yet hold nothing, and say so
         (v.room..room).for_each(|z| new.reckon(z));
         *self.now.write() = Arc::new(new);

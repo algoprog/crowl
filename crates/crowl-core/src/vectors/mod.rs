@@ -7,7 +7,6 @@
 //! fit in memory, and there is nothing to read when it is opened: the files are mapped, and the system keeps in memory
 //! what is used. A million passages of 768 numbers take 217 MB.
 
-mod best;
 mod bits;
 mod fresh;
 mod part;
@@ -23,7 +22,8 @@ use anyhow::{Result, ensure};
 use parking_lot::{Mutex, RwLock};
 use rayon::prelude::*;
 
-use best::{Sums, Top};
+pub use crate::best::Hit;
+use crate::best::{Sums, Top};
 use bits::{Asked, MARKED, Turn, add_layer, code, unit};
 use fresh::Fresh;
 use part::{Middle, Part};
@@ -153,13 +153,6 @@ impl<'a> Block<'a> {
         let (wide, more) = (self.first.len() / self.rows.len(), self.rest.len() / self.rows.len());
         (&self.first[i * wide..(i + 1) * wide], &self.rest[i * more..(i + 1) * more])
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Hit {
-    pub chunk: u64,
-    pub item: u32,
-    pub score: f32,
 }
 
 /// How alike the question and everything else are: what "alike" means differs by model, and between text and pictures.

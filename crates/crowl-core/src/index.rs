@@ -13,10 +13,11 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::best;
 use crate::chunk::{self, Form, OVERVIEW, Sizes};
 use crate::config::{About, Config};
 use crate::facts::{Brief, Facts, LOOKS, PINNED, STARRED, View, ZONE, Zone};
-use crate::lexical::{LexHit, Lexical, Lift, Meant};
+use crate::lexical::{Lexical, Lift, Meant};
 use crate::model::{Chunk, Found, Group, Item, Kind, Media, Millis, now};
 use crate::query::{self, Filter, HintKind, Known, QWord, Query};
 use crate::rank::{self, Lifts, Lookup, Why};
@@ -30,6 +31,8 @@ struct Allowed {
     kinds: u32,
     /// By the number of a source. None: all.
     sources: Option<Vec<bool>>,
+    /// Those as a zone has them: a bit each, which some share.
+    bits: u32,
     after: Millis,
     before: Millis,
     pinned: bool,
@@ -62,10 +65,9 @@ impl Allowed {
     }
     /// Whether some of these neighbours may be found, and whether all of them. What `only` says is left out.
     fn zone(&self, z: &Zone) -> Option<bool> {
-        let bits = self.sources.as_ref().map_or(u32::MAX, |s| s.iter().enumerate().filter(|(_, may)| **may).fold(0, |bits, (i, _)| bits | 1 << (i & 31)));
         let some = z.live > 0
             && z.kinds & self.kinds != 0
-            && z.sources & bits != 0
+            && z.sources & self.bits != 0
             && (self.after == Millis::MIN || z.newest() >= self.after)
             && (self.before == Millis::MAX || z.oldest() < self.before)
             && (!self.pinned || z.flags & (PINNED | STARRED) != 0)
@@ -90,6 +92,13 @@ impl Allowed {
 impl Lift for Allowed {
     fn lift(&self, item: u32) -> Option<f32> {
         self.facts.brief(item).filter(|b| self.passes(item, b)).map(|b| self.facts.lifts.standing(&b).exp())
+    }
+    // a little more than it is, for what is lost in reckoning
+    fn most(&self, zone: usize) -> Option<f32> {
+        (zone < self.facts.zones() && self.zone(&self.facts.zone(zone)).is_some()).then(|| (self.facts.most(zone) + 1e-6).exp())
+    }
+    fn highest(&self) -> f32 {
+        (self.facts.highest() + 1e-6).exp()
     }
 }
 
@@ -196,7 +205,6 @@ pub struct Hit {
     pub chunk: u64,
     pub ord: u32,
     pub place: String,
-    pub passages: u32,
     pub picture: bool,
     pub date: Millis,
     pub score: f32,
@@ -768,6 +776,7 @@ impl Index {
             kinds &= !(1 << *k as u8);
         }
         let sources = self.searched(&f.sources);
+        let bits = sources.as_ref().map_or(u32::MAX, |s| s.iter().enumerate().filter(|(_, may)| **may).fold(0, |bits, (i, _)| bits | 1 << (i & 31)));
         let (mut sql, mut args): (Vec<String>, Vec<String>) = (vec![], vec![]);
         let mut any = |list: &[String], test: &dyn Fn(usize) -> String, arg: &dyn Fn(&str) -> String| {
             if !list.is_empty() {
@@ -798,7 +807,7 @@ impl Index {
             sql.push(if ways.is_empty() { format!("?{at} IS NULL") } else { format!("EXISTS (SELECT 1 FROM json_each(i.extra, ?{at}) x WHERE {})", ways.join(" OR ")) });
         }
         let only = if sql.is_empty() { None } else { Some(self.store.matching(&sql.join(" AND "), &args)?.into_iter().collect()) };
-        Ok(Allowed { facts: self.facts.view(), kinds, sources, after: f.after.unwrap_or(Millis::MIN), before: f.before.unwrap_or(Millis::MAX), pinned: f.pinned, looks: f.looks, only })
+        Ok(Allowed { facts: self.facts.view(), kinds, sources, bits, after: f.after.unwrap_or(Millis::MIN), before: f.before.unwrap_or(Millis::MAX), pinned: f.pinned, looks: f.looks, only })
     }
 
     fn read(&self, r: &Request) -> Query {
@@ -821,7 +830,6 @@ impl Index {
             let these: HashSet<u32> = r.only.iter().copied().collect();
             allowed.only = Some(allowed.only.map_or(these.clone(), |o| o.intersection(&these).copied().collect()));
         }
-        let allowed = Arc::new(allowed);
         let limit = if r.limit == 0 { 40 } else { r.limit.min(2000) };
         let blank = q.words.is_empty() && q.phrases.is_empty();
         if blank && (r.picture.is_empty() || question.is_none()) {
@@ -831,7 +839,7 @@ impl Index {
         let most = (limit * 4).max(300);
 
         let meant = self.words.meant(&q);
-        let by_words = if c.ranking.words > 0.0 && !blank { self.words.find(&q, &meant, most, allowed.clone())? } else { vec![] };
+        let by_words = if c.ranking.words > 0.0 && !blank { self.words.find(&q, &meant, most, &allowed)? } else { vec![] };
         let words_took = t.elapsed();
 
         let mut near = match (question, self.vectors()) {
@@ -871,11 +879,11 @@ impl Index {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn order(&self, q: &Query, meant: &[Meant], by_words: Vec<LexHit>, near: Near, question: Option<&[f32]>, allowed: &Arc<Allowed>, limit: usize, c: &Config) -> Result<Answer> {
+    fn order(&self, q: &Query, meant: &[Meant], by_words: Vec<best::Hit>, near: Near, question: Option<&[f32]>, allowed: &Allowed, limit: usize, c: &Config) -> Result<Answer> {
         /// Why an item is considered.
         #[derive(Default, Clone, Copy)]
         struct Cand {
-            words: Option<LexHit>,
+            words: Option<best::Hit>,
             /// Passage and how sure its likeness is.
             text: Option<(u64, f32)>,
             picture: Option<(u64, f32)>,
@@ -956,13 +964,13 @@ impl Index {
                     fit = look.fit(&item, &about, &other.text, &fits);
                     score = rank::together(&c.ranking, q, fit.score, sure);
                     let shown = look.show(&other.text, 220);
-                    return Some(self.hit(item, Some(&other), shown, score, lift, fit, sure, &x.words, &picked, &fits, q, &c.ranking, t));
+                    return Some(self.hit(item, Some(&other), shown, score, lift, fit, sure, &picked, &fits, q, &c.ranking, t));
                 }
                 // a picture has little text of its own to show: its words will do
                 if piece.is_some_and(|p| p.text.is_empty()) && let Some(w) = x.words.and_then(|w| chunks.get(&w.chunk)).filter(|w| !w.text.is_empty()) {
                     piece = Some(w);
                 }
-                Some(self.hit(item, piece, vec![], score, lift, fit, sure, &x.words, &picked, &fits, q, &c.ranking, t))
+                Some(self.hit(item, piece, vec![], score, lift, fit, sure, &picked, &fits, q, &c.ranking, t))
             })
             .collect();
         hits.sort_by(|a, b| b.score.total_cmp(&a.score).then(b.date.cmp(&a.date)).then(a.item.id.cmp(&b.item.id)));
@@ -1017,7 +1025,7 @@ impl Index {
 
     /// A result, still without its title.
     #[allow(clippy::too_many_arguments)]
-    fn hit(&self, item: Item, piece: Option<&Chunk>, text: Vec<String>, relevance: f32, lift: f32, fit: rank::Fit, sure: f32, words: &Option<LexHit>, picked: &HashMap<u32, (f32, u32)>, fits: &[bool], q: &Query, r: &crate::config::Ranking, t: Millis) -> Hit {
+    fn hit(&self, item: Item, piece: Option<&Chunk>, text: Vec<String>, relevance: f32, lift: f32, fit: rank::Fit, sure: f32, picked: &HashMap<u32, (f32, u32)>, fits: &[bool], q: &Query, r: &crate::config::Ranking, t: Millis) -> Hit {
         let mut up = lift;
         let mut why = vec![];
         if fit.in_title {
@@ -1063,7 +1071,6 @@ impl Index {
             chunk: piece.map_or(0, |p| p.id),
             ord: piece.map_or(0, |p| p.ord),
             place: piece.map_or(String::new(), |p| p.place.clone()),
-            passages: words.map_or(1, |w| w.passages),
             picture,
             date,
             score: relevance * up.clamp(-4.0, 1.3).exp(),
@@ -1075,7 +1082,7 @@ impl Index {
     }
 
     /// Nothing to look for, only filters (or nothing at all): the newest, or the most used.
-    fn browse(&self, q: &Query, filter: Filter, allowed: &Arc<Allowed>, limit: usize) -> Result<Answer> {
+    fn browse(&self, q: &Query, filter: Filter, allowed: &Allowed, limit: usize) -> Result<Answer> {
         let c = self.config();
         let newest = !filter.is_empty() || c.look.start_with == "recent";
         let bare = filter.is_empty();
@@ -1136,7 +1143,7 @@ impl Index {
             .filter_map(|(s, id)| {
                 let item = items.remove(&id)?;
                 let times = item.uses + item.opens;
-                Some(Hit { group: item.kind.group(), source_name: self.source_name(&item.source), title: vec![item.title.clone()], text: vec![], chunk: 0, ord: 0, place: String::new(), passages: 0, picture: item.kind == Kind::Image, date: item.date(), score: s as f32, fits: s as f32, why: if times > 1 { vec![Why::Used { times, last: item.used.max(item.opened) }] } else { vec![] }, also: vec![], item })
+                Some(Hit { group: item.kind.group(), source_name: self.source_name(&item.source), title: vec![item.title.clone()], text: vec![], chunk: 0, ord: 0, place: String::new(), picture: item.kind == Kind::Image, date: item.date(), score: s as f32, fits: s as f32, why: if times > 1 { vec![Why::Used { times, last: item.used.max(item.opened) }] } else { vec![] }, also: vec![], item })
             })
             .collect();
         let mut hits = if self.of_app { hits } else { once(hits) };
@@ -1164,7 +1171,7 @@ impl Index {
     /// is not known.
     pub fn similar(&self, item: u32, f: &Filter, limit: usize) -> Result<Vec<Hit>> {
         let chunks = self.store.chunks_of(item, 0, 12)?;
-        let allowed = Arc::new(self.allowed(f)?);
+        let allowed = self.allowed(f)?;
         let c = Config { ranking: crate::config::Ranking { used: 0.0, fresh: 0.0, ..Default::default() }, ..(*self.config()).clone() };
         let most = limit * 6 + 20;
         if let Some(v) = self.vectors() {
@@ -1194,7 +1201,7 @@ impl Index {
         let words = self.words.telling(&times, Some(&own), 8);
         let q = Query { plain: words.join(" "), words: words.into_iter().map(|w| QWord { raw: w.clone(), stem: w, parts: vec![], open: false, common: false, hint: None }).collect(), ..Default::default() };
         let meant = self.words.meant(&q);
-        let mut by_words = self.words.find(&q, &meant, most, allowed.clone())?;
+        let mut by_words = self.words.find(&q, &meant, most, &allowed)?;
         by_words.retain(|h| h.item != item);
         Ok(self.order(&q, &meant, by_words, Near::default(), None, &allowed, limit, &c)?.results)
     }

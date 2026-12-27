@@ -1,6 +1,12 @@
 //! Keeping the best few of very many, one for each item, and how alike all were.
 
-use super::Hit;
+/// A passage that was found, and how good it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hit {
+    pub chunk: u64,
+    pub item: u32,
+    pub score: f32,
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Sums {
@@ -33,7 +39,7 @@ impl Sums {
     }
 }
 
-/// The best row of each of the best `k` items so far.
+/// The best passage of each of the best `k` items so far.
 #[derive(Clone)]
 pub struct Top {
     k: usize,
@@ -81,7 +87,7 @@ impl Top {
         let mut all: Vec<f32> = self.hits.iter().map(|h| h.score).collect();
         (all.len() >= n && n > 0).then(|| *all.select_nth_unstable_by(n - 1, |a, b| b.total_cmp(a)).1)
     }
-    /// The nearest first.
+    /// The best first.
     pub fn done(mut self) -> Vec<Hit> {
         self.cut();
         self.hits.sort_unstable_by(|a, b| b.score.total_cmp(&a.score).then(a.chunk.cmp(&b.chunk)));

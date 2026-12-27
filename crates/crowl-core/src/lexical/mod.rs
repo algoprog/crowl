@@ -5,20 +5,22 @@
 //! every passage in a field that counts little, so "lease october" finds page 12 of the lease. Where words stand
 //! in a passage is not kept (that would double the size): `rank` looks at the passage itself.
 
+mod add;
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use parking_lot::Mutex;
-use tantivy::collector::{Collector, SegmentCollector};
-use tantivy::columnar::Column;
+use parking_lot::{Mutex, RwLock};
 use tantivy::directory::MmapDirectory;
-use tantivy::query::{BooleanQuery, BoostQuery, DisjunctionMaxQuery, Occur, Query as Asks, TermQuery};
 use tantivy::schema::{FAST, Field, INDEXED, IndexRecordOption, Schema, TextFieldIndexing, TextOptions};
 use tantivy::tokenizer::TextAnalyzer;
-use tantivy::{DocId, Index, IndexReader, IndexWriter, ReloadPolicy, Score, Searcher, SegmentOrdinal, SegmentReader, TantivyDocument, Term};
+use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, Searcher, TantivyDocument, Term};
 
+use add::{Asked, FIELDS, Ready, Way};
+
+use crate::best::Hit;
 use crate::model::{Chunk, Item};
 use crate::query::Query;
 use crate::words::CrowlTokenizer;
@@ -39,10 +41,23 @@ struct Fields {
     about: Field,
     body: Field,
 }
+impl Fields {
+    /// As `add` counts them.
+    fn all(&self) -> [Field; FIELDS] {
+        [self.title, self.names, self.about, self.body]
+    }
+}
+/// The fields by their number there, and what a word in each is worth.
+const TITLE: usize = 0;
+const NAMES: usize = 1;
+const ABOUT: usize = 2;
+const BODY: usize = 3;
+const WORTH: [f32; FIELDS] = [3.0, 2.0, 0.7, 1.0];
 
 pub struct Lexical {
     index: Index,
     reader: IndexReader,
+    ready: RwLock<Arc<Ready>>,
     writer: Mutex<Option<IndexWriter>>,
     f: Fields,
 }
@@ -57,19 +72,14 @@ pub struct Meant {
     pub guessed: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LexHit {
-    pub item: u32,
-    pub chunk: u64,
-    pub score: f32,
-    /// Passages of the item that match.
-    pub passages: u32,
-}
-
 /// Which items may be found, and how much each is lifted by what is known of it alone.
-pub trait Lift: Send + Sync + 'static {
+pub trait Lift: Sync {
     /// None: left out.
     fn lift(&self, item: u32) -> Option<f32>;
+    /// No item of these `ZONE` neighbours is lifted more. None: all of them are left out.
+    fn most(&self, zone: usize) -> Option<f32>;
+    /// No item at all is.
+    fn highest(&self) -> f32;
 }
 
 impl Lexical {
@@ -109,11 +119,22 @@ impl Lexical {
         index.tokenizers().register(TOKENS, TextAnalyzer::from(CrowlTokenizer::default()));
         index.set_multithread_executor(std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8))?;
         let reader = index.reader_builder().reload_policy(ReloadPolicy::Manual).try_into()?;
-        Ok(Lexical { index, reader, writer: Mutex::new(None), f })
+        let ready = Ready::new(reader.searcher(), f.all())?;
+        Ok(Lexical { index, reader, ready: RwLock::new(Arc::new(ready)), writer: Mutex::new(None), f })
+    }
+
+    fn ready(&self) -> Arc<Ready> {
+        self.ready.read().clone()
+    }
+    /// Makes what was written visible.
+    fn reload(&self) -> Result<()> {
+        self.reader.reload()?;
+        *self.ready.write() = Arc::new(Ready::new(self.reader.searcher(), self.f.all())?);
+        Ok(())
     }
 
     pub fn passages(&self) -> u64 {
-        self.reader.searcher().num_docs()
+        self.ready().searcher.num_docs()
     }
 
     /// Writes items again (or takes them out, when there is nothing with them) and makes the change visible.
@@ -158,8 +179,7 @@ impl Lexical {
             }
         }
         w.commit()?;
-        self.reader.reload()?;
-        Ok(())
+        self.reload()
     }
 
     /// Lets go of the writer's memory, when there is nothing more to write for now.
@@ -185,7 +205,7 @@ impl Lexical {
         };
         one.merge(&parts.iter().map(|p| p.0).collect::<Vec<_>>()).wait()?;
         // the old parts can only go once no search looks at them any more
-        self.reader.reload()?;
+        self.reload()?;
         one.garbage_collect_files().wait()?;
         Ok(one.wait_merging_threads()?)
     }
@@ -196,13 +216,13 @@ impl Lexical {
         let mut new: IndexWriter = self.index.writer_with_num_threads(1, 20_000_000)?;
         new.delete_all_documents()?;
         new.commit()?;
-        self.reader.reload()?;
-        Ok(())
+        self.reload()
     }
 
     /// What each typed word can stand for in this index.
     pub fn meant(&self, q: &Query) -> Vec<Meant> {
-        let s = self.reader.searcher();
+        let ready = self.ready();
+        let s = &ready.searcher;
         let all = s.num_docs().max(1) as f32;
         let fields = [self.f.title, self.f.names, self.f.about, self.f.body];
         // how many entries have it, in the field where most do
@@ -215,7 +235,7 @@ impl Lexical {
                 let mut m = Meant { words: vec![(w.stem.clone(), 1.0)], weight: telling(itself), guessed: false };
                 let typed = w.raw.chars().count();
                 if w.open && typed >= 1 {
-                    let more = self.starting(&s, &w.raw, if typed == 1 { &fields[..2] } else { &fields });
+                    let more = self.starting(s, &w.raw, if typed == 1 { &fields[..2] } else { &fields });
                     let mut n = itself;
                     for (word, c) in more.into_iter().filter(|(x, _)| *x != w.stem).take(40) {
                         // the more of the word is typed, the surer
@@ -231,7 +251,7 @@ impl Lexical {
                         m.words.extend(w.parts.iter().map(|p| (p.clone(), 0.8 / w.parts.len() as f32)));
                         m.weight = telling(1.0);
                     } else if typed >= 4 && !w.raw.contains(|c: char| c.is_ascii_digit()) {
-                        let near = self.near(&s, &w.stem, &[self.f.title, self.f.names, self.f.body]);
+                        let near = self.near(s, &w.stem, &[self.f.title, self.f.names, self.f.body]);
                         if !near.is_empty() {
                             m.weight = telling(near.iter().map(|n| count(&n.0)).sum());
                             m.words.extend(near);
@@ -322,62 +342,31 @@ impl Lexical {
     }
 
     /// The items whose passages match best.
-    pub fn find(&self, q: &Query, meant: &[Meant], most: usize, lift: Arc<dyn Lift>) -> Result<Vec<LexHit>> {
-        let s = self.reader.searcher();
-        let mut words: Vec<(Occur, Box<dyn Asks>)> = vec![];
-        for (w, m) in q.words.iter().zip(meant) {
-            if w.common {
-                continue;
-            }
-            let mut ways: Vec<Box<dyn Asks>> = vec![];
-            for (word, how) in &m.words {
-                for (f, worth) in [(self.f.title, 3.0), (self.f.names, 2.0), (self.f.about, 0.7), (self.f.body, 1.0)] {
-                    let t = Term::from_field_text(f, word);
-                    let n = s.doc_freq(&t).unwrap_or(0);
-                    if n == 0 {
-                        continue;
-                    }
-                    // a rare word with this start is no better a match than a common one: all count as the typed one does
-                    let its = (1.0 + (s.num_docs() as f32 - n as f32 + 0.5).max(0.5) / (n as f32 + 0.5)).ln().max(0.1);
-                    ways.push(Box::new(BoostQuery::new(Box::new(TermQuery::new(t, IndexRecordOption::WithFreqs)), worth * how * m.weight / its)));
-                }
-            }
-            if !ways.is_empty() {
-                words.push((Occur::Should, Box::new(DisjunctionMaxQuery::with_tie_breaker(ways, 0.1))));
-            }
-        }
+    pub fn find(&self, q: &Query, meant: &[Meant], most: usize, lift: &dyn Lift) -> Result<Vec<Hit>> {
+        let way = |field: usize, word: &str, worth: f32| Way { field, word: word.to_string(), worth };
+        // a rare word with this start is no better a match than a common one: all count as the typed one does
+        let words: Vec<Vec<Way>> = q.words.iter().zip(meant).filter(|(w, _)| !w.common).map(|(_, m)| m.words.iter().flat_map(|(word, how)| (0..FIELDS).map(move |f| way(f, word, WORTH[f] * how * m.weight))).collect()).collect();
         if words.is_empty() {
             return Ok(vec![]);
         }
-        let mut all: Vec<(Occur, Box<dyn Asks>)> = vec![(Occur::Must, Box::new(BooleanQuery::new(words)))];
-        // every word of an exact phrase has to be there; that they stand together is checked later
-        for w in q.phrases.iter().flatten() {
-            let any: Vec<(Occur, Box<dyn Asks>)> = [self.f.title, self.f.names, self.f.body].iter().map(|f| (Occur::Should, Box::new(TermQuery::new(Term::from_field_text(*f, w), IndexRecordOption::Basic)) as Box<dyn Asks>)).collect();
-            all.push((Occur::Must, Box::new(BooleanQuery::new(any))));
-        }
-        for w in &q.without {
-            for f in [self.f.title, self.f.names, self.f.about, self.f.body] {
-                all.push((Occur::MustNot, Box::new(TermQuery::new(Term::from_field_text(f, w), IndexRecordOption::Basic))));
-            }
-        }
-        Ok(s.search(&BooleanQuery::new(all), &Gather { most, lift })?)
-    }
-
-    /// Items one of whose words is this exactly, for filters.
-    pub fn having(&self, word: &str, most: usize, lift: Arc<dyn Lift>) -> Result<Vec<LexHit>> {
-        let any: Vec<(Occur, Box<dyn Asks>)> = [self.f.title, self.f.names, self.f.about, self.f.body].iter().map(|f| (Occur::Should, Box::new(TermQuery::new(Term::from_field_text(*f, word), IndexRecordOption::Basic)) as Box<dyn Asks>)).collect();
-        Ok(self.reader.searcher().search(&BooleanQuery::new(any), &Gather { most, lift })?)
+        let asked = Asked {
+            words,
+            // every word of an exact phrase has to be there; that they stand together is checked later
+            must: q.phrases.iter().flatten().map(|w| [TITLE, NAMES, BODY].map(|f| way(f, w, 1.0)).into()).collect(),
+            without: q.without.iter().flat_map(|w| [TITLE, NAMES, ABOUT, BODY].map(|f| way(f, w, 1.0))).collect(),
+        };
+        self.ready().best(&asked, self.f.all(), most, lift)
     }
 
     /// Words that start like this, for completing what is typed.
     pub fn complete(&self, start: &str, most: usize) -> Vec<String> {
-        self.starting(&self.reader.searcher(), start, &[self.f.title, self.f.names]).into_iter().take(most).map(|x| x.0).collect()
+        self.starting(&self.ready().searcher, start, &[self.f.title, self.f.names]).into_iter().take(most).map(|x| x.0).collect()
     }
 
     /// The words that set a text apart from the rest: many in it, few elsewhere. `own`: only those that also stand in
     /// other items, when each stands in so many titles and passages of its own.
     pub fn telling(&self, words: &HashMap<String, u32>, own: Option<&HashMap<String, u32>>, most: usize) -> Vec<String> {
-        let s = self.reader.searcher();
+        let s = &self.ready().searcher;
         let all = s.num_docs().max(1) as f32;
         let having = |f: Field, w: &str| s.doc_freq(&Term::from_field_text(f, w)).unwrap_or(0) as u32;
         let mut v: Vec<(f32, &String)> = words
@@ -419,97 +408,6 @@ fn slips(a: &[char], b: &[char], most: usize) -> Option<usize> {
     Some(one[b.len()]).filter(|d| *d <= most && *d > 0)
 }
 
-/// Keeps the best passage of each of the best items.
-struct Gather {
-    most: usize,
-    lift: Arc<dyn Lift>,
-}
-struct GatherOne {
-    most: usize,
-    lift: Arc<dyn Lift>,
-    item: Column<u64>,
-    chunk: Column<u64>,
-    /// The passages of an item are mostly neighbours: the last one is at hand.
-    last: Option<(u32, Option<f32>)>,
-    best: HashMap<u32, LexHit>,
-    floor: f32,
-}
-
-impl GatherOne {
-    fn cut(&mut self, most: usize) {
-        if self.best.len() > most {
-            let mut s: Vec<f32> = self.best.values().map(|h| h.score).collect();
-            s.select_nth_unstable_by(most - 1, |a, b| b.total_cmp(a));
-            self.floor = s[most - 1];
-            let floor = self.floor;
-            self.best.retain(|_, h| h.score >= floor);
-        }
-    }
-}
-
-impl SegmentCollector for GatherOne {
-    type Fruit = Vec<LexHit>;
-    #[inline]
-    fn collect(&mut self, doc: DocId, score: Score) {
-        let item = self.item.first(doc).unwrap_or(0) as u32;
-        let lift = match self.last {
-            Some((i, l)) if i == item => l,
-            _ => {
-                let l = self.lift.lift(item);
-                self.last = Some((item, l));
-                l
-            }
-        };
-        let Some(lift) = lift else { return };
-        let score = score * lift;
-        if let Some(h) = self.best.get_mut(&item) {
-            h.passages += 1;
-            if score > h.score {
-                h.score = score;
-                h.chunk = self.chunk.first(doc).unwrap_or(0);
-            }
-        } else if score > self.floor {
-            self.best.insert(item, LexHit { item, chunk: self.chunk.first(doc).unwrap_or(0), score, passages: 1 });
-            if self.best.len() >= self.most * 4 + 64 {
-                self.cut(self.most);
-            }
-        }
-    }
-    fn harvest(mut self) -> Vec<LexHit> {
-        self.cut(self.most.max(1));
-        self.best.into_values().collect()
-    }
-}
-
-impl Collector for Gather {
-    type Fruit = Vec<LexHit>;
-    type Child = GatherOne;
-    fn for_segment(&self, _: SegmentOrdinal, seg: &SegmentReader) -> tantivy::Result<GatherOne> {
-        Ok(GatherOne { most: self.most.max(1), lift: self.lift.clone(), item: seg.fast_fields().u64("item")?, chunk: seg.fast_fields().u64("chunk")?, last: None, best: HashMap::new(), floor: f32::MIN })
-    }
-    fn requires_scoring(&self) -> bool {
-        true
-    }
-    fn merge_fruits(&self, all: Vec<Vec<LexHit>>) -> tantivy::Result<Vec<LexHit>> {
-        let mut best: HashMap<u32, LexHit> = HashMap::new();
-        for h in all.into_iter().flatten() {
-            best.entry(h.item)
-                .and_modify(|b| {
-                    let passages = b.passages + h.passages;
-                    if h.score > b.score {
-                        *b = h;
-                    }
-                    b.passages = passages;
-                })
-                .or_insert(h);
-        }
-        let mut v: Vec<LexHit> = best.into_values().collect();
-        v.sort_by(|a, b| b.score.total_cmp(&a.score).then(b.item.cmp(&a.item)));
-        v.truncate(self.most);
-        Ok(v)
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -520,6 +418,12 @@ pub(crate) mod tests {
     impl Lift for All {
         fn lift(&self, _: u32) -> Option<f32> {
             Some(1.0)
+        }
+        fn most(&self, _: usize) -> Option<f32> {
+            Some(1.0)
+        }
+        fn highest(&self) -> f32 {
+            1.0
         }
     }
 
@@ -546,7 +450,7 @@ pub(crate) mod tests {
     }
     fn ids(l: &Lexical, s: &str) -> Vec<u32> {
         let q = query::read(s, &[], true, &jiff::Zoned::now());
-        l.find(&q, &l.meant(&q), 10, Arc::new(All)).unwrap().iter().map(|h| h.item).collect()
+        l.find(&q, &l.meant(&q), 10, &All).unwrap().iter().map(|h| h.item).collect()
     }
 
     #[test]
@@ -565,8 +469,8 @@ pub(crate) mod tests {
         assert_eq!(ids(&l, "zzzz "), Vec::<u32>::new());
         // a page is found by its own word together with one of the title
         let q = query::read("lease tenant ", &[], true, &jiff::Zoned::now());
-        let h = l.find(&q, &l.meant(&q), 10, Arc::new(All)).unwrap();
-        assert_eq!((h[0].item, h[0].passages), (1, 3));
+        let h = l.find(&q, &l.meant(&q), 10, &All).unwrap();
+        assert_eq!((h[0].item, h[0].chunk), (1, 100));
     }
 
     #[test]
