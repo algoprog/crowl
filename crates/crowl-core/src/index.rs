@@ -11,12 +11,12 @@ use jiff::Zoned;
 use parking_lot::{Mutex, RwLock};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 use crate::best;
 use crate::chunk::{self, Form, OVERVIEW, Sizes};
 use crate::config::{About, Config};
 use crate::facts::{Brief, Facts, LOOKS, PINNED, STARRED, View, ZONE, Zone};
+use crate::items::Items;
 use crate::lexical::{Lexical, Lift, Meant};
 use crate::model::{Chunk, Found, Group, Item, Kind, Media, Millis, now};
 use crate::query::{self, Filter, HintKind, Known, QWord, Query};
@@ -37,8 +37,8 @@ struct Allowed {
     before: Millis,
     pinned: bool,
     looks: bool,
-    /// Those that fit what only the store can tell (people, places, categories).
-    only: Option<HashSet<u32>>,
+    /// Those that pass what the word index tells (people, places, categories, endings), or that were named one by one.
+    only: Option<Arc<Items>>,
 }
 
 impl Allowed {
@@ -54,7 +54,7 @@ impl Allowed {
             && (self.before == Millis::MAX || b.date() < self.before)
             && (!self.pinned || b.flags & (PINNED | STARRED) != 0)
             && (!self.looks || b.flags & LOOKS != 0)
-            && self.only.as_ref().is_none_or(|o| o.contains(&item))
+            && self.only.as_ref().is_none_or(|o| o.has(item))
     }
     /// Whether there is anything to ask of an item but its kind and source.
     fn asks(&self) -> bool {
@@ -63,29 +63,38 @@ impl Allowed {
     fn lift(&self, item: u32) -> Option<f32> {
         self.facts.lift(item)
     }
-    /// Whether some of these neighbours may be found, and whether all of them. What `only` says is left out.
-    fn zone(&self, z: &Zone) -> Option<bool> {
+    /// Whether some of these neighbours may be found, and whether all of them.
+    fn zone(&self, n: usize, z: &Zone) -> Option<bool> {
         let some = z.live > 0
             && z.kinds & self.kinds != 0
             && z.sources & self.bits != 0
             && (self.after == Millis::MIN || z.newest() >= self.after)
             && (self.before == Millis::MAX || z.oldest() < self.before)
             && (!self.pinned || z.flags & (PINNED | STARRED) != 0)
-            && (!self.looks || z.flags & LOOKS != 0);
-        some.then(|| z.kinds & !self.kinds == 0 && self.sources.is_none() && (self.after == Millis::MIN || z.oldest() >= self.after) && (self.before == Millis::MAX || z.newest() < self.before) && !self.pinned && !self.looks)
+            && (!self.looks || z.flags & LOOKS != 0)
+            && self.only.as_ref().is_none_or(|o| o.some_in(n));
+        some.then(|| z.kinds & !self.kinds == 0 && self.sources.is_none() && (self.after == Millis::MIN || z.oldest() >= self.after) && (self.before == Millis::MAX || z.newest() < self.before) && !self.pinned && !self.looks && self.only.is_none())
+    }
+    /// The zones that may hold some, each with what `tell` makes of it.
+    fn zones<T: Send>(&self, tell: impl Fn(usize, Zone, bool) -> T + Sync) -> Vec<T> {
+        let all = self.only.as_ref().map_or(0..self.facts.zones(), |o| o.zones().start..o.zones().end.min(self.facts.zones()));
+        all.into_par_iter().with_min_len(1024).filter_map(|n| { let z = self.facts.zone(n); self.zone(n, &z).map(|all| tell(n, z, all)) }).collect()
+    }
+    /// Those of a zone that may be found.
+    fn here(&self, n: usize) -> impl Iterator<Item = (u32, Brief)> + '_ {
+        let named = self.only.as_ref().map(|o| o.each(n).filter_map(|i| Some((i, self.facts.brief(i)?))));
+        let all = self.only.is_none().then(|| self.facts.each(n));
+        named.into_iter().flatten().chain(all.into_iter().flatten()).filter(|(i, b)| self.passes(*i, b))
     }
     /// How many may be found. Of very many, some tell for the others.
     fn count(&self) -> usize {
         const LOOK_AT: usize = 4096;
-        if let Some(only) = &self.only {
-            return only.iter().filter(|i| self.facts.brief(**i).is_some_and(|b| self.passes(**i, &b))).count();
-        }
-        let zones: Vec<(usize, Zone, bool)> = (0..self.facts.zones()).into_par_iter().with_min_len(1024).filter_map(|n| { let z = self.facts.zone(n); self.zone(&z).map(|all| (n, z, all)) }).collect();
-        let whole: usize = zones.iter().filter(|z| z.2).map(|z| z.1.live as usize).sum();
-        let mixed: Vec<usize> = zones.iter().filter(|z| !z.2).map(|z| z.0).collect();
+        let zones = self.zones(|n, z, all| (n, self.only.as_ref().map_or(z.live as usize, |o| o.count(n)), all));
+        let whole: usize = zones.iter().filter(|z| z.2).map(|z| z.1).sum();
+        let mixed: Vec<(usize, usize)> = zones.iter().filter(|z| !z.2).map(|z| (z.0, z.1)).collect();
         let step = mixed.len().div_ceil(LOOK_AT).max(1);
-        let (seen, found) = mixed.par_iter().step_by(step).map(|n| (1, self.facts.each(*n).filter(|(i, b)| self.passes(*i, b)).count())).reduce(|| (0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
-        whole + if step == 1 { found } else { (found as f64 / seen.max(1) as f64 * mixed.len() as f64) as usize }
+        let (seen, found) = mixed.par_iter().step_by(step).map(|(n, of)| (*of, self.here(*n).count())).reduce(|| (0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+        whole + if step == 1 { found } else { (found as f64 / seen.max(1) as f64 * mixed.iter().map(|z| z.1).sum::<usize>() as f64) as usize }
     }
 }
 
@@ -95,7 +104,7 @@ impl Lift for Allowed {
     }
     // a little more than it is, for what is lost in reckoning
     fn most(&self, zone: usize) -> Option<f32> {
-        (zone < self.facts.zones() && self.zone(&self.facts.zone(zone)).is_some()).then(|| (self.facts.most(zone) + 1e-6).exp())
+        (zone < self.facts.zones() && self.zone(zone, &self.facts.zone(zone)).is_some()).then(|| (self.facts.most(zone) + 1e-6).exp())
     }
     fn highest(&self) -> f32 {
         (self.facts.highest() + 1e-6).exp()
@@ -739,9 +748,7 @@ impl Index {
             v.tidy()?;
         }
         self.written()?;
-        if go_on() {
-            self.words.tidy()?;
-        }
+        self.words.tidy(go_on)?;
         self.store.learn(400, 2)?;
         self.store.repack(go_on)?;
         self.store.compact()
@@ -777,37 +784,7 @@ impl Index {
         }
         let sources = self.searched(&f.sources);
         let bits = sources.as_ref().map_or(u32::MAX, |s| s.iter().enumerate().filter(|(_, may)| **may).fold(0, |bits, (i, _)| bits | 1 << (i & 31)));
-        let (mut sql, mut args): (Vec<String>, Vec<String>) = (vec![], vec![]);
-        let mut any = |list: &[String], test: &dyn Fn(usize) -> String, arg: &dyn Fn(&str) -> String| {
-            if !list.is_empty() {
-                let mut ways = vec![];
-                for x in list {
-                    args.push(arg(x));
-                    ways.push(test(args.len()));
-                }
-                sql.push(format!("({})", ways.join(" OR ")));
-            }
-        };
-        let like = |s: &str| format!("%{}%", s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-        any(&f.exts, &|n| format!("(CASE i.open WHEN '' THEN i.ext ELSE i.open END LIKE ?{n} ESCAPE '\\' OR i.title LIKE ?{n} ESCAPE '\\')"), &|s| format!("%.{}", s.replace('%', "")));
-        any(&f.people, &|n| format!("(i.author LIKE ?{n} ESCAPE '\\' OR i.people LIKE ?{n} ESCAPE '\\')"), &like);
-        any(&f.places, &|n| format!("(i.place LIKE ?{n} ESCAPE '\\' OR i.ext LIKE ?{n} ESCAPE '\\')"), &like);
-        any(&f.categories, &|n| format!("i.category LIKE ?{n} ESCAPE '\\'"), &like);
-        for (name, wanted) in &f.extra {
-            // SQLite reads "true" in JSON as 1
-            let said = |v: &Value| match v {
-                Value::String(s) => s.clone(),
-                Value::Bool(b) => (*b as u8).to_string(),
-                v => v.to_string(),
-            };
-            args.push(format!("$.{}", json!(name)));
-            let at = args.len();
-            let ways: Vec<String> = wanted.as_array().map_or(vec![said(wanted)], |a| a.iter().map(said).collect()).into_iter().map(|w| { args.push(w); format!("CAST(x.atom AS TEXT) = ?{}", args.len()) }).collect();
-            // none of none will do
-            sql.push(if ways.is_empty() { format!("?{at} IS NULL") } else { format!("EXISTS (SELECT 1 FROM json_each(i.extra, ?{at}) x WHERE {})", ways.join(" OR ")) });
-        }
-        let only = if sql.is_empty() { None } else { Some(self.store.matching(&sql.join(" AND "), &args)?.into_iter().collect()) };
-        Ok(Allowed { facts: self.facts.view(), kinds, sources, bits, after: f.after.unwrap_or(Millis::MIN), before: f.before.unwrap_or(Millis::MAX), pinned: f.pinned, looks: f.looks, only })
+        Ok(Allowed { facts: self.facts.view(), kinds, sources, bits, after: f.after.unwrap_or(Millis::MIN), before: f.before.unwrap_or(Millis::MAX), pinned: f.pinned, looks: f.looks, only: self.words.passing(f)? })
     }
 
     fn read(&self, r: &Request) -> Query {
@@ -827,8 +804,11 @@ impl Index {
         let filter = q.filter.clone().and(&r.filter);
         let mut allowed = self.allowed(&filter)?;
         if !r.only.is_empty() {
-            let these: HashSet<u32> = r.only.iter().copied().collect();
-            allowed.only = Some(allowed.only.map_or(these.clone(), |o| o.intersection(&these).copied().collect()));
+            let these: Items = r.only.iter().copied().collect();
+            allowed.only = Some(Arc::new(match &allowed.only {
+                Some(only) => only.and(&these),
+                None => these,
+            }));
         }
         let limit = if r.limit == 0 { 40 } else { r.limit.min(2000) };
         let blank = q.words.is_empty() && q.phrases.is_empty();
@@ -869,7 +849,7 @@ impl Index {
         // so few items are looked up one by one
         const FEW: usize = 2000;
         if let Some(only) = allowed.only.as_ref().filter(|o| o.len() <= FEW) {
-            let these: Vec<u32> = only.iter().copied().filter(|i| Some(*i) != but && allowed.facts.brief(*i).is_some_and(|b| allowed.passes(*i, &b))).collect();
+            let these: Vec<u32> = only.iter().filter(|i| Some(*i) != but && allowed.facts.brief(*i).is_some_and(|b| allowed.passes(*i, &b))).collect();
             if let Some(passages) = self.store.passages_of(&these, FEW * 10)? {
                 return Ok(vs.among(v, most, &passages));
             }
@@ -1108,30 +1088,18 @@ impl Index {
                 all.truncate(most);
             }
         };
-        if let Some(only) = &allowed.only {
-            all.extend(only.iter().filter_map(|i| Some((facts.brief(*i).filter(|b| allowed.passes(*i, b)).and_then(|b| worth(&b))?, *i))));
-        } else {
-            // the neighbours of which one can be worth most come first, until no other can be among the best
-            let mut zones: Vec<(f64, usize)> = (0..facts.zones())
-                .into_par_iter()
-                .with_min_len(1024)
-                .filter_map(|n| {
-                    let z = facts.zone(n);
-                    allowed.zone(&z)?;
-                    Some((if newest { z.newest().min(t + 86_400_000) as f64 / 60_000.0 + pinned(z.flags) } else { facts.most(n) as f64 + 1e-6 + lately(z.last()) }, n))
-                })
-                .collect();
-            zones.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
-            let mut at = 0;
-            while at < zones.len() {
-                let round = &zones[at..(at + at.max(32)).min(zones.len())];
-                all.par_extend(round.par_iter().flat_map_iter(|(_, n)| facts.each(*n).filter(|(i, b)| allowed.passes(*i, b)).filter_map(|(i, b)| Some((worth(&b)?, i)))));
-                take(&mut all);
-                at += round.len();
-                let least = if all.len() < most { f64::MIN } else { all.iter().map(|a| a.0).fold(f64::MAX, f64::min) };
-                if zones.get(at).is_some_and(|z| z.0 < least) {
-                    break;
-                }
+        // the neighbours of which one can be worth most come first, until no other can be among the best
+        let mut zones: Vec<(f64, usize)> = allowed.zones(|n, z, _| (if newest { z.newest().min(t + 86_400_000) as f64 / 60_000.0 + pinned(z.flags) } else { facts.most(n) as f64 + 1e-6 + lately(z.last()) }, n));
+        zones.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        let mut at = 0;
+        while at < zones.len() {
+            let round = &zones[at..(at + at.max(32)).min(zones.len())];
+            all.par_extend(round.par_iter().flat_map_iter(|(_, n)| allowed.here(*n).filter_map(|(i, b)| Some((worth(&b)?, i)))));
+            take(&mut all);
+            at += round.len();
+            let least = if all.len() < most { f64::MIN } else { all.iter().map(|a| a.0).fold(f64::MAX, f64::min) };
+            if zones.get(at).is_some_and(|z| z.0 < least) {
+                break;
             }
         }
         let of = if allowed.asks() { allowed.count() } else { self.store.tally()?.iter().filter(|(s, k, _)| allowed.kinds >> k & 1 == 1 && allowed.has(*s)).map(|t| t.2).sum() };
@@ -1376,6 +1344,8 @@ fn varied(hits: &mut [Hit], how: f32) {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{Value, json};
+
     use super::*;
     use crate::model::Part;
 

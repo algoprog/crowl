@@ -527,10 +527,6 @@ impl Store {
         Ok(b.unwrap_or_default())
     }
 
-    /// Items whose words match a filter that only the store can answer.
-    pub fn matching(&self, sql: &str, args: &[String]) -> Result<Vec<u32>> {
-        self.reading(|c| Ok(c.prepare(&format!("SELECT id FROM items i WHERE {sql}"))?.query_map(rusqlite::params_from_iter(args), |r| r.get(0))?.collect::<rusqlite::Result<_>>()?))
-    }
     /// Items by a order of the store's own: for the first screen, the wall's timeline and exports.
     pub fn listed(&self, sql: &str, args: &[String]) -> Result<Vec<Item>> {
         self.reading(|c| Ok(c.prepare(&format!("SELECT {ITEM} FROM {ITEMS} WHERE {sql}"))?.query_map(rusqlite::params_from_iter(args), item)?.collect::<rusqlite::Result<_>>()?))

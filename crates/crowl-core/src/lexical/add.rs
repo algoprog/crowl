@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::Result;
+use parking_lot::Mutex;
 use rayon::prelude::*;
 use tantivy::columnar::Column;
 use tantivy::directory::OwnedBytes;
@@ -16,8 +17,11 @@ use tantivy::schema::{Field, IndexRecordOption};
 use tantivy::{DocId, InvertedIndexReader, Searcher, TERMINATED, Term};
 
 use super::Lift;
+use super::marks::Wanted;
 use crate::best::{Hit, Top};
 use crate::facts::ZONE;
+use crate::items::Items;
+use crate::query::Filter;
 
 /// The fields that count: name, people and places, all that is said about an item, text.
 pub const FIELDS: usize = 4;
@@ -38,9 +42,14 @@ pub struct Ready {
     parts: Vec<Part>,
     /// By field and by the code of a length: what the length takes from a word.
     lengths: [[f32; 256]; FIELDS],
+    /// What the last filters let through, the latest one last.
+    passing: Mutex<Vec<(String, Arc<Items>)>>,
 }
+/// So many of these are kept, while they take no more memory than this.
+const KEPT: (usize, usize) = (8, 32 << 20);
 struct Part {
     fields: [Arc<InvertedIndexReader>; FIELDS],
+    marks: Arc<InvertedIndexReader>,
     /// The code of each passage's length. A field without counts each word the same.
     lengths: [Option<OwnedBytes>; FIELDS],
     items: Column<u64>,
@@ -69,7 +78,7 @@ pub struct Asked {
 }
 
 impl Ready {
-    pub fn new(searcher: Searcher, fields: [Field; FIELDS]) -> Result<Ready> {
+    pub fn new(searcher: Searcher, fields: [Field; FIELDS], marks: Field) -> Result<Ready> {
         let mut parts = vec![];
         let (mut words, mut passages) = ([0u64; FIELDS], 0u64);
         for s in searcher.segment_readers() {
@@ -79,13 +88,29 @@ impl Ready {
             passages += s.max_doc() as u64;
             let file = s.fieldnorms_readers().get_inner_file();
             let of = |i: usize| file.open_read(fields[i]).map(|f| f.read_bytes()).transpose();
-            parts.push(Part { fields: all, lengths: [of(0)?, of(1)?, of(2)?, of(3)?], items: s.fast_fields().u64("item")?, chunks: s.fast_fields().u64("chunk")?, passages: s.max_doc(), alive: s.alive_bitset().cloned() });
+            parts.push(Part { fields: all, marks: s.inverted_index(marks)?, lengths: [of(0)?, of(1)?, of(2)?, of(3)?], items: s.fast_fields().u64("item")?, chunks: s.fast_fields().u64("chunk")?, passages: s.max_doc(), alive: s.alive_bitset().cloned() });
         }
         let lengths = words.map(|n| {
             let usual = n as f32 / passages.max(1) as f32;
             std::array::from_fn(|code| SOON * (1.0 - LONG + LONG * FieldNormReader::id_to_fieldnorm(code as u8) as f32 / usual.max(1e-3)))
         });
-        Ok(Ready { searcher, parts, lengths })
+        Ok(Ready { searcher, parts, lengths, passing: Mutex::default() })
+    }
+
+    /// The items that pass what a filter asks of the marks. None: it asks nothing of them.
+    pub fn passing(&self, f: &Filter) -> Result<Option<Arc<Items>>> {
+        let Some(wanted) = Wanted::of(f) else { return Ok(None) };
+        let named = format!("{:?}", (&f.people, &f.places, &f.categories, &f.exts, &f.extra));
+        if let Some((_, items)) = self.passing.lock().iter().find(|k| k.0 == named) {
+            return Ok(Some(items.clone()));
+        }
+        let items = Arc::new(self.parts.par_iter().map(|p| wanted.find(&p.marks, &p.items, p.alive.as_ref(), p.passages)).try_reduce(Items::default, |a, b| Ok(a.or(&b)))?);
+        let mut kept = self.passing.lock();
+        kept.push((named, items.clone()));
+        while kept.len() > 1 && (kept.len() > KEPT.0 || kept.iter().map(|k| k.1.room()).sum::<usize>() > KEPT.1) {
+            kept.remove(0);
+        }
+        Ok(Some(items))
     }
 
     /// Passages, those taken out too, which the lists still name.

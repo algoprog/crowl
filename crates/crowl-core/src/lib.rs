@@ -5,6 +5,7 @@ pub mod chunk;
 pub mod config;
 pub mod facts;
 pub mod index;
+pub mod items;
 pub mod lexical;
 pub mod md;
 pub mod model;

@@ -6,6 +6,8 @@
 //! in a passage is not kept (that would double the size): `rank` looks at the passage itself.
 
 mod add;
+mod grow;
+mod marks;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -13,21 +15,26 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use parking_lot::{Mutex, RwLock};
+use rayon::prelude::*;
 use tantivy::directory::MmapDirectory;
-use tantivy::schema::{FAST, Field, INDEXED, IndexRecordOption, Schema, TextFieldIndexing, TextOptions};
+use tantivy::indexer::{IndexWriterOptions, UserOperation};
+use tantivy::query::FuzzyTermQuery;
+use tantivy::schema::{FAST, Field, IndexRecordOption, NumericOptions, Schema, TextFieldIndexing, TextOptions};
 use tantivy::tokenizer::TextAnalyzer;
-use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, Searcher, TantivyDocument, Term};
+use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, Searcher, SegmentReader, TantivyDocument, Term};
 
 use add::{Asked, FIELDS, Ready, Way};
 
 use crate::best::Hit;
+use crate::items::Items;
 use crate::model::{Chunk, Item};
-use crate::query::Query;
+use crate::query::{Filter, Query};
 use crate::words::CrowlTokenizer;
 
 const TOKENS: &str = "crowl";
+const MARKS: &str = "marks";
 /// Changes when what goes into the index does: an index of another making is made again.
-pub const MAKING: &str = "3";
+pub const MAKING: &str = "4";
 
 #[derive(Clone, Copy)]
 struct Fields {
@@ -40,6 +47,8 @@ struct Fields {
     /// All of the above and more, with every passage.
     about: Field,
     body: Field,
+    /// What filters go by.
+    marks: Field,
 }
 impl Fields {
     /// As `add` counts them.
@@ -108,18 +117,20 @@ impl Lexical {
         let mut s = Schema::builder();
         let text = |how: IndexRecordOption, lengths: bool| TextOptions::default().set_indexing_options(TextFieldIndexing::default().set_tokenizer(TOKENS).set_index_option(how).set_fieldnorms(lengths));
         let f = Fields {
-            item: s.add_u64_field("item", INDEXED | FAST),
+            item: s.add_u64_field("item", NumericOptions::default().set_indexed().set_fast()),
             chunk: s.add_u64_field("chunk", FAST),
             title: s.add_text_field("title", text(IndexRecordOption::WithFreqs, true)),
             names: s.add_text_field("names", text(IndexRecordOption::WithFreqs, true)),
             about: s.add_text_field("about", text(IndexRecordOption::Basic, false)),
             body: s.add_text_field("body", text(IndexRecordOption::WithFreqs, true)),
+            marks: s.add_text_field("marks", TextOptions::default().set_indexing_options(TextFieldIndexing::default().set_tokenizer(MARKS).set_index_option(IndexRecordOption::WithFreqsAndPositions).set_fieldnorms(false))),
         };
         let mut index = Index::open_or_create(MmapDirectory::open(dir)?, s.build())?;
         index.tokenizers().register(TOKENS, TextAnalyzer::from(CrowlTokenizer::default()));
+        index.tokenizers().register(MARKS, TextAnalyzer::from(marks::Cutter::default()));
         index.set_multithread_executor(std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8))?;
         let reader = index.reader_builder().reload_policy(ReloadPolicy::Manual).try_into()?;
-        let ready = Ready::new(reader.searcher(), f.all())?;
+        let ready = Ready::new(reader.searcher(), f.all(), f.marks)?;
         Ok(Lexical { index, reader, ready: RwLock::new(Arc::new(ready)), writer: Mutex::new(None), f })
     }
 
@@ -129,7 +140,7 @@ impl Lexical {
     /// Makes what was written visible.
     fn reload(&self) -> Result<()> {
         self.reader.reload()?;
-        *self.ready.write() = Arc::new(Ready::new(self.reader.searcher(), self.f.all())?);
+        *self.ready.write() = Arc::new(Ready::new(self.reader.searcher(), self.f.all(), self.f.marks)?);
         Ok(())
     }
 
@@ -137,20 +148,30 @@ impl Lexical {
         self.ready().searcher.num_docs()
     }
 
+    fn writer<'a>(&self, w: &'a mut Option<IndexWriter>) -> Result<&'a mut IndexWriter> {
+        if w.is_none() {
+            let new: IndexWriter = self.index.writer_with_options(IndexWriterOptions::builder().num_worker_threads(2).memory_budget_per_thread(40_000_000).num_merge_threads(2).build()).context("cannot write the word index")?;
+            new.set_merge_policy(Box::new(grow::Steps));
+            *w = Some(new);
+        }
+        w.as_mut().context("no writer")
+    }
+
     /// Writes items again (or takes them out, when there is nothing with them) and makes the change visible.
     /// `about`: what is said of an item in words, beside its title and names.
     pub fn write(&self, items: &[(u32, Option<(Item, Vec<Chunk>)>)], about: impl Fn(&Item) -> String) -> Result<()> {
         let mut w = self.writer.lock();
-        if w.is_none() {
-            *w = Some(self.index.writer_with_num_threads(2, 80_000_000).context("cannot write the word index")?);
-        }
-        let w = w.as_mut().context("no writer")?;
+        let w = self.writer(&mut w)?;
         for (id, there) in items {
-            w.delete_term(Term::from_field_u64(self.f.item, *id as u64));
-            let Some((item, chunks)) = there else { continue };
+            // all of an item at once, so that its passages stay side by side
+            let mut all = vec![UserOperation::Delete(Term::from_field_u64(self.f.item, *id as u64))];
+            let Some((item, chunks)) = there else {
+                w.run(all)?;
+                continue;
+            };
             let names = [&[item.place.as_str(), &item.author, &item.category][..], &item.people.iter().map(String::as_str).collect::<Vec<_>>(), &item.keywords.iter().map(String::as_str).collect::<Vec<_>>()].concat().join("\n");
             let about = about(item);
-            let one = |chunk: Option<&Chunk>, head: bool| -> Result<()> {
+            let one = |chunk: Option<&Chunk>, head: bool| {
                 let mut d = TantivyDocument::new();
                 d.add_u64(self.f.item, *id as u64);
                 d.add_u64(self.f.chunk, chunk.map_or(0, |c| c.id));
@@ -158,6 +179,7 @@ impl Lexical {
                     d.add_text(self.f.title, &item.title);
                     d.add_text(self.f.names, &names);
                     d.add_text(self.f.about, &about);
+                    d.add_text(self.f.marks, marks::of(item));
                 } else {
                     d.add_text(self.f.about, format!("{}\n{names}\n{about}", item.title));
                 }
@@ -170,13 +192,11 @@ impl Lexical {
                 if head && !item.summary.is_empty() {
                     d.add_text(self.f.body, &item.summary);
                 }
-                w.add_document(d)?;
-                Ok(())
+                UserOperation::Add(d)
             };
-            one(chunks.first(), true)?;
-            for c in chunks.iter().skip(1) {
-                one(Some(c), false)?;
-            }
+            all.push(one(chunks.first(), true));
+            all.extend(chunks.iter().skip(1).map(|c| one(Some(c), false)));
+            w.run(all)?;
         }
         w.commit()?;
         self.reload()
@@ -189,25 +209,25 @@ impl Lexical {
         }
     }
 
-    /// Makes one part of the many that come of writing now and then: it is smaller, and quicker to search. Not worth it
-    /// for the little of a quiet day.
-    pub fn tidy(&self) -> Result<()> {
-        let of = |p: &tantivy::SegmentMeta| (p.id(), p.max_doc(), p.num_deleted_docs());
-        let parts: Vec<_> = self.index.searchable_segment_metas()?.iter().map(of).collect();
-        let (all, largest, gone) = parts.iter().fold((0, 0, 0), |(a, l, g), p| (a + p.1, l.max(p.1), g + p.2));
-        if (all - largest + gone) * 10 < all || all == 0 {
-            return Ok(());
+    /// Makes few parts of the many that come of writing now and then: they are smaller, and quicker to search. Not worth
+    /// it for the little of a quiet day. Between two of them it can be stopped.
+    pub fn tidy(&self, go_on: &(dyn Fn() -> bool + Sync)) -> Result<()> {
+        // what is becoming one already comes first
+        self.rest();
+        for some in grow::worth_it(&self.index.searchable_segment_metas()?) {
+            if !go_on() {
+                break;
+            }
+            // new things can be written meanwhile
+            let done = self.writer(&mut self.writer.lock())?.merge(&some);
+            done.wait()?;
+            // the old parts can only go once no search looks at them any more
+            self.reload()?;
+            let gone = self.writer(&mut self.writer.lock())?.garbage_collect_files();
+            gone.wait()?;
         }
-        let mut w = self.writer.lock();
-        let mut one = match w.take() {
-            Some(w) => w,
-            None => self.index.writer_with_num_threads(1, 20_000_000)?,
-        };
-        one.merge(&parts.iter().map(|p| p.0).collect::<Vec<_>>()).wait()?;
-        // the old parts can only go once no search looks at them any more
-        self.reload()?;
-        one.garbage_collect_files().wait()?;
-        Ok(one.wait_merging_threads()?)
+        self.rest();
+        Ok(())
     }
 
     pub fn clear(&self) -> Result<()> {
@@ -217,6 +237,12 @@ impl Lexical {
         new.delete_all_documents()?;
         new.commit()?;
         self.reload()
+    }
+
+    /// The items that pass what a filter says of people, places, categories, endings and `extra`. None: it says nothing
+    /// of these.
+    pub fn passing(&self, f: &Filter) -> Result<Option<Arc<Items>>> {
+        self.ready().passing(f)
     }
 
     /// What each typed word can stand for in this index.
@@ -305,40 +331,32 @@ impl Lexical {
         v
     }
 
-    /// Words a slip or two away, for one that is nowhere as typed.
+    /// Words a slip or two away, for one that is nowhere as typed. The first letter is nearly always right.
     fn near(&self, s: &Searcher, word: &str, fields: &[Field]) -> Vec<(String, f32)> {
         let want: Vec<char> = word.chars().collect();
         let most = if want.len() >= 8 { 2 } else { 1 };
-        let mut found: HashMap<String, (usize, u32)> = HashMap::new();
-        // the first letter is nearly always right
         let first = want[0].to_string();
-        let mut buf: Vec<char> = vec![];
-        for seg in s.segment_readers() {
-            for f in fields {
-                let Ok(inv) = seg.inverted_index(*f) else { continue };
-                let mut end = first.as_bytes().to_vec();
-                if let Some(l) = end.last_mut() {
-                    *l = l.saturating_add(1);
-                }
-                let Ok(mut words) = inv.terms().range().ge(first.as_bytes()).lt(&end).into_stream() else { continue };
-                while words.advance() {
-                    let Ok(w) = std::str::from_utf8(words.key()) else { continue };
-                    if w.len().abs_diff(word.len()) > most * 3 {
-                        continue;
-                    }
-                    buf.clear();
-                    buf.extend(w.chars());
-                    if buf.len().abs_diff(want.len()) <= most
-                        && let Some(d) = slips(&want, &buf, most)
-                    {
-                        found.entry(w.to_string()).or_insert((d, 0)).1 += words.value().doc_freq;
-                    }
+        let one = |(seg, f): (&SegmentReader, Field)| -> Result<HashMap<String, u32>> {
+            let mut found = HashMap::new();
+            let words = seg.inverted_index(f)?;
+            // it leads only to words that are near enough, however many there are
+            let near = FuzzyTermQuery::new(Term::from_field_text(f, word), most as u8, true).automaton()?;
+            let mut near = words.terms().search(near).ge(&first).into_stream()?;
+            while near.advance() && near.key().starts_with(first.as_bytes()) {
+                if let Ok(w) = std::str::from_utf8(near.key()) {
+                    found.insert(w.to_string(), near.value().doc_freq);
                 }
             }
-        }
-        let mut v: Vec<(String, (usize, u32))> = found.into_iter().collect();
-        v.sort_by(|a, b| a.1.0.cmp(&b.1.0).then(b.1.1.cmp(&a.1.1)));
-        v.into_iter().take(6).map(|(w, (d, _))| (w, if d == 1 { 0.75 } else { 0.55 })).collect()
+            Ok(found)
+        };
+        let all: Vec<_> = s.segment_readers().iter().flat_map(|seg| fields.iter().map(move |f| (seg, *f))).collect();
+        let found = all.into_par_iter().filter_map(|x| one(x).ok()).reduce(HashMap::new, |mut a, b| {
+            b.into_iter().for_each(|(w, n)| *a.entry(w).or_default() += n);
+            a
+        });
+        let mut v: Vec<(String, usize, u32)> = found.into_iter().filter_map(|(w, n)| slips(&want, &w.chars().collect::<Vec<_>>(), most).map(|d| (w, d, n))).collect();
+        v.sort_by(|a, b| a.1.cmp(&b.1).then(b.2.cmp(&a.2)).then_with(|| a.0.cmp(&b.0)));
+        v.into_iter().take(6).map(|(w, d, _)| (w, if d == 1 { 0.75 } else { 0.55 })).collect()
     }
 
     /// The items whose passages match best.
@@ -481,7 +499,7 @@ pub(crate) mod tests {
         assert_eq!(ids(&l, "sig"), [3]);
         // one part is made of all, with nothing of what is gone, and it can be written to again
         assert!(l.index.searchable_segment_metas().unwrap().len() > 1);
-        l.tidy().unwrap();
+        l.tidy(&|| true).unwrap();
         let parts = l.index.searchable_segment_metas().unwrap();
         assert!(parts.len() == 1 && parts[0].num_deleted_docs() == 0 && l.passages() == 5);
         assert!(ids(&l, "sig") == [3] && ids(&l, "azulejos ").is_empty());
@@ -497,6 +515,71 @@ pub(crate) mod tests {
         std::fs::write(d.path().join("meta.json"), "{").unwrap();
         let (l, new) = Lexical::open(d.path()).unwrap();
         assert!(new && l.passages() == 0);
+    }
+
+    #[test]
+    fn filters_go_by_marks() {
+        let d = tempfile::tempdir().unwrap();
+        let (l, _) = Lexical::open(d.path()).unwrap();
+        let file = |id: u32, path: &str, author: &str| {
+            let title = path.rsplit(['/', '\\']).next().unwrap();
+            Item { ext: path.into(), open: path.into(), place: if id == 3 { "~/Elsewhere".into() } else { "~/Home".into() }, author: author.into(), people: vec![author.into(), "Ben Okafor".into()], ..item(id, Kind::Document, title) }
+        };
+        let page = |id: u32, address: &str, site: &str| Item { ext: address.into(), open: address.into(), place: site.into(), category: "Work / Boats".into(), ..item(id, Kind::Page, "Boats, v1.2 of 3.5 all") };
+        let mut entry = Item { ext: "7/a".into(), open: "app://entry/7".into(), place: "Garden / South bed".into(), ..item(6, Kind::Note, "Quince") };
+        entry.extra = serde_json::json!({"for": ["ana", "ben"], "size": 2.5, "new": true, "of": {"bed": "south"}, "long": "x".repeat(300), "none": null}).as_object().unwrap().clone();
+        let all = [
+            file(1, "/Users/anna/Documents/Home/lease.PDF", "Anna Rossi"),
+            file(2, "/Users/anna/Documents/HomeOffice/old.tar.gz", "Rossi, Anna"),
+            file(3, "C:\\Users\\anna\\My Documents\\Müller\\home.txt", "Jo Annable <jo.annable@example.com>"),
+            page(4, "https://www.example.com/docs/boats.html?in=home#top", "example.com"),
+            page(5, "https://example.org/a/report.pdf", "example.org"),
+            entry,
+        ];
+        let put = |all: &[Item]| l.write(&all.iter().map(|i| (i.id, Some((i.clone(), chunks(i.id, &["one", "two"]))))).collect::<Vec<_>>(), |_| String::new()).unwrap();
+        // in two parts
+        put(&all[..3]);
+        put(&all[3..]);
+        let having = |f: Filter| l.passing(&f).unwrap().map(|i| i.iter().collect::<Vec<_>>());
+        let v = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let places = |s: &[&str]| having(Filter { places: v(s), ..Default::default() }).unwrap();
+        let people = |s: &[&str]| having(Filter { people: v(s), ..Default::default() }).unwrap();
+        let exts = |s: &[&str]| having(Filter { exts: v(s), ..Default::default() }).unwrap();
+        let extra = |v: serde_json::Value| having(Filter { extra: v.as_object().unwrap().clone(), ..Default::default() }).unwrap();
+        // folders, by parts of their names that stand side by side; a file is not in a folder of its own name
+        assert_eq!(places(&["documents"]), [1, 2, 3]);
+        assert_eq!(places(&["Documents/Home"]), [1, 2]);
+        assert_eq!(places(&["Documents/Home/"]), [1, 2]);
+        assert_eq!(places(&["home office"]), [2]);
+        assert_eq!(places(&["Users/Documents"]), [0; 0]);
+        assert_eq!((places(&["muller"]), places(&["my doc"]), places(&["lease"])), (vec![3], vec![3], vec![]));
+        // websites
+        assert_eq!((places(&["example"]), places(&["example.com"]), places(&["www.example.com/docs"])), (vec![4, 5], vec![4], vec![4]));
+        assert_eq!((places(&["south", "home"]), places(&["elsewhere"])), (vec![1, 2, 6], vec![3]));
+        // people: the words of a name in their order, the last may be begun
+        assert_eq!((people(&["anna"]), people(&["anna r"]), people(&["Anna Rossi", "annable"])), (vec![1, 2, 3], vec![1], vec![1, 3]));
+        assert_eq!((people(&["jo.annable@example.com"]), people(&["rossi ben"]), people(&["ben"])), (vec![3], vec![], vec![1, 2, 3]));
+        assert_eq!((exts(&["pdf"]), exts(&["GZ"]), exts(&["tar.gz", "txt"]), exts(&["html"]), exts(&["df"])), (vec![1, 5], vec![2], vec![2, 3], vec![4], vec![]));
+        assert_eq!(having(Filter { categories: v(&["boats"]), ..Default::default() }).unwrap(), [4, 5]);
+        for (what, found) in [
+            (serde_json::json!({"for": "ben", "size": 2.5}), true),
+            (serde_json::json!({"for": ["cleo", "ana"], "new": true, "of": "south"}), true),
+            (serde_json::json!({"long": "x".repeat(300)}), true),
+            (serde_json::json!({"long": "x".repeat(299)}), false),
+            (serde_json::json!({"for": "ben", "size": 2}), false),
+            (serde_json::json!({"for": []}), false),
+            (serde_json::json!({"for": "be"}), false),
+            (serde_json::json!({"none": null}), false),
+        ] {
+            assert_eq!(extra(what.clone()), if found { vec![6] } else { vec![] }, "{what}");
+        }
+        // all that is said has to hold; nothing said is no filter, and neither is nothing written
+        assert_eq!(having(Filter { places: v(&["documents"]), people: v(&["anna"]), exts: v(&["pdf"]), ..Default::default() }).unwrap(), [1]);
+        assert_eq!((having(Filter::default()), having(Filter { places: v(&[" "]), kinds: vec![Kind::Note], ..Default::default() }), places(&["…"])), (None, None, vec![]));
+        // as things are now
+        l.write(&[(1, None)], |_| String::new()).unwrap();
+        put(&[file(2, "/Users/anna/Elsewhere/old.txt", "Ben Okafor")]);
+        assert_eq!((places(&["documents"]), exts(&["txt"]), people(&["rossi"])), (vec![3], vec![2, 3], vec![]));
     }
 
     #[test]
