@@ -165,6 +165,8 @@ const AGAIN: [(&str, &str, &str); 3] = [
     ("embed again", "SELECT ifnull(max(id), 0) FROM chunks", EMBED_AGAIN),
 ];
 const LAST_ITEM: &str = "SELECT ifnull(max(id), 0) FROM items";
+/// Of what is looked up one by one, so many by the same thread.
+const EACH: usize = 16;
 
 pub struct Store {
     write: Mutex<Connection>,
@@ -467,8 +469,6 @@ impl Store {
     /// What `read` makes of each row that `sql` finds by one of these numbers, in their order. In a large store each may
     /// lie somewhere else on the disk, so several are looked up at the same time.
     fn each<T: Send>(&self, sql: &str, want: &[i64], read: impl Fn(&Row, &mut Reader) -> rusqlite::Result<T> + Sync) -> Result<Vec<T>> {
-        /// Looked up by one thread.
-        const SOME: usize = 16;
         let some = |some: &[i64]| -> Result<Vec<T>> {
             let mut texts = self.pack.reader();
             self.reading(|c| {
@@ -480,7 +480,7 @@ impl Store {
                 Ok(out)
             })
         };
-        if want.len() <= SOME { some(want) } else { Ok(want.par_chunks(SOME).map(some).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect()) }
+        if want.len() <= EACH { some(want) } else { Ok(want.par_chunks(EACH).map(some).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect()) }
     }
     pub fn items(&self, want: &[u32]) -> Result<Vec<Item>> {
         self.each(&format!("SELECT {ITEM} FROM {ITEMS} WHERE i.id = ?1"), &want.iter().map(|i| *i as i64).collect::<Vec<_>>(), |r, _| item(r))
@@ -498,20 +498,26 @@ impl Store {
 
     /// The numbers of these items' passages, without reading them. None when there are more than `most`.
     pub fn passages_of(&self, items: &[u32], most: usize) -> Result<Option<Vec<u64>>> {
-        self.reading(|c| {
-            let mut q = c.prepare_cached("SELECT id FROM chunks WHERE item = ?1")?;
-            let mut all = vec![];
-            for i in items {
-                let mut rows = q.query([i])?;
-                while let Some(r) = rows.next()? {
-                    all.push(r.get::<_, i64>(0)? as u64);
+        let so_far = AtomicUsize::new(0);
+        let some = |some: &[u32]| {
+            self.reading(|c| {
+                let mut q = c.prepare_cached("SELECT id FROM chunks WHERE item = ?1")?;
+                let mut all = vec![];
+                for i in some {
+                    let before = all.len();
+                    let mut rows = q.query([i])?;
+                    while let Some(r) = rows.next()? {
+                        all.push(r.get::<_, i64>(0)? as u64);
+                    }
+                    if so_far.fetch_add(all.len() - before, Ordering::Relaxed) > most {
+                        break;
+                    }
                 }
-                if all.len() > most {
-                    return Ok(None);
-                }
-            }
-            Ok(Some(all))
-        })
+                Ok(all)
+            })
+        };
+        let all = items.par_chunks(EACH).map(some).collect::<Result<Vec<_>>>()?.concat();
+        Ok((all.len() <= most).then_some(all))
     }
 
     /// Tells of all items in brief, some twice: the second time says it all.

@@ -203,7 +203,10 @@ impl View {
     /// These items will be asked for soon.
     pub fn expect(&self, items: impl Iterator<Item = u32>, asked: &Asked) {
         let places = items.map(|i| i as usize).filter(|i| *i < self.room * ZONE).map(|i| HEAD + i * BRIEF..HEAD + (i + 1) * BRIEF);
-        self.each.1.expect(places.filter(|p| asked.first(p.start)));
+        self.each.1.expect_new(places, asked);
+    }
+    pub fn asking(&self) -> Asked {
+        self.each.1.asking(HEAD + self.room * ZONE * BRIEF)
     }
     /// What an item is lifted by whatever is asked, as a power of e.
     pub fn lift(&self, item: u32) -> Option<f32> {

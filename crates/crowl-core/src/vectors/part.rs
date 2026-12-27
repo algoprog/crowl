@@ -86,10 +86,6 @@ impl<'a> Middles<'a> {
     pub fn of(&self, i: usize) -> Range<usize> {
         self.each[i].from as usize..self.each[i + 1].from as usize
     }
-    /// Which one a row or list belongs to.
-    fn having(&self, x: usize) -> usize {
-        self.each.partition_point(|m| m.from as usize <= x) - 1
-    }
     fn layers(&self, i: usize) -> impl Iterator<Item = &'a [u8]> {
         let more = self.wide * (MIDDLE_BITS - 1);
         std::iter::once(&self.first[i * self.wide..(i + 1) * self.wide]).chain(self.rest[i * more..(i + 1) * more].chunks_exact(self.wide))
@@ -150,6 +146,7 @@ pub struct Part {
     path: PathBuf,
     /// A bit for each row that is gone, after a count of them.
     gone: MmapMut,
+    gone_ahead: Ahead,
 }
 
 /// Plain numbers read where they lie in the file.
@@ -177,10 +174,11 @@ impl Part {
         ensure!(file.len() >= std::mem::size_of::<Head>(), "{} is cut off", path.display());
         let head = cast::<Head>(&file[..std::mem::size_of::<Head>()])[0];
         ensure!(head.magic == MAGIC && head.stamp == stamp && head.size == file.len() as u64, "{} is not whole", path.display());
-        let gone = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(gone_name(number)))?;
-        gone.set_len(8 + head.rows.div_ceil(64) * 8)?;
+        let of_gone = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(gone_name(number)))?;
+        of_gone.set_len(8 + head.rows.div_ceil(64) * 8)?;
+        let gone = unsafe { MmapMut::map_mut(&of_gone)? };
         let wide = shape.layer();
-        Ok(Part { number, head, wide, more: wide * (shape.bits - 1), file, ahead, path, gone: unsafe { MmapMut::map_mut(&gone)? } })
+        Ok(Part { number, head, wide, more: wide * (shape.bits - 1), file, ahead, path, gone_ahead: Ahead::new(of_gone, gone.as_ptr()), gone })
     }
 
     pub fn rows(&self) -> usize {
@@ -226,21 +224,31 @@ impl Part {
         self.place(ROWS, rows.start * one, rows.len() * one)
     }
     /// These lists will be looked at soon.
-    pub fn expect(&self, lists: impl Iterator<Item = usize>) {
+    pub fn expect(&self, lists: impl Iterator<Item = usize> + Clone) {
         let all = self.lists();
-        self.ahead.expect(lists.map(|l| self.all_of(&all.of(l))));
+        self.ahead.expect(lists.clone().map(|l| self.all_of(&all.of(l))));
+        self.gone_ahead.expect(lists.map(|l| self.gone_at(all.of(l))));
     }
     pub fn list(&self, l: usize) -> Block<'_> {
-        let rows = self.lists().of(l);
+        self.block(self.lists().of(l))
+    }
+    /// All of a list, by its rows.
+    fn block(&self, rows: Range<usize>) -> Block<'_> {
         let (each, layers) = self.file[self.all_of(&rows)].split_at(rows.len() * ROW);
         let (first, rest) = layers.split_at(rows.len() * self.wide);
         Block { rows: cast(each), first, rest, of: Some((self, rows.start)) }
     }
-    /// The list that has a row, and at which place.
-    pub fn having(&self, row: usize) -> (Block<'_>, usize) {
-        let lists = self.lists();
-        let l = lists.having(row);
-        (self.list(l), row - lists.of(l).start)
+    /// For each of these rows, which grow, the list that has it, and at which place.
+    pub fn having(&self, rows: &[usize]) -> Vec<(Block<'_>, usize)> {
+        let (lists, those) = (self.lists(), rows.iter().map(|r| *r as u64).collect::<Vec<_>>());
+        let of = self.ahead.upto(lists.at[0], &lists.each[..lists.len()], |m| m.from as u64, &those);
+        let all: Vec<(Range<usize>, usize)> = of.into_iter().zip(rows).map(|(n, row)| (lists.of(n - 1), row - lists.of(n - 1).start)).collect();
+        // from what it is to its last layer: asked for one by one, the later of these would wait for the first
+        self.ahead.expect(all.iter().map(|(rows, i)| {
+            let (at, n) = (self.all_of(rows).start, rows.len());
+            at + i * ROW..at + n * (ROW + self.wide) + (i + 1) * self.more
+        }));
+        all.into_iter().map(|(rows, i)| (self.block(rows), i)).collect()
     }
     /// Some of the texts, or of the pictures (`told` says which): what they are, and all layers of each.
     pub fn some(&self, picture: bool) -> (&[Row], &[u8]) {
@@ -256,6 +264,10 @@ impl Part {
 
     // ---- what is gone
 
+    /// Where it is written whether these are gone.
+    fn gone_at(&self, rows: Range<usize>) -> Range<usize> {
+        8 + rows.start / 64 * 8..8 + rows.end.div_ceil(64) * 8
+    }
     fn gone(&self) -> &[AtomicU64] {
         unsafe { std::slice::from_raw_parts(self.gone.as_ptr().cast(), self.gone.len() / 8) }
     }
@@ -263,22 +275,27 @@ impl Part {
     pub fn is_gone(&self, row: usize) -> bool {
         self.gone()[1 + row / 64].load(Ordering::Relaxed) >> (row % 64) & 1 == 1
     }
-    /// Takes a row out. False: it was already.
-    pub fn take_out(&self, row: usize) -> bool {
-        let new = self.gone()[1 + row / 64].fetch_or(1 << (row % 64), Ordering::Relaxed) >> (row % 64) & 1 == 0;
-        if new {
-            self.gone()[0].fetch_add(1, Ordering::Relaxed);
+    /// Takes these out, as they were found.
+    pub fn take_out(&self, found: &[(u64, usize)]) {
+        for (_, row) in found {
+            if self.gone()[1 + row / 64].fetch_or(1 << (row % 64), Ordering::Relaxed) >> (row % 64) & 1 == 0 {
+                self.gone()[0].fetch_add(1, Ordering::Relaxed);
+            }
         }
-        new
     }
     /// What is gone now, to be told apart later from what went since.
     pub fn gone_now(&self) -> Vec<u64> {
         self.gone()[1..].iter().map(|x| x.load(Ordering::Relaxed)).collect()
     }
-    /// The passages that went since.
-    pub fn gone_since(&self, then: &[u64]) -> Vec<u64> {
-        let new = self.gone()[1..].iter().zip(then).enumerate().map(|(i, (now, then))| (i, now.load(Ordering::Relaxed) & !then)).filter(|x| x.1 != 0);
-        new.flat_map(|(i, bits)| (0..64).filter(move |b| bits >> b & 1 == 1).map(move |b| i * 64 + b)).map(|row| { let (b, i) = self.having(row); b.rows[i].chunk() }).collect()
+    /// The passages that went since. The next time, only those that go from now on.
+    pub fn gone_since(&self, then: &mut [u64]) -> Vec<u64> {
+        let mut rows = vec![];
+        for (i, (now, then)) in self.gone()[1..].iter().zip(then).enumerate() {
+            let now = now.load(Ordering::Relaxed);
+            let new = now & !std::mem::replace(then, now);
+            rows.extend((0..64).filter(|b| new >> b & 1 == 1).map(|b| i * 64 + b));
+        }
+        self.having(&rows).into_iter().map(|(b, i)| b.rows[i].chunk()).collect()
     }
     pub fn flush(&self) -> Result<()> {
         Ok(self.gone.flush()?)
@@ -287,16 +304,26 @@ impl Part {
     fn chunk_row(&self, i: usize) -> usize {
         cast::<u32>(self.section(CHUNK_ROWS, i * 4, 4))[0] as usize
     }
-    /// The row of a passage, when it is here and not gone.
-    pub fn find(&self, chunk: u64) -> Option<usize> {
+    /// Which of these passages are here and not gone, and their rows. What that needs of the disk is asked for step by
+    /// step for all of them, not for one after the other.
+    pub fn find(&self, chunks: &[u64]) -> Vec<(u64, usize)> {
+        let mut those = chunks.to_vec();
+        those.sort_unstable();
         let heads: &[u64] = cast(self.section(CHUNKS, 0, self.rows().div_ceil(TOGETHER) * 8));
-        let b = heads.partition_point(|h| *h <= chunk).checked_sub(1)?;
-        let (from, to) = (b * TOGETHER, ((b + 1) * TOGETHER).min(self.rows()));
-        let (behind, narrow, before) = (chunk - heads[b], self.head.narrow as usize, heads.len() * 8);
-        let list = self.section(CHUNKS, before + from * narrow, (to - from) * narrow);
-        let i = if narrow == 2 { cast::<u16>(list).binary_search(&u16::try_from(behind).ok()?).ok()? } else { cast::<u32>(list).binary_search(&u32::try_from(behind).ok()?).ok()? };
-        let row = self.chunk_row(from + i);
-        (!self.is_gone(row)).then_some(row)
+        let (narrow, before) = (self.head.narrow as usize, heads.len() * 8);
+        let n = self.ahead.upto(self.head.at[CHUNKS] as usize, heads, |h| *h, &those);
+        // for each those it may be one of
+        let among: Vec<(u64, Range<usize>)> = those.into_iter().zip(n).filter(|x| x.1 > 0).map(|(c, n)| (c, (n - 1) * TOGETHER..(n * TOGETHER).min(self.rows()))).collect();
+        self.ahead.expect(among.iter().map(|(_, r)| self.place(CHUNKS, before + r.start * narrow, r.len() * narrow)));
+        self.ahead.expect(among.iter().map(|(_, r)| self.place(CHUNK_ROWS, r.start * 4, r.len() * 4)));
+        let mut found: Vec<(u64, usize)> = among.into_iter().filter_map(|(c, r)| {
+            let (behind, list) = (c - heads[r.start / TOGETHER], self.section(CHUNKS, before + r.start * narrow, r.len() * narrow));
+            let i = if narrow == 2 { cast::<u16>(list).binary_search(&u16::try_from(behind).ok()?).ok()? } else { cast::<u32>(list).binary_search(&u32::try_from(behind).ok()?).ok()? };
+            Some((c, self.chunk_row(r.start + i)))
+        }).collect();
+        self.gone_ahead.expect(found.iter().map(|x| self.gone_at(x.1..x.1 + 1)));
+        found.retain(|x| !self.is_gone(x.1));
+        found
     }
     /// All passages that are here and not gone, by number.
     pub fn chunks(&self) -> impl Iterator<Item = u64> {

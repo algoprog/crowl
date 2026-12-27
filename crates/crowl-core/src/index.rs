@@ -23,7 +23,7 @@ use crate::model::{Chunk, Found, Group, Item, Kind, Media, Millis, now};
 use crate::query::{self, Filter, HintKind, Known, QWord, Query};
 use crate::rank::{self, Lifts, Lookup, Why};
 use crate::store::{Put, Store, Todo, Whole, damaged};
-use crate::vectors::{Found as Near, New, Only, Shape, Vectors};
+use crate::vectors::{Found as Near, Late, New, Only, Shape, Vectors};
 use crate::worth::{self, Passage};
 
 /// The items a search may find, with what each is lifted by.
@@ -62,7 +62,16 @@ impl Allowed {
     }
     /// Whether there is anything to ask of an item but its kind and source.
     fn asks(&self) -> bool {
-        self.after != Millis::MIN || self.before != Millis::MAX || self.pinned || self.looks || self.only.is_some()
+        self.only.is_some() || self.asks_each()
+    }
+    /// Whether it is something that has to be looked up for each.
+    fn asks_each(&self) -> bool {
+        self.after != Millis::MIN || self.before != Millis::MAX || self.pinned || self.looks
+    }
+    /// Whether an item may pass, as far as can be told without looking it up.
+    fn likely(&self, item: u32) -> bool {
+        let zone = item as usize / ZONE;
+        self.only.as_ref().is_none_or(|o| o.has(item)) && (!self.asks_each() || zone < self.facts.zones() && self.zone(zone, &self.facts.zone(zone)))
     }
     fn lift(&self, item: u32) -> Option<f32> {
         self.facts.lift(item)
@@ -108,6 +117,20 @@ impl Lift for Allowed {
     }
     fn places(&self) -> Option<&Places> {
         self.places.as_deref()
+    }
+}
+
+/// What the vectors do not know of an item: whether it passes the rest of a filter, and is not the one left out.
+struct Rest<'a>(&'a Allowed, Option<u32>);
+impl Late for Rest<'_> {
+    fn may(&self, item: u32) -> bool {
+        let Rest(allowed, but) = self;
+        Some(item) != *but && allowed.likely(item) && (!allowed.asks_each() || allowed.facts.brief(item).is_some_and(|b| allowed.late(item, &b)))
+    }
+    fn expect(&self, items: &mut dyn Iterator<Item = u32>) {
+        if self.0.asks_each() {
+            self.0.facts.expect(items.filter(|i| self.0.likely(*i)), &self.0.asked);
+        }
     }
 }
 
@@ -471,8 +494,11 @@ impl Index {
             let some = self.store.to_vectors(after, 10_000)?;
             let Some(last) = some.last() else { return Ok(()) };
             after = last.0;
-            v.remove(&some.iter().filter(|s| s.1).map(|s| s.0).collect::<Vec<_>>());
-            self.store.learn_these(&some.iter().filter(|s| !s.1 && !v.has(s.0)).map(|s| s.0).collect::<Vec<_>>())?;
+            let (gone, there): (Vec<_>, Vec<_>) = some.into_iter().partition(|s| s.1);
+            v.remove(&gone.iter().map(|s| s.0).collect::<Vec<_>>());
+            let there: Vec<u64> = there.into_iter().map(|s| s.0).collect();
+            let has = v.having(&there);
+            self.store.learn_these(&there.into_iter().filter(|c| !has.contains(c)).collect::<Vec<_>>())?;
         }
     }
     /// Writes down for sure what lies in files beside the store, which then need not remember what changed there.
@@ -643,15 +669,18 @@ impl Index {
             let some = self.store.with_vector(after, SOME)?;
             let Some(last) = some.last() else { break };
             after = last.0;
-            let (there, lost): (Vec<u64>, Vec<u64>) = some.iter().filter(|s| s.1).map(|s| s.0).partition(|c| v.has(*c));
+            let said: Vec<u64> = some.iter().filter(|s| s.1).map(|s| s.0).collect();
+            let real = v.having(&said);
+            let (there, lost): (Vec<u64>, Vec<u64>) = said.into_iter().partition(|c| real.contains(c));
             has += there.len();
             self.store.learn_these(&lost)?;
         }
         if v.len() > has {
-            for some in v.chunks().chunks(SOME as usize) {
+            v.each(SOME as usize, |some| {
                 let known: HashSet<u64> = self.store.having_vector(some)?.into_iter().collect();
                 v.remove(&some.iter().copied().filter(|c| !known.contains(c)).collect::<Vec<_>>());
-            }
+                Ok(())
+            })?;
         }
         v.flush()?;
         v.sure()
@@ -808,7 +837,8 @@ impl Index {
         let sources = self.searched(&f.sources);
         let bits = sources.as_ref().map_or(u32::MAX, |s| s.iter().enumerate().filter(|(_, may)| **may).fold(0, |bits, (i, _)| bits | 1 << (i & 31)));
         let (only, places) = self.words.passing(f)?.unzip();
-        Ok(Allowed { facts: self.facts.view(), kinds, sources, bits, after: f.after.unwrap_or(Millis::MIN), before: f.before.unwrap_or(Millis::MAX), pinned: f.pinned, looks: f.looks, only, places, asked: Asked::default() })
+        let facts = self.facts.view();
+        Ok(Allowed { asked: facts.asking(), facts, kinds, sources, bits, after: f.after.unwrap_or(Millis::MIN), before: f.before.unwrap_or(Millis::MAX), pinned: f.pinned, looks: f.looks, only, places })
     }
 
     fn read(&self, r: &Request) -> Query {
@@ -847,14 +877,7 @@ impl Index {
         let words_took = t.elapsed();
 
         let mut near = match (question, self.vectors()) {
-            (Some(v), Some(vs)) => {
-                let quick = match c.meaning.search.as_str() {
-                    "exact" => false,
-                    "quick" => true,
-                    _ => vs.len() >= c.meaning.quick_from,
-                };
-                self.near(&vs, v, most, quick, &allowed, None)?
-            }
+            (Some(v), Some(vs)) => self.near(&vs, v, most, &allowed, None)?,
             _ => Near::default(),
         };
         if allowed.looks {
@@ -869,17 +892,24 @@ impl Index {
     }
 
     /// The nearest by meaning of what may be found, but for one item.
-    fn near(&self, vs: &Vectors, v: &[f32], most: usize, quick: bool, allowed: &Allowed, but: Option<u32>) -> Result<Near> {
+    fn near(&self, vs: &Vectors, v: &[f32], most: usize, allowed: &Allowed, but: Option<u32>) -> Result<Near> {
         // so few items are looked up one by one
         const FEW: usize = 2000;
         if let Some(only) = allowed.only.as_ref().filter(|o| o.len() <= FEW) {
+            allowed.facts.expect(only.iter(), &allowed.asked);
             let these: Vec<u32> = only.iter().filter(|i| Some(*i) != but && allowed.facts.brief(*i).is_some_and(|b| allowed.passes(*i, &b))).collect();
             if let Some(passages) = self.store.passages_of(&these, FEW * 10)? {
                 return Ok(vs.among(v, most, &passages));
             }
         }
-        let late = |i: u32| Some(i) != but && (!allowed.asks() || allowed.facts.brief(i).is_some_and(|b| allowed.late(i, &b)));
-        Ok(vs.search(v, most, quick, &Only { kinds: allowed.kinds, sources: allowed.sources.as_deref(), item: (allowed.asks() || but.is_some()).then_some(&late) }))
+        let m = &self.config().meaning;
+        let quick = match m.search.as_str() {
+            "exact" => false,
+            "quick" => true,
+            _ => vs.len() >= m.quick_from,
+        };
+        let rest = Rest(allowed, but);
+        Ok(vs.search(v, most, quick, &Only { kinds: allowed.kinds, sources: allowed.sources.as_deref(), item: (allowed.asks() || but.is_some()).then_some(&rest) }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -934,7 +964,8 @@ impl Index {
         // what the model was not shown is not unlike the question: nobody knows, so its meaning counts as much as its
         // words do. Less puts it too far down, more puts it before better answers (docs/bench/words-only.txt)
         let vectors = self.vectors().filter(|_| near.any());
-        let unseen = |chunk: u64| chunk > 0 && vectors.as_ref().is_some_and(|v| !v.has(chunk));
+        let seen = vectors.as_ref().map(|v| v.having(&want));
+        let unseen = |chunk: u64| chunk > 0 && seen.as_ref().is_some_and(|s| !s.contains(&chunk));
 
         let mut hits: Vec<Hit> = items
             .into_par_iter()
@@ -1004,14 +1035,32 @@ impl Index {
             let by: HashSet<usize> = crate::words::Words::of(title).iter().flat_map(|w| look.hits(w.text)).map(|x| x.0).collect();
             !q.words.is_empty() && q.words.iter().enumerate().all(|(i, w)| w.common || by.contains(&i))
         };
-        for h in hits.iter_mut().filter(|h| h.place == OVERVIEW && !named(&h.item.title)) {
-            let others: Vec<u64> = self.store.passages_of(&[h.item.id], usize::MAX)?.unwrap_or_default().into_iter().filter(|c| *c != h.chunk).collect();
-            let alike: HashMap<u64, f32> = question.zip(vectors.as_ref()).map_or(vec![], |(q, v)| v.nearest(q, 8, &others, true)).into_iter().map(|n| (n.chunk, n.score)).collect();
-            let by_words = cands[&h.item.id].words.map(|w| w.chunk).filter(|c| others.contains(c) && !alike.contains_key(c));
-            let (fits, spread) = (rank::fits(q, &h.item), near.spread(false, h.item.id));
-            let fit = |p: &Chunk| rank::together(&c.ranking, q, look.fit(&h.item, "", &p.text, &fits).score, alike.get(&p.id).map_or(0.0, |s| rank::sure(*s, &spread)));
-            let these = self.store.chunks(&alike.keys().copied().chain(by_words).collect::<Vec<_>>())?;
-            let Some(p) = these.into_iter().map(|p| (fit(&p), p)).max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.ord.cmp(&a.1.ord))).map(|x| x.1) else { continue };
+        let mut vague: Vec<&mut Hit> = hits.iter_mut().filter(|h| h.place == OVERVIEW && !named(&h.item.title)).collect();
+        let others: Vec<u64> = match (question, &vectors) {
+            (Some(_), Some(_)) => self.store.passages_of(&vague.iter().map(|h| h.item.id).collect::<Vec<_>>(), usize::MAX)?.unwrap_or_default(),
+            _ => vec![],
+        };
+        let mut alike: HashMap<u32, Vec<(f32, u64)>> = vague.iter().map(|h| (h.item.id, vec![])).collect();
+        for (n, _) in question.zip(vectors.as_ref()).map_or(vec![], |(q, v)| v.compare(q, &others)) {
+            alike.entry(n.item).or_default().push((n.score, n.chunk));
+        }
+        for h in &vague {
+            let near = alike.entry(h.item.id).or_default();
+            near.retain(|x| x.1 != h.chunk);
+            near.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+            near.truncate(8);
+            let by_words = cands[&h.item.id].words.map(|w| w.chunk).filter(|c| *c > 0 && *c != h.chunk && !near.iter().any(|x| x.1 == *c));
+            near.extend(by_words.map(|c| (f32::MIN, c)));
+        }
+        let mut better: HashMap<u32, Vec<Chunk>> = HashMap::new();
+        for p in self.store.chunks(&alike.values().flatten().map(|x| x.1).collect::<Vec<_>>())? {
+            better.entry(p.item).or_default().push(p);
+        }
+        for h in &mut vague {
+            let (near, fits, spread) = (&alike[&h.item.id], rank::fits(q, &h.item), near.spread(false, h.item.id));
+            let sure = |p: &Chunk| near.iter().find(|x| x.1 == p.id && x.0 > f32::MIN).map_or(0.0, |x| rank::sure(x.0, &spread));
+            let fit = |p: &Chunk| rank::together(&c.ranking, q, look.fit(&h.item, "", &p.text, &fits).score, sure(p));
+            let Some(p) = better.remove(&h.item.id).unwrap_or_default().into_iter().map(|p| (fit(&p), p)).max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.ord.cmp(&a.1.ord))).map(|x| x.1) else { continue };
             (h.chunk, h.ord, h.place, h.picture) = (p.id, p.ord, p.place.clone(), p.media.is_some());
             chunks.insert(p.id, p);
         }
@@ -1156,7 +1205,7 @@ impl Index {
             varied(&mut hits, c.ranking.variety);
         }
         hits.truncate(limit);
-        let texts: HashMap<u32, Chunk> = hits.iter().filter_map(|h| self.store.chunks_of(h.item.id, 0, 1).ok()?.pop()).map(|c| (c.item, c)).collect();
+        let texts: HashMap<u32, Chunk> = hits.par_iter().filter_map(|h| self.store.chunks_of(h.item.id, 0, 1).ok()?.pop()).map(|c| (c.item, c)).collect();
         for h in &mut hits {
             if let Some(c) = texts.get(&h.item.id) {
                 (h.chunk, h.place) = (c.id, c.place.clone());
@@ -1186,7 +1235,7 @@ impl Index {
                 sum.iter_mut().zip(x).for_each(|(a, b)| *a += b);
             }
             if !sum.is_empty() {
-                let near = self.near(&v, &sum, most, v.len() >= c.meaning.quick_from, &allowed, Some(item))?;
+                let near = self.near(&v, &sum, most, &allowed, Some(item))?;
                 return Ok(self.order(&Query::default(), &[], vec![], near, Some(&sum), &allowed, limit, &c)?.results);
             }
         }

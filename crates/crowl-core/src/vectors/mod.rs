@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Mutex, RwLock, RwLockWriteGuard};
 use rayon::prelude::*;
 
 pub use crate::best::Hit;
@@ -85,6 +85,11 @@ const ROW: usize = std::mem::size_of::<Row>();
 const PICTURE: u32 = 1 << 31;
 
 impl Row {
+    /// As it stands in a file.
+    fn read(b: &[u8; ROW]) -> Row {
+        // nothing but numbers, side by side
+        unsafe { std::ptr::read_unaligned(b.as_ptr().cast()) }
+    }
     #[inline]
     fn chunk(&self) -> u64 {
         (self.high as u64) << 32 | self.chunk as u64
@@ -224,7 +229,18 @@ pub struct Only<'a> {
     /// For each source by its number, whether it may. None: all.
     pub sources: Option<&'a [bool]>,
     /// What cannot be told by kind and source. It is asked as late as can be.
-    pub item: Option<&'a (dyn Fn(u32) -> bool + Sync)>,
+    pub item: Option<&'a dyn Late>,
+}
+/// Knows of an item whether it may be found.
+pub trait Late: Sync {
+    fn may(&self, item: u32) -> bool;
+    /// These will be asked about soon.
+    fn expect(&self, _items: &mut dyn Iterator<Item = u32>) {}
+}
+impl<F: Fn(u32) -> bool + Sync> Late for F {
+    fn may(&self, item: u32) -> bool {
+        self(item)
+    }
 }
 impl Only<'_> {
     pub const ALL: Only<'static> = Only { kinds: u32::MAX, sources: None, item: None };
@@ -234,7 +250,7 @@ impl Only<'_> {
     }
     #[inline]
     fn item(&self, r: &Row) -> bool {
-        self.item.is_none_or(|f| f(r.item()))
+        self.item.is_none_or(|l| l.may(r.item()))
     }
     /// The sources that may, as bits of which some share one.
     fn source_bits(&self) -> u32 {
@@ -347,11 +363,8 @@ impl Vectors {
         }
         if dir.join(MOVING).exists() {
             // those among the newest are the later ones, if they are not the same
-            for c in fresh.of_chunk.keys() {
-                for p in &parts {
-                    p.find(*c).map(|r| p.take_out(r));
-                }
-            }
+            let these: Vec<u64> = fresh.of_chunk.keys().copied().collect();
+            parts.iter().for_each(|p| p.take_out(&p.find(&these)));
             std::fs::remove_file(dir.join(MOVING))?;
         }
         let unsure = new || before || parts.len() < said.len() || dir.join(UNSURE).exists();
@@ -392,9 +405,15 @@ impl Vectors {
         }
         Ok(())
     }
+    /// Those of these passages that have a vector.
+    pub fn having(&self, chunks: &[u64]) -> HashSet<u64> {
+        let (mut all, parts) = { let i = self.inner.read(); (chunks.iter().copied().filter(|c| i.fresh.of_chunk.contains_key(c)).collect::<HashSet<_>>(), i.parts.clone()) };
+        parts.iter().for_each(|p| all.extend(p.find(chunks).into_iter().map(|x| x.0)));
+        all
+    }
+    #[cfg(test)]
     pub fn has(&self, chunk: u64) -> bool {
-        let i = self.inner.read();
-        i.fresh.of_chunk.contains_key(&chunk) || i.parts.iter().any(|p| p.find(chunk).is_some())
+        self.having(&[chunk]).len() == 1
     }
 
     /// Adds vectors, or replaces those of the same passage. Longer ones are cut to the kept size.
@@ -408,18 +427,23 @@ impl Vectors {
                 Ok(code(&self.turn.unit(&n.vector[..shape.dims]), shape.bits))
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut i = self.inner.write();
-        for p in i.parts.iter() {
-            new.iter().filter_map(|n| p.find(n.chunk)).for_each(|r| _ = p.take_out(r));
-        }
-        i.fresh.put(new, &coded)
+        self.unsorted(&new.iter().map(|n| n.chunk).collect::<Vec<_>>()).fresh.put(new, &coded)
     }
 
     pub fn remove(&self, chunks: &[u64]) {
-        let mut i = self.inner.write();
-        for c in chunks {
-            if !i.fresh.remove(*c) {
-                i.parts.iter().for_each(|p| _ = p.find(*c).map(|r| p.take_out(r)));
+        let mut i = self.unsorted(chunks);
+        chunks.iter().for_each(|c| _ = i.fresh.remove(*c));
+    }
+    /// Takes these passages out of what is sorted. Until the lock is given back they are at most among the newest.
+    fn unsorted(&self, chunks: &[u64]) -> RwLockWriteGuard<'_, Inner> {
+        loop {
+            // looked up while nobody has to wait for it: that may need much of the disk
+            let parts = self.parts();
+            let there: Vec<Vec<(u64, usize)>> = parts.iter().map(|p| p.find(chunks)).collect();
+            let i = self.inner.write();
+            if Arc::ptr_eq(&i.parts, &parts) {
+                parts.iter().zip(there).for_each(|(p, rows)| p.take_out(&rows));
+                return i;
             }
         }
     }
@@ -429,7 +453,7 @@ impl Vectors {
         let i = self.inner.read();
         let (b, at) = match i.fresh.of_chunk.get(&chunk) {
             Some(r) => (i.fresh.block(*r as usize..*r as usize + 1), 0),
-            None => i.parts.iter().find_map(|p| Some(p.having(p.find(chunk)?)))?,
+            None => i.parts.iter().find_map(|p| p.having(&[p.find(&[chunk]).first()?.1]).pop())?,
         };
         Some(f(&b.rows[at], b.layers(at)))
     }
@@ -459,10 +483,23 @@ impl Vectors {
         }
         all.iter().step_by(all.len().div_ceil(most.max(1)).max(1)).map(|b| self.numbers(b.chunks_exact(wide))).collect()
     }
-    /// The passages of all vectors, in no order.
+    #[cfg(test)]
     pub fn chunks(&self) -> Vec<u64> {
-        let i = self.inner.read();
-        i.fresh.of_chunk.keys().copied().chain(i.parts.iter().flat_map(|p| p.chunks())).collect()
+        let mut all = vec![];
+        self.each(700, |some| { all.extend(some); Ok(()) }).unwrap();
+        all
+    }
+    /// Tells of the passages of all vectors, so many at a time, in no order.
+    pub fn each(&self, most: usize, mut tell: impl FnMut(&[u64]) -> Result<()>) -> Result<()> {
+        let (newest, parts): (Vec<u64>, _) = { let i = self.inner.read(); (i.fresh.of_chunk.keys().copied().collect(), i.parts.clone()) };
+        newest.chunks(most).try_for_each(&mut tell)?;
+        for p in parts.iter() {
+            let mut all = p.chunks().peekable();
+            while all.peek().is_some() {
+                tell(&all.by_ref().take(most).collect::<Vec<_>>())?;
+            }
+        }
+        Ok(())
     }
 
     /// Writes everything down to the disk.
@@ -513,7 +550,17 @@ impl Vectors {
             return vec![];
         }
         let q = Question::new(&self.turn.unit(&question[..self.shape.dims]), self.shape.bits);
-        chunks.par_iter().with_min_len(256).filter_map(|c| self.row(*c, |r, layers| (Hit { chunk: *c, item: r.item(), score: q.whole(r, layers) }, r.picture()))).collect()
+        let like = |b: &Block, i: usize| { let r = &b.rows[i]; (Hit { chunk: r.chunk(), item: r.item(), score: q.whole(r, b.layers(i)) }, r.picture()) };
+        let i = self.inner.read();
+        let mut all: Vec<(Hit, bool)> = chunks.par_iter().with_min_len(256).filter_map(|c| i.fresh.of_chunk.get(c)).map(|r| like(&i.fresh.block(*r as usize..*r as usize + 1), 0)).collect();
+        let parts = i.parts.clone();
+        drop(i);
+        all.par_extend(parts.par_iter().flat_map(|p| {
+            let mut rows: Vec<usize> = p.find(chunks).into_iter().map(|x| x.1).collect();
+            rows.sort_unstable();
+            p.having(&rows).into_par_iter().with_min_len(256).map(|(b, i)| like(&b, i))
+        }));
+        all
     }
     /// The `k` most alike of these passages, several of an item too. `pictures`: these as well, not only texts.
     pub fn nearest(&self, question: &[f32], k: usize, chunks: &[u64], pictures: bool) -> Vec<Hit> {
@@ -615,6 +662,9 @@ impl Search<'_> {
         }
         let (one, wide) = (layers.len() / rows.len(), layers.len() / rows.len() / self.q.worth.len());
         let every = rows.len().div_ceil(most.clamp(32, SOME));
+        if let Some(late) = self.only.item {
+            late.expect(&mut rows.iter().step_by(every).filter(|r| self.only.row(r)).map(Row::item));
+        }
         let [of, ..] = p.of(picture);
         for i in (0..rows.len()).step_by(every) {
             let l = &layers[i * one..(i + 1) * one];
@@ -661,6 +711,11 @@ impl Search<'_> {
         let scores = &mut scores[..b.rows.len()];
         self.q.first.pulls(b.first, b.first.len() / b.rows.len().max(1), scores);
         let floor = |best: &[Top; 2], kind: usize| best[kind].floor.max(floors[kind]);
+        let least = floor(best, 0).min(floor(best, 1));
+        if let Some(late) = self.only.item && (least == f32::MIN || rare.passed * 4 < rare.asked) {
+            // nearly all of these have to be asked about, and what is known of them may lie anywhere on the disk
+            late.expect(&mut b.rows.iter().zip(&*scores).filter(|(r, s)| **s * scale(r.first) + self.off > least && self.only.row(r)).map(|x| x.0.item()));
+        }
         let mut top = f32::MIN;
         for (n, (scores, rows)) in scores.chunks_mut(MARKED).zip(b.rows.chunks(MARKED)).enumerate() {
             let (mut likely, most) = bits::mark(scores, rows, floor(best, 0).min(floor(best, 1)) - self.off);
@@ -711,7 +766,10 @@ impl Search<'_> {
         }
         near.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
         near.truncate(most);
-        let mut both = if picture { [Top::new(self.k), best] } else { [best, Top::new(self.k)] };
+        // none of the other kind is in these lists, and none is looked for
+        let mut none = Top::new(self.k);
+        none.floor = f32::INFINITY;
+        let mut both = if picture { [none, best] } else { [best, none] };
         let (mut at, mut reach) = (0, Sums::default());
         while at < near.len() {
             let round = &near[at..(at + (at / 4).max(ROUND)).min(near.len())];
@@ -741,12 +799,14 @@ impl Vectors {
     /// else goes on. False: there was nothing to do, or it was told to stop.
     pub fn sort(&self, from: usize, idle: bool, go_on: &(dyn Fn() -> bool + Sync)) -> Result<bool> {
         let _one = self.sorting.lock();
+        let newest = self.inner.read().fresh.of_chunk.len() > from;
+        let old = if newest { vec![] } else { self.to_join(idle) };
+        if !newest && old.is_empty() {
+            return Ok(false);
+        }
         // threads of its own, so that a search need not wait for them
         let few = rayon::ThreadPoolBuilder::new().num_threads(std::thread::available_parallelism().map_or(2, |n| n.get() / 3).max(1)).thread_name(|_| "sorting".into()).start_handler(|_| crate::in_background()).build()?;
-        if self.inner.read().fresh.of_chunk.len() > from {
-            return few.install(|| self.move_out(from, go_on));
-        }
-        few.install(|| self.join(idle, go_on))
+        few.install(|| if newest { self.move_out(from, go_on) } else { self.join(&old, go_on) })
     }
 
     /// Whether the disk has room for so many rows more, and some to spare.
@@ -781,14 +841,16 @@ impl Vectors {
         write_parts(&self.dir, &parts)?;
         {
             let mut i = self.inner.write();
+            let mut others = vec![];
             for (m, r) in copied.rows.iter().zip(at) {
                 // one that was changed or taken out meanwhile is not the one that was sorted
                 if i.fresh.of_chunk.get(&m.chunk()) == Some(&(r as u32)) && i.fresh.each()[r] == *m {
                     i.fresh.remove(m.chunk());
                 } else {
-                    part.find(m.chunk()).map(|r| part.take_out(r));
+                    others.push(m.chunk());
                 }
             }
+            part.take_out(&part.find(&others));
             if i.fresh.of_chunk.is_empty() {
                 i.fresh.clear()?;
             } else {
@@ -801,9 +863,9 @@ impl Vectors {
         Ok(true)
     }
 
-    /// Puts parts together when the smaller ones are together about as large as the next: so there are never many, and no
-    /// row is moved often. When idle, already from a tenth on.
-    fn join(&self, idle: bool, go_on: &(dyn Fn() -> bool + Sync)) -> Result<bool> {
+    /// Parts are put together when the smaller ones are together about as large as the next: so there are never many, and
+    /// no row is moved often. When idle, already from a tenth on.
+    fn to_join(&self, idle: bool) -> Vec<Arc<Part>> {
         let mut parts = self.parts().to_vec();
         parts.sort_by_key(|p| p.len());
         let (mut sum, mut take) = (0, 0);
@@ -815,26 +877,29 @@ impl Vectors {
         }
         if take == 0 {
             // one of which much is gone is written anew alone
-            let Some(i) = parts.iter().position(|p| p.len() * 4 < p.rows() * 3) else { return Ok(false) };
-            parts.swap(0, i);
-            take = 1;
+            return parts.into_iter().find(|p| p.len() * 4 < p.rows() * 3).into_iter().collect();
         }
-        let old = &parts[..take];
-        let before: Vec<Vec<u64>> = old.iter().map(|p| p.gone_now()).collect();
+        parts.truncate(take);
+        parts
+    }
+    fn join(&self, old: &[Arc<Part>], go_on: &(dyn Fn() -> bool + Sync)) -> Result<bool> {
+        let mut gone: Vec<Vec<u64>> = old.iter().map(|p| p.gone_now()).collect();
         self.room_for(old.iter().map(|p| p.len()).sum())?;
         let number = self.next.fetch_add(1, Ordering::Relaxed);
         let new = sort::sort(&self.dir, number, self.stamp, self.shape, &old.iter().map(|p| Source::Part(p)).collect::<Vec<_>>(), go_on)?.map(Arc::new);
         if new.is_none() && !go_on() {
             return Ok(false);
         }
+        let mut take_out = || {
+            let since: Vec<u64> = old.iter().zip(&mut gone).flat_map(|(p, then)| p.gone_since(then)).collect();
+            new.as_ref().map_or(Ok(()), |new| { new.take_out(&new.find(&since)); new.flush() })
+        };
+        // what went meanwhile, and then the little that went since, for which others have to wait
+        take_out()?;
         {
             let mut i = self.inner.write();
-            for (p, then) in old.iter().zip(&before) {
-                let since = p.gone_since(then);
-                new.iter().for_each(|new| since.iter().filter_map(|c| new.find(*c)).for_each(|r| _ = new.take_out(r)));
-            }
-            let parts: Vec<Arc<Part>> = i.parts.iter().filter(|p| !old.iter().any(|o| o.number == p.number)).cloned().chain(new).collect();
-            parts.iter().try_for_each(|p| p.flush())?;
+            take_out()?;
+            let parts: Vec<Arc<Part>> = i.parts.iter().filter(|p| !old.iter().any(|o| o.number == p.number)).cloned().chain(new.clone()).collect();
             write_parts(&self.dir, &parts)?;
             i.parts = Arc::new(parts);
         }

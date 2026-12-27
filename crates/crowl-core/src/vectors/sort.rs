@@ -254,6 +254,38 @@ fn write_at(f: &File, b: &[u8], at: u64) -> Result<()> {
     }
     Ok(())
 }
+/// Reads what was written there.
+fn read_at(f: &File, b: &mut [u8], at: u64) -> Result<()> {
+    #[cfg(unix)]
+    std::os::unix::fs::FileExt::read_exact_at(f, b, at)?;
+    #[cfg(windows)]
+    {
+        let mut done = 0;
+        while done < b.len() {
+            let n = std::os::windows::fs::FileExt::seek_read(f, &mut b[done..], at + done as u64)?;
+            anyhow::ensure!(n > 0, "the vectors are cut off");
+            done += n;
+        }
+    }
+    Ok(())
+}
+
+/// Writes the sections behind the rows one after the other, each piece by piece: some are too large to be made whole.
+struct Sections<'a> {
+    file: &'a File,
+    end: u64,
+}
+impl Sections<'_> {
+    fn add<B: AsRef<[u8]>>(&mut self, head: &mut Head, which: usize, pieces: impl Iterator<Item = B>) -> Result<()> {
+        self.end = self.end.next_multiple_of(64);
+        head.at[which] = self.end;
+        for p in pieces {
+            write_at(self.file, p.as_ref(), self.end)?;
+            self.end += p.as_ref().len() as u64;
+        }
+        Ok(())
+    }
+}
 
 /// A slice cut at these places, so that several threads can fill it.
 fn cut<'a, T>(mut all: &'a mut [T], at: &[usize]) -> Vec<&'a mut [T]> {
@@ -267,12 +299,25 @@ fn cut<'a, T>(mut all: &'a mut [T], at: &[usize]) -> Vec<&'a mut [T]> {
 }
 
 /// What one group became.
+#[derive(Default)]
 struct Sorted {
-    /// What each list is, and its middle.
-    lists: Vec<(Middle, Vec<f32>)>,
+    /// Its lists, and of their middles the first layer of each and the others.
+    lists: Vec<Middle>,
+    first: Vec<u8>,
+    rest: Vec<u8>,
+    /// The sum of these middles.
+    sum: Vec<f32>,
     /// Rows taken here and there.
     some: Vec<Row>,
     layers: Vec<u8>,
+    /// The least number of a passage.
+    least: u64,
+}
+/// A middle as it is kept: its scales go to `m`.
+fn kept(v: &[f32], m: &mut Middle) -> Vec<u8> {
+    let c = code_with(v, MIDDLE_BITS, 5..=13);
+    (m.first, m.whole) = (f16::from_f32(c.first).to_bits(), f16::from_f32(c.whole).to_bits());
+    c.layers
 }
 
 /// Makes a part of all rows of these sources that are not gone. None when it was told to stop, or there are none.
@@ -369,28 +414,25 @@ pub fn sort(dir: &Path, number: u32, stamp: u64, shape: Shape, from: &[Source], 
         of[next[*t as usize]] = i as u32;
         next[*t as usize] += 1;
     }
-    drop((to, next));
+    drop((to, next, mids, over));
 
     // the file: the rows group by group, then what is small
     let path = dir.join(part::name(number));
     let beside = path.with_extension("new");
-    let file = File::create(&beside).with_context(|| format!("cannot write {}", beside.display()))?;
+    let file = File::options().read(true).write(true).create(true).truncate(true).open(&beside).with_context(|| format!("cannot write {}", beside.display()))?;
     let mut head = Head { stamp, rows: n as u64, text_rows: texts as u64, narrow: 2, ..Default::default() };
     head.at[part::ROWS] = 1 << 14;
     let one = ROW + wide * bits;
-    let mut keys = vec![0u64; n];
-    let least = of.par_iter().map(|r| { let (b, i) = rows.row(*r); b.rows[i].chunk() }).min().unwrap_or(0);
-    let at: Vec<usize> = group_from.iter().map(|l| starts[*l]).collect();
-    let sorted: Vec<Sorted> = cut(&mut keys, &at)
+    let mut sorted: Vec<Sorted> = (0..group_from.len() - 1)
         .into_par_iter()
-        .enumerate()
-        .map(|(g, keys)| -> Result<Sorted> {
-            let mut s = Sorted { lists: vec![], some: vec![], layers: vec![] };
-            if keys.is_empty() || !go_on() {
+        .map(|g| -> Result<Sorted> {
+            let mut s = Sorted { sum: vec![0.0; wide * 8], least: u64::MAX, ..Default::default() };
+            let all = starts[group_from[g]]..starts[group_from[g + 1]];
+            if all.is_empty() || !go_on() {
                 return Ok(s);
             }
-            let mut out = Vec::with_capacity(keys.len() * one);
-            let mut row = at[g];
+            let mut out = Vec::with_capacity(all.len() * one);
+            let mut row = all.start;
             for l in group_from[g]..group_from[g + 1] {
                 let mine = &of[starts[l]..starts[l + 1]];
                 let layers = rows.copy(mine);
@@ -405,7 +447,7 @@ pub fn sort(dir: &Path, number: u32, stamp: u64, shape: Shape, from: &[Source], 
                         layers(*i).chunks_exact(wide).enumerate().for_each(|(k, l)| add_layer(l, worth(bits, k) * scale(r.whole), &mut sum));
                         m.kinds |= r.kinds();
                         m.sources |= r.sources();
-                        keys[row - at[g]] = (r.chunk() - least) << ROW_BITS | row as u64;
+                        s.least = s.least.min(r.chunk());
                         let (nth, of) = if r.picture() { (row - texts, n - texts) } else { (row, texts) };
                         if nth == told(nth / step(of), of) {
                             s.some.push(r);
@@ -415,10 +457,15 @@ pub fn sort(dir: &Path, number: u32, stamp: u64, shape: Shape, from: &[Source], 
                     }
                     these.iter().for_each(|i| out.extend_from_slice(&layers(*i)[..wide]));
                     these.iter().for_each(|i| out.extend_from_slice(&layers(*i)[wide..]));
-                    s.lists.push((m, unit(&sum)));
+                    let middle = unit(&sum);
+                    s.sum.iter_mut().zip(&middle).for_each(|(s, x)| *s += x);
+                    let layers = kept(&middle, &mut m);
+                    s.first.extend_from_slice(&layers[..wide]);
+                    s.rest.extend_from_slice(&layers[wide..]);
+                    s.lists.push(m);
                 }
             }
-            write_at(&file, &out, head.at[part::ROWS] + (at[g] * one) as u64)?;
+            write_at(&file, &out, head.at[part::ROWS] + (all.start * one) as u64)?;
             Ok(s)
         })
         .collect::<Result<_>>()?;
@@ -428,60 +475,56 @@ pub fn sort(dir: &Path, number: u32, stamp: u64, shape: Shape, from: &[Source], 
         return Ok(None);
     }
     drop((of, starts));
+    sorted.retain(|s| !s.lists.is_empty());
 
-    let mut end = head.at[part::ROWS] + (n * one) as u64;
-    let mut add = |head: &mut Head, which: usize, b: &[u8]| -> Result<()> {
-        end = end.next_multiple_of(64);
-        head.at[which] = end;
-        end += b.len() as u64;
-        write_at(&file, b, head.at[which])
-    };
+    let mut to = Sections { file: &file, end: head.at[part::ROWS] + (n * one) as u64 };
     // some of all rows, first what they are
-    let some = [sorted.iter().flat_map(|s| bytes(&s.some)).copied().collect::<Vec<u8>>(), sorted.iter().flat_map(|s| &s.layers).copied().collect()].concat();
-    debug_assert_eq!(some.len(), (sampled(texts) + sampled(n - texts)) * one);
-    add(&mut head, part::SOME, &some)?;
-    // the middles of groups, and of lists
-    let mut of_groups = vec![];
-    let mut of_lists: Vec<(Middle, Vec<f32>)> = vec![];
-    for s in sorted.into_iter().filter(|s| !s.lists.is_empty()) {
-        let mut sum = vec![0f32; wide * 8];
-        let mut m = Middle { from: of_lists.len() as u32, ..Default::default() };
-        for (l, middle) in &s.lists {
-            sum.iter_mut().zip(middle).for_each(|(s, x)| *s += x);
-            (m.kinds, m.sources) = (m.kinds | l.kinds, m.sources | l.sources);
+    debug_assert_eq!(sorted.iter().map(|s| s.some.len()).sum::<usize>(), sampled(texts) + sampled(n - texts));
+    to.add(&mut head, part::SOME, sorted.iter().map(|s| bytes(&s.some)).chain(sorted.iter().map(|s| &s.layers[..])))?;
+    // the middles of groups, and of lists; behind the last of them stands where it ends
+    let (mut each, mut layers) = (vec![], vec![]);
+    for s in &sorted {
+        let mut m = Middle { from: head.lists as u32, ..Default::default() };
+        s.lists.iter().for_each(|l| (m.kinds, m.sources) = (m.kinds | l.kinds, m.sources | l.sources));
+        layers.push(kept(&unit(&s.sum), &mut m));
+        each.push(m);
+        (head.groups, head.lists) = (head.groups + 1, head.lists + s.lists.len() as u64);
+        if (s.lists[0].from as usize) < texts {
+            (head.text_groups, head.text_lists) = (head.groups, head.lists);
         }
-        if (s.lists[0].0.from as usize) < texts {
-            (head.text_groups, head.text_lists) = (head.text_groups + 1, head.text_lists + s.lists.len() as u64);
-        }
-        of_groups.push((m, unit(&sum)));
-        of_lists.extend(s.lists);
     }
-    (head.lists, head.groups) = (of_lists.len() as u64, of_groups.len() as u64);
-    for (which, all, last) in [(part::GROUPS, of_groups, head.lists), (part::LISTS, of_lists, n as u64)] {
-        let codes: Vec<_> = all.par_iter().map(|(_, v)| code_with(v, MIDDLE_BITS, 5..=13)).collect();
-        let mut each: Vec<Middle> = all.iter().zip(&codes).map(|((m, _), c)| Middle { first: f16::from_f32(c.first).to_bits(), whole: f16::from_f32(c.whole).to_bits(), ..*m }).collect();
-        each.push(Middle { from: last as u32, ..Default::default() });
-        add(&mut head, which, bytes(&each))?;
-        add(&mut head, which + 1, &codes.iter().flat_map(|c| &c.layers[..wide]).copied().collect::<Vec<_>>())?;
-        add(&mut head, which + 2, &codes.iter().flat_map(|c| &c.layers[wide..]).copied().collect::<Vec<_>>())?;
-    }
+    let end = |n: u64| Middle { from: n as u32, ..Default::default() };
+    each.push(end(head.lists));
+    to.add(&mut head, part::GROUPS, std::iter::once(bytes(&each)))?;
+    to.add(&mut head, part::GROUPS + 1, layers.iter().map(|l| &l[..wide]))?;
+    to.add(&mut head, part::GROUPS + 2, layers.iter().map(|l| &l[wide..]))?;
+    to.add(&mut head, part::LISTS, sorted.iter().map(|s| bytes(&s.lists)).chain([bytes(&[end(n as u64)])]))?;
+    to.add(&mut head, part::LISTS + 1, sorted.iter().map(|s| &s.first))?;
+    to.add(&mut head, part::LISTS + 2, sorted.iter().map(|s| &s.rest))?;
 
-    // where each passage went
+    // where each passage went: read from the rows, since to remember it all the while would take a lot of memory
+    let least = sorted.iter().map(|s| s.least).min().unwrap_or(0);
+    let begins: Vec<usize> = sorted.iter().flat_map(|s| s.lists.iter().map(|l| l.from as usize)).chain([n]).collect();
+    drop(sorted);
+    let mut keys = vec![0u64; n];
+    cut(&mut keys, &begins).into_par_iter().zip(&begins).try_for_each(|(keys, from)| {
+        let mut here = vec![0; keys.len() * ROW];
+        read_at(&file, &mut here, head.at[part::ROWS] + (from * one) as u64)?;
+        keys.iter_mut().zip(here.as_chunks::<ROW>().0).enumerate().for_each(|(i, (k, r))| *k = (Row::read(r).chunk() - least) << ROW_BITS | (from + i) as u64);
+        Ok::<_, anyhow::Error>(())
+    })?;
     keys.par_sort_unstable();
     let heads: Vec<u64> = keys.iter().step_by(TOGETHER).map(|k| (k >> ROW_BITS) + least).collect();
     let behind = |i: usize| (keys[i] >> ROW_BITS) + least - heads[i / TOGETHER];
-    let mut b = bytes(&heads).to_vec();
-    if (0..n).all(|i| behind(i) <= u16::MAX as u64) {
-        b.extend((0..n).flat_map(|i| (behind(i) as u16).to_ne_bytes()));
-    } else {
-        head.narrow = 4;
-        b.extend((0..n).flat_map(|i| (behind(i) as u32).to_ne_bytes()));
-    }
-    add(&mut head, part::CHUNKS, &b)?;
-    add(&mut head, part::CHUNK_ROWS, &keys.iter().flat_map(|k| ((k & ((1 << ROW_BITS) - 1)) as u32).to_ne_bytes()).collect::<Vec<_>>())?;
+    let narrow = (0..n).into_par_iter().all(|i| behind(i) <= u16::MAX as u64);
+    head.narrow = if narrow { 2 } else { 4 };
+    let pieces = || (0..n).step_by(1 << 16).map(|from| from..(from + (1 << 16)).min(n));
+    let of_chunks = pieces().map(|p| if narrow { p.flat_map(|i| (behind(i) as u16).to_ne_bytes()).collect() } else { p.flat_map(|i| (behind(i) as u32).to_ne_bytes()).collect::<Vec<u8>>() });
+    to.add(&mut head, part::CHUNKS, std::iter::once(bytes(&heads).to_vec()).chain(of_chunks))?;
+    to.add(&mut head, part::CHUNK_ROWS, pieces().map(|p| keys[p].iter().flat_map(|k| ((k & ((1 << ROW_BITS) - 1)) as u32).to_ne_bytes()).collect::<Vec<u8>>()))?;
 
-    (head.magic, head.size) = (part::MAGIC, end);
-    file.set_len(end)?;
+    (head.magic, head.size) = (part::MAGIC, to.end);
+    file.set_len(to.end)?;
     write_at(&file, bytes(&[head]), 0)?;
     file.sync_all()?;
     drop(file);
