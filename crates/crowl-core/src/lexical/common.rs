@@ -82,18 +82,18 @@ impl Common {
 
     /// Makes the list when there is none and one is needed, or when a fifth came in since.
     pub fn make(was: Option<&Common>, ready: &Ready, file: &Path) -> Result<Option<Common>> {
-        let mut parts: Vec<_> = ready.parts().collect();
-        let passages = parts.iter().map(|p| p.0 as u64).sum();
-        if was.is_some_and(|c| c.passages.abs_diff(passages) * 5 < c.passages) || (0..FIELDS).all(|f| parts.iter().map(|p| p.1[f].terms().num_terms()).sum::<usize>() <= FEW) {
+        let mut parts: Vec<_> = ready.parts().iter().collect();
+        let passages = parts.iter().map(|p| p.passages as u64).sum();
+        if was.is_some_and(|c| c.passages.abs_diff(passages) * 5 < c.passages) || (0..FIELDS).all(|f| parts.iter().map(|p| p.fields[f].terms().num_terms()).sum::<usize>() <= FEW) {
             return Ok(None);
         }
-        parts.sort_by_key(|p| Reverse(p.0));
+        parts.sort_by_key(|p| Reverse(p.passages));
         parts.truncate(PARTS);
-        let seen: u64 = parts.iter().map(|p| p.0 as u64).sum();
+        let seen: u64 = parts.iter().map(|p| p.passages as u64).sum();
         let mut c = Common { passages, ..Default::default() };
         for (n, to) in c.fields.iter_mut().enumerate() {
             let mut most: BinaryHeap<Reverse<(u32, String)>> = BinaryHeap::new();
-            let mut words = TermMerger::new(parts.iter().map(|p| p.1[n].terms().stream()).collect::<std::io::Result<_>>()?);
+            let mut words = TermMerger::new(parts.iter().map(|p| p.fields[n].terms().stream()).collect::<std::io::Result<_>>()?);
             while words.advance() {
                 let having: u64 = words.current_segment_ords_and_term_infos().map(|t| t.1.doc_freq as u64).sum();
                 let having = (having as u128 * passages as u128 / seen.max(1) as u128).min(u32::MAX as u128) as u32;

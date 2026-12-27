@@ -1,24 +1,30 @@
 //! What the lists of the word index say, added up. There is a list for each word and field: the passages that have it. All
 //! passages are gone through window by window. What the lists say of those in one is added up in place, which takes a few
 //! steps of the processor for each entry, and only what can still be among the best is looked at closer.
+//!
+//! Of a large part it is known what its common words count at most in each stretch of passages (`tops`). There only the
+//! stretches that can hold one of the best are added up, those that promise most first.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use anyhow::Result;
 use parking_lot::Mutex;
 use rayon::prelude::*;
-use tantivy::columnar::Column;
+use tantivy::columnar::{Column, ColumnIndex};
 use tantivy::directory::OwnedBytes;
 use tantivy::fastfield::AliveBitSet;
 use tantivy::fieldnorm::FieldNormReader;
+use tantivy::index::SegmentId;
 use tantivy::postings::{BlockSegmentPostings, TermInfo};
 use tantivy::schema::{Field, IndexRecordOption};
 use tantivy::{DocId, InvertedIndexReader, Searcher, TERMINATED, Term};
 
 use super::Lift;
 use super::marks::Wanted;
+use super::tops::{self, Bounds, Rest, STRETCH, Told, Tops};
 use crate::best::{Hit, Top};
 use crate::facts::ZONE;
 use crate::items::Items;
@@ -27,14 +33,20 @@ use crate::query::Filter;
 /// The fields that count: name, people and places, all that is said about an item, text.
 pub const FIELDS: usize = 4;
 /// Passages added up together: so few that all of it stays in the quickest memory.
-const WINDOW: usize = 4096;
+pub const WINDOW: usize = 4096;
 /// With so many entries to add up, several threads share the work, each taking so many passages at a time.
 const MUCH: u64 = 400_000;
-/// So many words are looked up in a part or in several before another thread helps.
+/// When more words are looked up, each in all parts, several threads do.
 const LOOKED_UP: usize = 256;
 const SHARE: u32 = 1 << 20;
 /// What a word met in one more field counts, beside the field where it counts most.
 const BESIDE: f32 = 0.1;
+/// Of the stretches that promise most, so many for each item that is wanted are looked at first, and then so many times
+/// as many: what was found by then shows that most of the others need not be.
+const FIRST: usize = 2;
+const THEN: usize = 8;
+/// When more than one in so many stretches of a window have to be looked at, it is gone through whole.
+const MOST_OF: usize = 2;
 /// As BM25 has them: how soon more of the same word stops to count, and how much a long text takes from it.
 const SOON: f32 = 1.2;
 const LONG: f32 = 0.75;
@@ -43,7 +55,8 @@ const LONG: f32 = 0.75;
 pub struct Ready {
     pub searcher: Searcher,
     parts: Vec<Part>,
-    /// By field and by the code of a length: what the length takes from a word.
+    /// By field: the usual length, and by the code of a length what that takes from a word.
+    usual: [f32; FIELDS],
     lengths: [[f32; 256]; FIELDS],
     /// What the last filters let through, the latest one last.
     passing: Mutex<Vec<(String, Arc<Items>)>>,
@@ -57,16 +70,52 @@ type Lists = Arc<[Option<TermInfo>]>;
 const KEPT: (usize, usize) = (8, 32 << 20);
 /// And so many words, each in all parts.
 const WORDS: usize = 20_000;
-struct Part {
-    fields: [Arc<InvertedIndexReader>; FIELDS],
+pub struct Part {
+    id: SegmentId,
+    pub fields: [Arc<InvertedIndexReader>; FIELDS],
     marks: Arc<InvertedIndexReader>,
     /// The code of each passage's length. A field without counts each word the same.
     lengths: [Option<OwnedBytes>; FIELDS],
     items: Column<u64>,
     chunks: Column<u64>,
-    passages: u32,
+    pub passages: u32,
     /// Those that are not taken out. None: all.
     alive: Option<AliveBitSet>,
+    /// Which items the passages of each window are of. Worked out when somebody asks.
+    zones: Arc<OnceLock<Zones>>,
+    pub tops: Option<Arc<Tops>>,
+}
+/// Of each window, the numbers of the first and of the last `ZONE` items that a passage in it is of.
+pub type Zones = Vec<(u32, u32)>;
+
+impl Part {
+    /// What a word of this worth counts at most in a field. Where lengths are not kept, each counts as one word.
+    pub fn counts(&self, field: usize, worth: f32, takes: &[f32; 256]) -> f32 {
+        if self.lengths[field].is_some() { worth } else { worth / (1.0 + takes[1]) }
+    }
+    pub fn list<'a>(&'a self, field: usize, at: &TermInfo, takes: &'a [f32; 256], worth: f32, from: DocId) -> Result<List<'a>> {
+        let blocks = Box::new(self.fields[field].read_block_postings_from_terminfo(at, IndexRecordOption::WithFreqs)?);
+        let mut l = List { blocks, at: 0, next: 0, lengths: self.lengths[field].as_ref().map(|l| (l.as_slice(), takes)), worth: self.counts(field, worth, takes) };
+        l.next = l.blocks.docs().first().copied().unwrap_or(TERMINATED);
+        l.go_to(from);
+        Ok(l)
+    }
+    pub fn zones(&self) -> &Zones {
+        self.zones.get_or_init(|| zones(&self.items, self.passages))
+    }
+}
+fn zones(items: &Column<u64>, passages: u32) -> Zones {
+    let mut some = vec![0; WINDOW];
+    let of = |from: u32| {
+        let here = &mut some[..WINDOW.min((passages - from) as usize)];
+        match items.index {
+            ColumnIndex::Full => items.values.get_range(from as u64, here),
+            _ => here.iter_mut().zip(from..).for_each(|(h, d)| *h = items.first(d).unwrap_or(0)),
+        }
+        let (least, most) = here.iter().fold((u64::MAX, 0), |(a, b), i| (a.min(*i), b.max(*i)));
+        ((least / ZONE as u64) as u32, (most / ZONE as u64) as u32)
+    };
+    (0..passages).step_by(WINDOW).map(of).collect()
 }
 
 /// A form of a word in a field, and what it is worth there.
@@ -88,7 +137,9 @@ pub struct Asked {
 }
 
 impl Ready {
-    pub fn new(searcher: Searcher, fields: [Field; FIELDS], marks: Field) -> Result<Ready> {
+    /// `was`: the index as it was before, from which is taken over what holds for the parts that are still there. `dir`:
+    /// where the index lies.
+    pub fn new(searcher: Searcher, fields: [Field; FIELDS], marks: Field, was: Option<&Ready>, dir: &Path) -> Result<Ready> {
         let mut parts = vec![];
         let (mut words, mut passages) = ([0u64; FIELDS], 0u64);
         for s in searcher.segment_readers() {
@@ -98,13 +149,34 @@ impl Ready {
             passages += s.max_doc() as u64;
             let file = s.fieldnorms_readers().get_inner_file();
             let of = |i: usize| file.open_read(fields[i]).map(|f| f.read_bytes()).transpose();
-            parts.push(Part { fields: all, marks: s.inverted_index(marks)?, lengths: [of(0)?, of(1)?, of(2)?, of(3)?], items: s.fast_fields().u64("item")?, chunks: s.fast_fields().u64("chunk")?, passages: s.max_doc(), alive: s.alive_bitset().cloned() });
+            let was = was.and_then(|w| w.parts.iter().find(|p| p.id == s.segment_id()));
+            let tops = was.and_then(|p| p.tops.clone()).or_else(|| Tops::read(&tops::file(dir, &s.segment_id()), s.max_doc()).map(Arc::new));
+            parts.push(Part {
+                id: s.segment_id(),
+                fields: all,
+                marks: s.inverted_index(marks)?,
+                lengths: [of(0)?, of(1)?, of(2)?, of(3)?],
+                items: s.fast_fields().u64("item")?,
+                chunks: s.fast_fields().u64("chunk")?,
+                passages: s.max_doc(),
+                alive: s.alive_bitset().cloned(),
+                zones: was.map(|p| p.zones.clone()).or_else(|| tops.as_ref().map(|t| Arc::new(OnceLock::from(t.zones())))).unwrap_or_default(),
+                tops,
+            });
         }
-        let lengths = words.map(|n| {
-            let usual = n as f32 / passages.max(1) as f32;
-            std::array::from_fn(|code| SOON * (1.0 - LONG + LONG * FieldNormReader::id_to_fieldnorm(code as u8) as f32 / usual.max(1e-3)))
-        });
-        Ok(Ready { searcher, parts, lengths, passing: Mutex::default(), fields, lists: Mutex::default() })
+        let usual = words.map(|n| (n as f32 / passages.max(1) as f32).max(1e-3));
+        let lengths = usual.map(|usual| std::array::from_fn(|code| SOON * (1.0 - LONG + LONG * FieldNormReader::id_to_fieldnorm(code as u8) as f32 / usual)));
+        Ok(Ready { searcher, parts, usual, lengths, passing: Mutex::default(), fields, lists: Mutex::default() })
+    }
+
+    /// Makes the tops of large parts that have none, and removes those of parts that are gone. Says whether it made some.
+    pub fn make_tops(&self, dir: &Path) -> Result<bool> {
+        tops::clear(dir, &self.parts.iter().map(|p| p.id).collect::<Vec<_>>());
+        let without: Vec<&Part> = self.parts.iter().filter(|p| p.tops.is_none() && p.passages >= tops::LEAST).collect();
+        for p in &without {
+            tops::make(p, &self.lengths, &self.usual, &tops::file(dir, &p.id))?;
+        }
+        Ok(!without.is_empty())
     }
 
     /// The items that pass what a filter asks of the marks. None: it asks nothing of them.
@@ -127,9 +199,8 @@ impl Ready {
     fn passages(&self) -> u64 {
         self.parts.iter().map(|p| p.passages as u64).sum()
     }
-    /// The passages of each part, and its words by field.
-    pub fn parts(&self) -> impl Iterator<Item = (u32, &[Arc<InvertedIndexReader>; FIELDS])> {
-        self.parts.iter().map(|p| (p.passages, &p.fields))
+    pub fn parts(&self) -> &[Part] {
+        &self.parts
     }
 
     fn lists(&self, field: usize, word: &str) -> Result<Lists> {
@@ -153,47 +224,237 @@ impl Ready {
 
     /// The best passage of each of the `most` best items.
     pub fn best(&self, asked: &Asked, most: usize, lift: &dyn Lift) -> Result<Vec<Hit>> {
-        // where the lists are, in the order of `ways`
         let ways: Vec<&Way> = asked.words.iter().chain(&asked.must).flatten().chain(&asked.without).collect();
-        let lists: Vec<Lists> = ways.par_iter().with_min_len((LOOKED_UP / self.parts.len().max(1)).max(1)).map(|w| self.lists(w.field, &w.word)).collect::<Result<_>>()?;
+        let of = |w: &&Way| self.lists(w.field, &w.word);
+        let lists: Vec<Lists> = if ways.len() * self.parts.len() > LOOKED_UP { ways.par_iter().map(of).collect::<Result<_>>()? } else { ways.iter().map(of).collect::<Result<_>>()? };
         let entries = |i: usize| lists[i].iter().flatten().map(|l| l.doc_freq as u64).sum::<u64>();
         // a word that is nearly everywhere says nothing
         let all = self.passages();
         let worth: Vec<f32> = ways.iter().enumerate().map(|(i, w)| w.worth * (SOON + 1.0) * (rarity(all, entries(i)) / 0.1).min(1.0)).collect();
-
         let much = (0..ways.len()).map(entries).sum::<u64>() > MUCH;
-        let shares: Vec<(usize, u32)> = self.parts.iter().enumerate().flat_map(|(i, p)| (0..p.passages).step_by(if much { SHARE as usize } else { usize::MAX }).map(move |from| (i, from))).collect();
-        let floor = AtomicU32::new(0);
-        let highest = lift.highest();
-        let one = |(part, from): (usize, u32)| -> Result<Top> {
-            let p = &self.parts[part];
-            let to = if much { from.saturating_add(SHARE).min(p.passages) } else { p.passages };
-            let mut n = 0;
-            let mut open = |w: &Way| -> Result<Option<List>> {
-                n += 1;
-                let Some(l) = &lists[n - 1][part] else { return Ok(None) };
-                let blocks = p.fields[w.field].read_block_postings_from_terminfo(l, IndexRecordOption::WithFreqs)?;
-                Ok(Some(List::new(blocks, p.lengths[w.field].as_ref(), &self.lengths[w.field], worth[n - 1], from)))
-            };
-            let mut words: Vec<Word> = vec![];
-            for w in &asked.words {
-                let mut fields: [Vec<List>; FIELDS] = Default::default();
-                for way in w {
-                    fields[way.field].extend(open(way)?);
-                }
-                words.push(Word { fields: fields.into_iter().filter(|f| !f.is_empty()).collect() });
-            }
-            let must = asked.must.iter().map(|w| w.iter().filter_map(|way| open(way).transpose()).collect()).collect::<Result<Vec<Vec<List>>>>()?;
-            let without = asked.without.iter().filter_map(|way| open(way).transpose()).collect::<Result<Vec<List>>>()?;
-            let mut look = Look { part, p, lift, highest, best: Top::new(most.max(1)), floor: &floor, last: (u32::MAX, None), zone: (usize::MAX, None) };
-            words.retain(|w| !w.fields.is_empty());
-            if must.iter().all(|m| !m.is_empty()) {
-                add_up(words, must, without, from, to, &mut look);
-            }
-            Ok(look.best)
+
+        let s = Search { ready: self, asked, lists: &lists, worth: &worth, lift, highest: lift.highest(), most: most.max(1), best: Mutex::new(Top::new(most.max(1))), floor: AtomicU32::new(0) };
+        let (large, others): (Vec<usize>, Vec<usize>) = (0..self.parts.len()).partition(|i| s.worth_it(*i));
+        let shares: Vec<(usize, u32, u32)> = others
+            .into_iter()
+            .flat_map(|i| {
+                let (all, step) = (self.parts[i].passages, if much { SHARE } else { u32::MAX });
+                (0..all).step_by(step as usize).map(move |from| (i, from, from.saturating_add(step).min(all)))
+            })
+            .collect();
+        if much && shares.len() > 1 {
+            shares.into_par_iter().try_for_each(|(part, from, to)| s.whole(part, from, to))?;
+        } else {
+            shares.into_iter().try_for_each(|(part, from, to)| s.whole(part, from, to))?;
+        }
+        if !large.is_empty() {
+            s.where_it_matters(&large)?;
+        }
+        let best = s.best.into_inner().done();
+        Ok(best.into_iter().map(|h| Hit { chunk: self.parts[(h.chunk >> 32) as usize].chunks.first(h.chunk as u32).unwrap_or(0), ..h }).collect())
+    }
+}
+
+/// A search while it goes on.
+struct Search<'a> {
+    ready: &'a Ready,
+    asked: &'a Asked,
+    /// Where the lists of each way are, and what it is worth, in the order of `words`, `must` and `without`.
+    lists: &'a [Lists],
+    worth: &'a [f32],
+    lift: &'a dyn Lift,
+    /// No item at all is lifted more.
+    highest: f32,
+    most: usize,
+    best: Mutex<Top>,
+    /// What is no better than this is not among the best.
+    floor: AtomicU32,
+}
+/// The lists of a part that a search needs.
+struct Through<T> {
+    /// Of each word, by the field where it is.
+    words: Vec<Vec<Vec<T>>>,
+    must: Vec<Vec<T>>,
+    without: Vec<T>,
+}
+
+impl<'a> Search<'a> {
+    /// The lists of a part, each as `open` makes it of its field, its place and what its word is worth. None: a word that
+    /// has to be there is not.
+    fn through<T>(&self, part: usize, open: impl Fn(usize, &TermInfo, f32) -> Result<T>) -> Result<Option<Through<T>>> {
+        let mut n = 0;
+        let mut next = |w: &Way| {
+            n += 1;
+            self.lists[n - 1][part].as_ref().map(|l| open(w.field, l, self.worth[n - 1])).transpose()
         };
-        let best = if much && shares.len() > 1 { shares.into_par_iter().map(one).try_reduce(|| Top::new(most.max(1)), |a, b| Ok(a.join(b)))? } else { shares.into_iter().map(one).try_fold(Top::new(most.max(1)), |a, b| b.map(|b| a.join(b)))? };
-        Ok(best.done().into_iter().map(|h| Hit { chunk: self.parts[(h.chunk >> 32) as usize].chunks.first(h.chunk as u32).unwrap_or(0), ..h }).collect())
+        let mut t = Through { words: vec![], must: vec![], without: vec![] };
+        for w in &self.asked.words {
+            let mut fields: [Vec<T>; FIELDS] = Default::default();
+            for way in w {
+                fields[way.field].extend(next(way)?);
+            }
+            t.words.push(fields.into_iter().filter(|f| !f.is_empty()).collect());
+        }
+        t.words.retain(|w| !w.is_empty());
+        for w in &self.asked.must {
+            t.must.push(w.iter().filter_map(|way| next(way).transpose()).collect::<Result<_>>()?);
+        }
+        t.without = self.asked.without.iter().filter_map(|way| next(way).transpose()).collect::<Result<_>>()?;
+        Ok(t.must.iter().all(|m| !m.is_empty()).then_some(t))
+    }
+    fn lists(&self, part: usize, from: DocId) -> Result<Option<Through<List<'a>>>> {
+        let ready = self.ready;
+        self.through(part, |field, at, worth| ready.parts[part].list(field, at, &ready.lengths[field], worth, from))
+    }
+    /// What a passage counts at most before it is lifted, and what a word counts at most in all its fields together.
+    fn counts(&self) -> (f32, f32) {
+        let (mut n, mut all, mut most) = (0, 0.0, 0f32);
+        for w in &self.asked.words {
+            let mut fields = [0f32; FIELDS];
+            for way in w {
+                fields[way.field] = fields[way.field].max(self.worth[n]);
+                n += 1;
+            }
+            let sum: f32 = fields.iter().sum();
+            all += fields.iter().fold(0.0, |a: f32, b| a.max(*b)) + tops::BESIDE * sum;
+            most = most.max(sum);
+        }
+        (all, most)
+    }
+    fn floor(&self) -> f32 {
+        f32::from_bits(self.floor.load(Ordering::Relaxed))
+    }
+    /// What the best passage of a window is lifted by at most. None: none of them may be found.
+    fn lifted(&self, zones: (u32, u32)) -> Option<f32> {
+        // to ask for very many would take longer than it saves
+        const MANY: u32 = 64;
+        if zones.1 - zones.0 > MANY {
+            return Some(self.highest);
+        }
+        (zones.0..=zones.1).filter_map(|z| self.lift.most(z as usize)).reduce(f32::max)
+    }
+    fn found(&self, new: Top) {
+        let mut best = self.best.lock();
+        let all = std::mem::replace(&mut *best, Top::new(self.most)).join(new);
+        if all.floor > 0.0 {
+            // what is above 0 is ordered as its bits are
+            self.floor.fetch_max(all.floor.to_bits(), Ordering::Relaxed);
+        }
+        *best = all;
+    }
+
+    /// Goes through all passages of a part from `from` up to `to`.
+    fn whole(&self, part: usize, from: DocId, to: DocId) -> Result<()> {
+        let Some(mut lists) = self.lists(part, from)? else { return Ok(()) };
+        let (mut sums, mut look) = (Sums::new(), Look::new(self, part));
+        let (zones, most) = (self.ready.parts[part].zones(), self.counts().0);
+        let mut at = from;
+        loop {
+            // windows without an entry are passed over; so are those without one of the words that have to be there
+            let first = lists.words.iter().flatten().flatten().map(|l| l.next).min().unwrap_or(TERMINATED);
+            let needed = lists.must.iter().map(|m| m.iter().map(|l| l.next).min().unwrap_or(TERMINATED)).max().unwrap_or(0);
+            at = at.max(first).max(needed);
+            if at >= to {
+                break;
+            }
+            let window = at as usize / WINDOW;
+            let end = ((window + 1) * WINDOW).min(to as usize) as u32;
+            if self.lifted(zones[window]).is_some_and(|l| l * most > look.best.floor) {
+                sums.window(&mut lists, at, end, &mut look, None);
+            }
+            at = end;
+        }
+        self.found(look.best);
+        Ok(())
+    }
+
+    /// Whether so many passages of a large part have one of the words that it pays to see first where the best can be.
+    fn worth_it(&self, part: usize) -> bool {
+        let p = &self.ready.parts[part];
+        let (n, all) = self.lists.iter().filter_map(|l| l[part].as_ref()).fold((0, 0), |(n, all), l| (n + 1, all + l.doc_freq as u64));
+        p.tops.is_some() && all * tops::PAYS > n * p.passages as u64
+    }
+    /// Goes through those stretches of large parts that can hold one of the best.
+    fn where_it_matters(&self, parts: &[usize]) -> Result<()> {
+        // bounds are whole numbers: as many as there is room for to the most a passage can count
+        let grown = |i: &usize| self.ready.parts[*i].tops.iter().flat_map(|t| t.grown(&self.ready.usual)).fold(1.0, f32::max);
+        let (all, most) = self.counts();
+        let unit = tops::FULL / (all.max(most) * parts.iter().map(grown).fold(1.0, f32::max)).max(f32::MIN_POSITIVE);
+        // a single part needs no other threads
+        let mut bounds: Vec<Bounds> = if let [one] = parts { vec![self.bounds(*one, unit)?] } else { parts.par_iter().map(|i| self.bounds(*i, unit)).collect::<Result<_>>()? };
+        let promise = tops::Promise::of(&bounds);
+        let (mut upto, mut n) = (u16::MAX, self.most * FIRST);
+        loop {
+            let floor = (self.floor() / self.highest * unit) as u16;
+            let least = promise.least(n);
+            let above = least.max(floor);
+            if let ([i], [b]) = (parts, &mut bounds[..]) {
+                self.stretches(*i, b, above, upto, unit)?;
+            } else {
+                parts.par_iter().zip(&mut bounds).try_for_each(|(i, b)| self.stretches(*i, b, above, upto, unit))?;
+            }
+            if least <= floor {
+                return Ok(());
+            }
+            (upto, n) = (above, n * THEN);
+        }
+    }
+    /// What a passage of each stretch of a part counts at most, lifted, in parts of the most there can be.
+    fn bounds(&self, part: usize, unit: f32) -> Result<Bounds> {
+        let p = &self.ready.parts[part];
+        let told = self.told(part, |row, counts, open| Ok(if let Some(row) = row { Told::Row(row, counts) } else { Told::Whole(open()?) }))?;
+        let Some(t) = told else { return Ok(Bounds::default()) };
+        let mut b = tops::bounds(t.words, t.must, p.passages, unit);
+        for (some, zones) in b.most.chunks_mut(WINDOW / STRETCH).zip(p.zones()) {
+            tops::lift(some, self.lifted(*zones).map_or(0.0, |l| l / self.highest));
+        }
+        Ok(b)
+    }
+    /// The lists of a large part, each as `make` makes it of its row, if it has one, of what its word counts at most, and
+    /// of the list itself, when that is asked for.
+    fn told<T>(&self, part: usize, make: impl Fn(Option<&'a [u8]>, f32, &dyn Fn() -> Result<List<'a>>) -> Result<T>) -> Result<Option<Through<T>>> {
+        let (p, ready) = (&self.ready.parts[part], self.ready);
+        let Some(tops) = &p.tops else { return Ok(None) };
+        let grown = tops.grown(&ready.usual);
+        self.through(part, |field, at, worth| {
+            let takes = &ready.lengths[field];
+            make(tops.row(field, at), p.counts(field, worth, takes) * grown[field], &|| p.list(field, at, takes, worth, 0))
+        })
+    }
+    /// Goes through the stretches whose bound is above one and not above the other.
+    fn stretches(&self, part: usize, bounds: &mut Bounds, above: u16, upto: u16, unit: f32) -> Result<()> {
+        let mut open = None;
+        for (n, window) in bounds.most.chunks_mut(WINDOW / STRETCH).enumerate() {
+            // most windows have none
+            let some = window.iter().fold(0, |n, b| n + u16::from((*b > above) & (*b <= upto)));
+            if some == 0 {
+                continue;
+            }
+            let from = (n * WINDOW) as u32;
+            if open.is_none() {
+                let (Some(lists), Some(told)) = (self.lists(part, from)?, self.told(part, |row, counts, _| Ok((row, counts)))?) else { return Ok(()) };
+                open = Some((lists, Rest::of(told.words), Sums::new(), Look::new(self, part)));
+            }
+            let Some((lists, rest, sums, look)) = &mut open else { return Ok(()) };
+            if some as usize * MOST_OF > window.len() {
+                // one after the other would take longer
+                sums.window(lists, from, from + WINDOW as u32, look, None);
+                window.fill(0);
+                continue;
+            }
+            let lifted = self.lifted(self.ready.parts[part].zones()[n]).unwrap_or(0.0);
+            for (i, b) in window.iter().enumerate() {
+                let floor = look.best.floor.max(0.0);
+                if *b > above.max((floor / self.highest * unit) as u16) && *b <= upto {
+                    let (stretch, from) = (n * WINDOW / STRETCH + i, from + (i * STRETCH) as u32);
+                    sums.window(lists, from, from + STRETCH as u32, look, Some((rest.at(stretch, bounds.others[stretch]), floor / lifted)));
+                }
+            }
+        }
+        if let Some((.., look)) = open {
+            self.found(look.best);
+        }
+        Ok(())
     }
 }
 
@@ -204,8 +465,8 @@ pub fn rarity(all: u64, having: u64) -> f32 {
 }
 
 /// A list, read from where one stands.
-struct List<'a> {
-    blocks: BlockSegmentPostings,
+pub struct List<'a> {
+    blocks: Box<BlockSegmentPostings>,
     /// The next entry: where it is in its block, and its passage.
     at: usize,
     next: DocId,
@@ -213,18 +474,7 @@ struct List<'a> {
     worth: f32,
 }
 
-impl<'a> List<'a> {
-    fn new(blocks: BlockSegmentPostings, lengths: Option<&'a OwnedBytes>, takes: &'a [f32; 256], worth: f32, from: DocId) -> List<'a> {
-        // where lengths are not kept, each counts as one word
-        let (lengths, worth) = match lengths {
-            Some(l) => (Some((l.as_slice(), takes)), worth),
-            None => (None, worth / (1.0 + takes[1])),
-        };
-        let mut l = List { blocks, at: 0, next: 0, lengths, worth };
-        l.next = l.blocks.docs().first().copied().unwrap_or(TERMINATED);
-        l.go_to(from);
-        l
-    }
+impl List<'_> {
     /// Goes on to the first entry that is not before this passage.
     fn go_to(&mut self, doc: DocId) {
         if self.next < doc {
@@ -234,7 +484,7 @@ impl<'a> List<'a> {
     }
     /// Tells of each entry from `from` up to `to`: how far from `from` its passage is, and what it counts.
     #[inline(always)]
-    fn each(&mut self, from: DocId, to: DocId, mut tell: impl FnMut(usize, f32)) {
+    pub fn each(&mut self, from: DocId, to: DocId, mut tell: impl FnMut(usize, f32)) {
         self.go_to(from);
         while self.next < to {
             let docs = self.blocks.docs();
@@ -259,16 +509,6 @@ impl<'a> List<'a> {
     }
 }
 
-/// The lists of a word, by field.
-struct Word<'a> {
-    fields: Vec<Vec<List<'a>>>,
-}
-impl Word<'_> {
-    fn next(&self) -> DocId {
-        self.fields.iter().flatten().map(|l| l.next).min().unwrap_or(TERMINATED)
-    }
-}
-
 /// Some of the passages in a window: a bit for each.
 type Marks = [u64; WINDOW / 64];
 
@@ -284,9 +524,40 @@ struct Sums {
 }
 
 impl Sums {
-    fn add(&mut self, w: &mut Word, from: DocId, to: DocId) {
+    fn new() -> Sums {
+        Sums { all: Box::new([0.0; WINDOW]), word: Box::new([0.0; WINDOW]), field: Box::new([0.0; WINDOW]), met: Vec::with_capacity(WINDOW * 2) }
+    }
+    /// Adds up what the lists say of the passages from `from` up to `to`, at most a window of them, and has it looked at.
+    /// `rest`: what the words after each one count here at most, and what a passage has to count: when none can any more,
+    /// the other words are not looked up.
+    fn window(&mut self, lists: &mut Through<List>, from: DocId, to: DocId, look: &mut Look, rest: Option<(&[f32], f32)>) {
+        let mut only: Option<Marks> = None;
+        for m in &mut lists.must {
+            let here = mark(m, from, to);
+            only = Some(only.map_or(here, |o| std::array::from_fn(|i| o[i] & here[i])));
+        }
+        if only.is_some_and(|o| o.iter().all(|x| *x == 0)) {
+            return;
+        }
+        if !lists.without.is_empty() {
+            let not = mark(&mut lists.without, from, to);
+            only = Some(only.map_or(not.map(|x| !x), |o| std::array::from_fn(|i| o[i] & !not[i])));
+        }
+        for (n, w) in lists.words.iter_mut().enumerate() {
+            self.add(w, from, to);
+            if let Some((rest, needed)) = rest && self.met.iter().fold(0.0, |m: f32, i| m.max(self.all[*i as usize])) + rest[n] <= needed {
+                self.met.drain(..).for_each(|i| self.all[i as usize] = 0.0);
+                return;
+            }
+        }
+        look.at(from, self, only.as_ref());
+    }
+    /// A word, by the fields where it is.
+    fn add(&mut self, w: &mut [Vec<List>], from: DocId, to: DocId) {
         let Sums { all, word, field, met } = self;
-        let mut here = w.fields.iter_mut().flatten().filter(|l| l.next < to);
+        // a list that stands before the window may have nothing in it
+        w.iter_mut().flatten().for_each(|l| l.go_to(from));
+        let mut here = w.iter_mut().flatten().filter(|l| l.next < to);
         let (Some(first), more) = (here.next(), here.next().is_some()) else { return };
         if !more {
             return first.each(from, to, |i, x| {
@@ -295,7 +566,7 @@ impl Sums {
             });
         }
         let begun = met.len();
-        for forms in &mut w.fields {
+        for forms in w {
             // of what a word counts in its fields, the most counts whole and the rest a tenth: a tenth of all, and nine
             // tenths of the most
             if let [one] = forms.as_mut_slice() {
@@ -332,44 +603,11 @@ fn mark(lists: &mut [List], from: DocId, to: DocId) -> Marks {
     all
 }
 
-/// Goes through the passages from `from` up to `to`.
-fn add_up(mut words: Vec<Word>, mut must: Vec<Vec<List>>, mut without: Vec<List>, from: DocId, to: DocId, look: &mut Look) {
-    let mut sums = Sums { all: Box::new([0.0; WINDOW]), word: Box::new([0.0; WINDOW]), field: Box::new([0.0; WINDOW]), met: Vec::with_capacity(WINDOW * 2) };
-    let mut at = from;
-    loop {
-        // windows without an entry are passed over; so are those without one of the words that have to be there
-        let first = words.iter().map(Word::next).min().unwrap_or(TERMINATED);
-        let needed = must.iter().map(|m| m.iter().map(|l| l.next).min().unwrap_or(TERMINATED)).max().unwrap_or(0);
-        at = at.max(first).max(needed);
-        if at >= to {
-            return;
-        }
-        let end = at.saturating_add(WINDOW as u32).min(to);
-        let mut only: Option<Marks> = None;
-        for m in &mut must {
-            let here = mark(m, at, end);
-            only = Some(only.map_or(here, |o| std::array::from_fn(|i| o[i] & here[i])));
-        }
-        if only.is_some_and(|o| o.iter().all(|x| *x == 0)) {
-            at = end;
-            continue;
-        }
-        if !without.is_empty() {
-            let not = mark(&mut without, at, end);
-            only = Some(only.map_or(not.map(|x| !x), |o| std::array::from_fn(|i| o[i] & !not[i])));
-        }
-        words.iter_mut().for_each(|w| sums.add(w, at, end));
-        look.at(at, &mut sums, only.as_ref());
-        at = end;
-    }
-}
-
 /// Looks closer at the passages with the highest sums.
 struct Look<'a> {
     part: usize,
     p: &'a Part,
     lift: &'a dyn Lift,
-    /// No item at all is lifted more.
     highest: f32,
     best: Top,
     /// What others who go through other passages found to be the least that counts.
@@ -379,7 +617,10 @@ struct Look<'a> {
     zone: (usize, Option<f32>),
 }
 
-impl Look<'_> {
+impl<'a> Look<'a> {
+    fn new(s: &'a Search, part: usize) -> Look<'a> {
+        Look { part, p: &s.ready.parts[part], lift: s.lift, highest: s.highest, best: Top::new(s.most), floor: &s.floor, last: (u32::MAX, None), zone: (usize::MAX, None) }
+    }
     fn at(&mut self, from: DocId, sums: &mut Sums, only: Option<&Marks>) {
         self.best.floor = self.best.floor.max(f32::from_bits(self.floor.load(Ordering::Relaxed)));
         for i in sums.met.drain(..) {
@@ -412,5 +653,144 @@ impl Look<'_> {
         if let Some(lift) = self.last.1 {
             self.best.see(Hit { chunk: (self.part as u64) << 32 | doc as u64, item, score: sum * lift });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use rand::rngs::StdRng;
+    use rand::{Rng, SeedableRng};
+    use tantivy::postings::Postings;
+    use tantivy::DocSet;
+
+    use super::*;
+    use crate::lexical::tests::item;
+    use crate::lexical::{ABOUT, BODY, Lexical, NAMES, TITLE};
+    use crate::model::{Chunk, Item, Kind};
+
+    /// Each item is lifted by a number of its own; some may not be found.
+    struct Lifts(BTreeMap<u32, f32>);
+    impl Lift for Lifts {
+        fn lift(&self, item: u32) -> Option<f32> {
+            self.0.get(&item).copied()
+        }
+        fn most(&self, zone: usize) -> Option<f32> {
+            self.0.range((zone * ZONE) as u32..((zone + 1) * ZONE) as u32).map(|x| *x.1).reduce(f32::max)
+        }
+        fn highest(&self) -> f32 {
+            self.0.values().copied().fold(0.0, f32::max)
+        }
+    }
+
+    /// The same as `Ready::best`, passage by passage, with nothing left out or put together.
+    fn plainly(r: &Ready, asked: &Asked, most: usize, lift: &dyn Lift) -> Vec<f32> {
+        let readers = r.searcher.segment_readers();
+        let all: u64 = readers.iter().map(|s| s.max_doc() as u64).sum();
+        let usual = r.fields.map(|f| readers.iter().map(|s| s.inverted_index(f).unwrap().total_num_tokens()).sum::<u64>() as f32 / all as f32);
+        let term = |w: &Way| Term::from_field_text(r.fields[w.field], &w.word);
+        let mut best: BTreeMap<u32, f32> = BTreeMap::new();
+        for s in readers {
+            // what each way counts in each passage where it is
+            let of = |w: &Way| -> BTreeMap<DocId, f32> {
+                let having: u64 = readers.iter().map(|s| s.inverted_index(r.fields[w.field]).unwrap().doc_freq(&term(w)).unwrap() as u64).sum();
+                let worth = w.worth * 2.2 * (rarity(all, having) / 0.1).min(1.0);
+                let Some(mut l) = s.inverted_index(r.fields[w.field]).unwrap().read_postings(&term(w), IndexRecordOption::WithFreqs).unwrap() else { return BTreeMap::new() };
+                let lengths = (w.field != ABOUT).then(|| s.get_fieldnorms_reader(r.fields[w.field]).unwrap());
+                let mut there = BTreeMap::new();
+                while l.doc() != TERMINATED {
+                    let (times, length) = lengths.as_ref().map_or((1.0, 1.0), |n| (l.term_freq() as f32, n.fieldnorm(l.doc()) as f32));
+                    there.insert(l.doc(), worth * times / (times + 1.2 * (0.25 + 0.75 * length / usual[w.field])));
+                    l.advance();
+                }
+                there
+            };
+            let ways = |all: &[Vec<Way>]| all.iter().map(|w| w.iter().map(|w| (w.field, of(w))).collect::<Vec<_>>()).collect::<Vec<_>>();
+            let (words, must, without) = (ways(&asked.words), ways(&asked.must), asked.without.iter().map(of).collect::<Vec<_>>());
+            let items = s.fast_fields().u64("item").unwrap();
+            for d in (0..s.max_doc()).filter(|d| !s.is_deleted(*d)) {
+                let sum: f32 = words.iter().map(|w| {
+                    let by: Vec<f32> = (0..FIELDS).map(|f| w.iter().filter(|x| x.0 == f).filter_map(|x| x.1.get(&d)).copied().fold(0.0, f32::max)).collect();
+                    let most = by.iter().copied().fold(0.0, f32::max);
+                    most + 0.1 * (by.iter().sum::<f32>() - most)
+                }).sum();
+                let item = items.first(d).unwrap() as u32;
+                let fits = must.iter().all(|m| m.iter().any(|x| x.1.contains_key(&d))) && !without.iter().any(|x| x.contains_key(&d));
+                if let Some(l) = lift.lift(item).filter(|_| sum > 0.0 && fits) {
+                    let b = best.entry(item).or_default();
+                    *b = b.max(sum * l);
+                }
+            }
+        }
+        let mut best: Vec<f32> = best.into_values().collect();
+        best.sort_by(|a, b| b.total_cmp(a));
+        best.truncate(most);
+        best
+    }
+
+    #[test]
+    fn finds_the_same_as_plain_reckoning() {
+        let d = tempfile::tempdir().unwrap();
+        let (l, _) = Lexical::open(d.path()).unwrap();
+        let mut rng = StdRng::seed_from_u64(7);
+        // a few words are nearly everywhere, most are rare
+        let name = |i: usize| format!("w{}{}", (b'a' + (i / 26) as u8) as char, (b'a' + (i % 26) as u8) as char);
+        let word = |rng: &mut StdRng| name((200.0f32.powf(rng.random::<f32>()) - 1.0) as usize);
+        let text = |rng: &mut StdRng, n: usize| (0..rng.random_range(1..=n)).map(|_| word(rng)).collect::<Vec<_>>().join(" ");
+        // the numbers of the items are far apart, so that there are many zones
+        let mut made = |ids: std::ops::Range<u32>| -> Vec<(u32, Option<(Item, Vec<Chunk>)>)> {
+            ids.map(|i| {
+                let id = i * 37 + 1;
+                let it = Item { people: vec![text(&mut rng, 2)], ..item(id, Kind::Note, &text(&mut rng, 4)) };
+                let texts: Vec<Chunk> = (0..if i % 50 == 0 { 40 } else { rng.random_range(1..4) }).map(|n| Chunk { id: id as u64 * 100 + n, item: id, ord: n as u32, text: text(&mut rng, 30), place: String::new(), media: None, page: false }).collect();
+                (id, Some((it, texts)))
+            })
+            .collect()
+        };
+        let put = |all: &[(u32, Option<(Item, Vec<Chunk>)>)]| l.write(all, |_| String::new()).unwrap();
+        put(&made(0..2000));
+        // texts grow longer after what is known of the large part was written down
+        l.tidy(&|| true).unwrap();
+        assert!(l.ready().parts.iter().any(|p| p.tops.is_some()));
+        put(&made(1950..2100));
+        put(&made(300..340));
+        put(&(400..440).map(|i| (i * 37 + 1, None)).collect::<Vec<_>>());
+        let r = l.ready();
+        assert!(r.parts.iter().any(|p| p.tops.is_none()));
+        // what was written down is what is worked out
+        let large = r.parts.iter().max_by_key(|p| p.passages).unwrap();
+        assert_eq!(zones(&large.items, large.passages), large.tops.as_ref().unwrap().zones());
+
+        let mut rng = StdRng::seed_from_u64(11);
+        let mut by_tops = 0;
+        for round in 0..300 {
+            let common = |rng: &mut StdRng| {
+                let of = if rng.random_bool(0.7) { 12 } else { 150 };
+                name(rng.random_range(0..of))
+            };
+            let ways = |rng: &mut StdRng, forms: usize| -> Vec<Way> { (0..forms).flat_map(|_| { let (w, how) = (common(rng), rng.random_range(0.2..3.0)); [TITLE, NAMES, ABOUT, BODY].map(|field| Way { field, word: w.clone(), worth: how * [3.0, 2.0, 0.7, 1.0][field] }) }).collect() };
+            let words = (0..rng.random_range(1..5)).map(|_| { let forms = if rng.random_bool(0.2) { 9 } else { 1 }; ways(&mut rng, forms) }).collect();
+            let must = (0..if round % 5 == 1 { 2 } else { 0 }).map(|_| ways(&mut rng, 1)).collect();
+            let without = if round % 5 == 2 { ways(&mut rng, 1) } else { vec![] };
+            let asked = Asked { words, must, without };
+            // now and then one stands out, whole neighbourhoods are left out, or nearly all
+            let mut lifts: BTreeMap<u32, f32> = (0..2100).map(|i| (i * 37 + 1, rng.random_range(0.9..1.3))).collect();
+            match round % 4 {
+                1 => { lifts.insert(501 * 37 + 1, 4.0); }
+                2 => lifts.retain(|i, _| (*i as usize / ZONE).is_multiple_of(3)),
+                3 => lifts.retain(|i, _| i.is_multiple_of(11)),
+                _ => {}
+            }
+            let (most, lifts) = ([1, 5, 40, 3000][rng.random_range(0..4)], Lifts(lifts));
+            let found: Vec<f32> = r.best(&asked, most, &lifts).unwrap().iter().map(|h| h.score).collect();
+            let plain = plainly(&r, &asked, most, &lifts);
+            assert_eq!(found.len(), plain.len(), "round {round}");
+            assert!(found.iter().zip(&plain).all(|(a, b)| (a - b).abs() < 1e-4 * b), "round {round}: {found:?} {plain:?}");
+            let lists: Vec<Lists> = asked.words.iter().chain(&asked.must).flatten().chain(&asked.without).map(|w| r.lists(w.field, &w.word).unwrap()).collect();
+            let s = Search { ready: &r, asked: &asked, lists: &lists, worth: &[], lift: &lifts, highest: 1.0, most, best: Mutex::new(Top::new(1)), floor: AtomicU32::new(0) };
+            by_tops += (0..r.parts.len()).filter(|i| s.worth_it(*i)).count();
+        }
+        assert!(by_tops > 200, "{by_tops}");
     }
 }

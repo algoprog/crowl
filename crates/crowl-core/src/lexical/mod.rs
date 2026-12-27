@@ -9,6 +9,7 @@ mod add;
 mod common;
 mod grow;
 mod marks;
+mod tops;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,8 @@ const TOKENS: &str = "crowl";
 const MARKS: &str = "marks";
 /// Changes when what goes into the index does: an index of another making is made again.
 pub const MAKING: &str = "4";
+/// The file with the common words.
+const COMMON: &str = "common";
 
 #[derive(Clone, Copy)]
 struct Fields {
@@ -64,15 +67,17 @@ const TITLE: usize = 0;
 const NAMES: usize = 1;
 const ABOUT: usize = 2;
 const BODY: usize = 3;
+/// So many passages with the words that a few letters may stand for are enough to choose from.
+const PLENTY: f32 = 2e6;
 const WORTH: [f32; FIELDS] = [3.0, 2.0, 0.7, 1.0];
 
 pub struct Lexical {
     index: Index,
     reader: IndexReader,
     ready: RwLock<Arc<Ready>>,
-    /// The words that most passages have, and the file they are kept in.
+    /// The words that most passages have.
     common: RwLock<Option<Common>>,
-    common_in: PathBuf,
+    dir: PathBuf,
     writer: Mutex<Option<IndexWriter>>,
     f: Fields,
 }
@@ -138,9 +143,8 @@ impl Lexical {
         index.tokenizers().register(MARKS, TextAnalyzer::from(marks::Cutter::default()));
         index.set_multithread_executor(std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8))?;
         let reader = index.reader_builder().reload_policy(ReloadPolicy::Manual).try_into()?;
-        let ready = Ready::new(reader.searcher(), f.all(), f.marks)?;
-        let common_in = dir.join("common");
-        Ok(Lexical { index, reader, ready: RwLock::new(Arc::new(ready)), common: RwLock::new(Common::read(&common_in)), common_in, writer: Mutex::new(None), f })
+        let ready = Ready::new(reader.searcher(), f.all(), f.marks, None, dir)?;
+        Ok(Lexical { index, reader, ready: RwLock::new(Arc::new(ready)), common: RwLock::new(Common::read(&dir.join(COMMON))), dir: dir.to_path_buf(), writer: Mutex::new(None), f })
     }
 
     fn ready(&self) -> Arc<Ready> {
@@ -149,8 +153,21 @@ impl Lexical {
     /// Makes what was written visible.
     fn reload(&self) -> Result<()> {
         self.reader.reload()?;
-        *self.ready.write() = Arc::new(Ready::new(self.reader.searcher(), self.f.all(), self.f.marks)?);
+        let new = Ready::new(self.reader.searcher(), self.f.all(), self.f.marks, Some(&self.ready()), &self.dir)?;
+        *self.ready.write() = Arc::new(new);
         Ok(())
+    }
+    /// Writes down what the common words of new large parts count, so that a search need not go through all of them.
+    fn make_tops(&self) -> Result<()> {
+        match self.ready().make_tops(&self.dir) {
+            Ok(true) => self.reload(),
+            Ok(false) => Ok(()),
+            // only slower without
+            Err(e) => {
+                tracing::warn!("a large part of the word index is gone through whole: {e:#}");
+                Ok(())
+            }
+        }
     }
 
     pub fn passages(&self) -> u64 {
@@ -208,7 +225,8 @@ impl Lexical {
             w.run(all)?;
         }
         w.commit()?;
-        self.reload()
+        self.reload()?;
+        self.make_tops()
     }
 
     /// Lets go of the writer's memory, when there is nothing more to write for now.
@@ -238,7 +256,8 @@ impl Lexical {
             gone.wait()?;
         }
         self.rest();
-        let new = Common::make(self.common.read().as_ref(), &self.ready(), &self.common_in)?;
+        self.make_tops()?;
+        let new = Common::make(self.common.read().as_ref(), &self.ready(), &self.dir.join(COMMON))?;
         if new.is_some() {
             *self.common.write() = new;
         }
@@ -277,6 +296,10 @@ impl Lexical {
                     let more = self.starting(&ready, &w.raw, if typed == 1 { &[TITLE, NAMES] } else { &[TITLE, NAMES, ABOUT, BODY] });
                     let mut n = itself;
                     for (word, c) in more.into_iter().filter(|(x, _)| *x != w.stem).take(40) {
+                        // where so many passages are found already, rarer words add nothing that would be seen
+                        if n > PLENTY {
+                            break;
+                        }
                         // the more of the word is typed, the surer
                         let typed_part = typed as f32 / word.chars().count().max(1) as f32;
                         m.words.push((word, 0.72 + 0.23 * typed_part));
@@ -322,8 +345,8 @@ impl Lexical {
                 known.into_iter().for_each(|(w, n)| *found.entry(w.to_string()).or_default() += n);
                 continue;
             }
-            for (_, words) in ready.parts() {
-                let Ok(mut words) = words[*f].terms().range().ge(start).into_stream() else { continue };
+            for p in ready.parts() {
+                let Ok(mut words) = p.fields[*f].terms().range().ge(start).into_stream() else { continue };
                 let mut left = LOOKED_AT;
                 while left > 0 && words.advance() && words.key().starts_with(start.as_bytes()) {
                     left -= 1;
@@ -376,8 +399,11 @@ impl Lexical {
     /// The items whose passages match best.
     pub fn find(&self, q: &Query, meant: &[Meant], most: usize, lift: &dyn Lift) -> Result<Vec<Hit>> {
         let way = |field: usize, word: &str, worth: f32| Way { field, word: word.to_string(), worth };
+        // the most telling first: they show soonest where none of the best can be
+        let mut said: Vec<&Meant> = q.words.iter().zip(meant).filter(|(w, _)| !w.common).map(|(_, m)| m).collect();
+        said.sort_by(|a, b| b.weight.total_cmp(&a.weight));
         // a rare word with this start is no better a match than a common one: all count as the typed one does
-        let words: Vec<Vec<Way>> = q.words.iter().zip(meant).filter(|(w, _)| !w.common).map(|(_, m)| m.words.iter().flat_map(|(word, how)| (0..FIELDS).map(move |f| way(f, word, WORTH[f] * how * m.weight))).collect()).collect();
+        let words: Vec<Vec<Way>> = said.into_iter().map(|m| m.words.iter().flat_map(|(word, how)| (0..FIELDS).map(move |f| way(f, word, WORTH[f] * how * m.weight))).collect()).collect();
         if words.is_empty() {
             return Ok(vec![]);
         }
