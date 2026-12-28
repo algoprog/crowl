@@ -22,7 +22,7 @@ use crate::lexical::{Lexical, Lift, Meant, Places};
 use crate::model::{Chunk, Found, Group, Item, Kind, Media, Millis, now};
 use crate::query::{self, Filter, HintKind, Known, QWord, Query};
 use crate::rank::{self, Lifts, Lookup, Why};
-use crate::store::{Put, Store, Todo, Whole, damaged};
+use crate::store::{Put, Store, Todo, Whole, damaged, older};
 use crate::vectors::{Found as Near, Late, New, Only, Shape, Vectors};
 use crate::worth::{self, Passage};
 
@@ -310,6 +310,10 @@ pub fn of_an_app() -> About {
 }
 
 impl Index {
+    /// Whether an older Crowl kept the index in `dir`. Once it is opened here, that one cannot read it any more.
+    pub fn older(dir: &Path) -> bool {
+        older(&dir.join("crowl.db"))
+    }
     /// Opens the index in `dir`, making what is missing. One that is damaged is made anew: everything in it can be
     /// read once more, but for what was pinned and how often things were opened.
     pub fn open(dir: &Path, config: Config) -> Result<Index> {

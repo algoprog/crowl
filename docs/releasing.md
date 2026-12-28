@@ -18,7 +18,7 @@ So these have to stay as they are, or the versions out there find no newer one:
 - the names of the files, and the form of `crowl.json`;
 - the app's name for the system, `com.hydor.crowl`, and the Apple Developer team that signs it.
 
-A version that changes the index so that the one before could not read it has to say that it is up (`POST /v1/update` with `{"do": "up"}`) before it does so. After that nobody brings the old one back.
+A version that changes the index so that the one before could not read it has to say that it is up before it does so. After that nobody brings the old one back. The engine sees to it: give the index a new `FORM` in `crates/crowl-core/src/store.rs`, and it says so before it opens an index of an older form.
 
 ## Trying it
 

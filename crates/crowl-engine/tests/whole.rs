@@ -110,6 +110,22 @@ fn what_an_older_version_fetched_goes() {
 }
 
 #[test]
+fn a_version_that_changes_the_index_first_says_that_it_stays() {
+    let d = folder(json!({}));
+    let data = d.path().join("data");
+    std::fs::create_dir_all(data.join("updates")).unwrap();
+    let up = || std::fs::read_to_string(data.join("updates/up")).ok();
+    let start = || Running::with(&data, &["--app", "3.2.1"], &[]);
+    start().until("the files", |e| e.titles("rent") == ["lease.md"]);
+    start().until("the files again", |e| e.titles("rent") == ["lease.md"]);
+    assert_eq!(up(), None, "the version before could come back to an index that it can read");
+    let index = || rusqlite::Connection::open(data.join("index/crowl.db")).unwrap();
+    index().execute_batch("PRAGMA user_version = 1;").unwrap();
+    start().until("the files of before", |e| e.titles("rent") == ["lease.md"]);
+    assert_eq!((up().as_deref(), index().query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)).unwrap()), (Some("3.2.1"), 2));
+}
+
+#[test]
 fn finds_follows_and_forgets() {
     let d = folder(json!({}));
     let e = Running::start(&d.path().join("data"));

@@ -189,6 +189,11 @@ impl Engine {
         }
         let settings = dir.join("settings.json");
         let config = Config::load(&settings)?;
+        let versions = Versions::new(dir.join("updates"), how.app);
+        // nobody may bring back the version before when it could not read the index any more
+        if Index::older(&dir.join("index")) {
+            versions.up()?;
+        }
         let ix = Index::open(&dir.join("index"), config.clone())?;
         let anew = ix.anew();
         let mut own = std::env::current_exe()?;
@@ -229,7 +234,7 @@ impl Engine {
             events: broadcast::channel(256).0,
             news: Mutex::new(anew.then(|| ANEW.into())),
             model_files: Fetching::default(),
-            versions: Versions::new(dir.join("updates"), how.app),
+            versions,
             on,
         });
         let windows = Arc::new(Windows(Arc::downgrade(&e)));

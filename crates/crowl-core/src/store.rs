@@ -253,6 +253,11 @@ pub fn damaged(e: &anyhow::Error) -> bool {
     e.chain().filter_map(|e| e.downcast_ref::<rusqlite::Error>()).any(|e| matches!(e.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase)))
 }
 
+/// Whether an older Crowl made this file. Once it is opened here, that one cannot read it any more.
+pub fn older(file: &Path) -> bool {
+    Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY).and_then(|c| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))).is_ok_and(|form| (1..FORM).contains(&form))
+}
+
 impl Store {
     pub fn open(file: &Path) -> Result<Store> {
         // the system keeps in memory what is read often; a memory of its own each one needs only for the part of a very
@@ -1129,7 +1134,9 @@ mod tests {
         s.write.lock().execute("INSERT INTO items (key, src, ext, kind, title, open, place, author, people, added, version, hash, mime, size, uses, starred, extra) SELECT 1, src, 'x', 3, title, open, place, author, people, added, version, hash, mime, size, uses, starred, extra FROM items", []).unwrap();
         s.write.lock().execute("UPDATE chunks SET state = 1 WHERE ord = 0", []).unwrap();
         drop(s);
+        assert!(older(&file) && !older(&file.with_extension("none")));
         let s = Store::open(&file).unwrap();
+        assert!(!older(&file));
         assert_eq!((s.tally().unwrap(), s.waiting().unwrap()), (vec![(src, 3, 1), (src, Kind::Note as u8, 1)], (2, 1, 2)));
         put(&s, src, doc("/c.md", "Moss", &["It is green."]));
         assert_eq!(s.waiting().unwrap(), (3, 2, 3));
