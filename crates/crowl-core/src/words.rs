@@ -11,7 +11,22 @@ use unicode_normalization::char::is_combining_mark;
 /// Longer runs of letters and digits are keys, hashes and encoded data: nobody types them, and they would fill the index.
 const LONGEST: usize = 48;
 
-/// Words found in a text, kept in one buffer.
+/// What a plain sign is in a word. 0: it is in none.
+const IS: [u8; 256] = {
+    let (mut is, mut i) = ([0; 256], 0);
+    while i < 128 {
+        let c = i as u8;
+        is[i] = if c.is_ascii_lowercase() { SMALL } else if c.is_ascii_uppercase() { CAPITAL } else if c.is_ascii_digit() { DIGIT } else { 0 };
+        i += 1;
+    }
+    is
+};
+const SMALL: u8 = 1;
+const CAPITAL: u8 = 2;
+const DIGIT: u8 = 4;
+
+/// Words found in a text, kept in one buffer: the text in small letters, where most words stand as they are searched,
+/// and behind it all others.
 #[derive(Default, Clone)]
 pub struct Words {
     buf: String,
@@ -66,25 +81,30 @@ impl Words {
     /// Reads another text, in the room of the last one.
     pub fn read(&mut self, text: &str) {
         self.buf.clear();
+        self.buf.push_str(text);
+        self.buf.make_ascii_lowercase();
         self.at.clear();
+        self.at.reserve(text.len() / 5);
         let b = text.as_bytes();
         let (mut pos, mut at) = (0u32, 0);
         while at < b.len() {
             if b[at].is_ascii() {
-                if !b[at].is_ascii_alphanumeric() {
+                let first = IS[b[at] as usize];
+                if first == 0 {
                     at += 1;
                     continue;
                 }
                 // most words are plain ones, and quickly read
-                let (from, mut digits, mut capitals) = (at, 0, 0);
-                while at < b.len() && b[at].is_ascii_alphanumeric() {
-                    digits += b[at].is_ascii_digit() as usize;
-                    capitals += b[at].is_ascii_uppercase() as usize;
+                let (from, mut more) = (at, 0);
+                at += 1;
+                while at < b.len() && IS[b[at] as usize] != 0 {
+                    more |= IS[b[at] as usize];
                     at += 1;
                 }
                 if at == b.len() || (b[at].is_ascii() && b[at] != b'\'') {
-                    let whole = (digits == 0 && capitals <= b[from].is_ascii_uppercase() as usize) || digits == at - from;
-                    pos = if whole { self.plain(text, from, at, pos) } else { self.run(text, from, at, pos) };
+                    // all of one sort, or small letters after a capital: no parts
+                    let whole = more & !first == 0 || (first, more) == (CAPITAL, SMALL);
+                    pos = if whole { self.plain(from, at, pos) } else { self.run(text, from, at, pos) };
                     continue;
                 }
                 at = from;
@@ -92,15 +112,14 @@ impl Words {
             (at, pos) = self.other(text, at, pos);
         }
     }
-    /// A run of small letters after a first one of any size, or of digits: it has no parts.
-    fn plain(&mut self, text: &str, from: usize, to: usize, pos: u32) -> u32 {
+    /// A run without parts, of plain letters or of digits: its word is there already.
+    fn plain(&mut self, from: usize, to: usize, pos: u32) -> u32 {
         if to - from <= LONGEST {
-            let start = self.buf.len();
-            self.buf.push_str(&text[from..to]);
-            self.buf[start..].make_ascii_lowercase();
-            let len = stem(&self.buf[start..]);
-            rewrite(&mut self.buf, start, len);
-            self.push(start, from, to, pos);
+            let (len, y) = if self.buf.as_bytes()[to - 1] == b's' { stem(&self.buf[from..to]) } else { (to - from, false) };
+            if y {
+                self.buf.replace_range(from + len..=from + len, "y");
+            }
+            self.at.push(At { start: from as u32, end: (from + len + y as usize) as u32, from: from as u32, to: to as u32, pos });
         }
         pos + 1
     }
@@ -387,7 +406,7 @@ mod tests {
     #[test]
     fn plain_words_are_read_as_all_others() {
         // the same runs, once each alone and once beside a letter that takes the long way
-        for w in ["a", "Lease", "leases", "PARTIES", "x2", "2041", "getUserName", "iPhone15", "don't", "O'Neil's", "ABCs", "aB", "status", &"z".repeat(48), &"9".repeat(49), &"Ab".repeat(30)] {
+        for w in ["a", "Lease", "leases", "PARTIES", "Parties", "ties", "x2", "2041", "getUserName", "CitiesOld", "oldCities", "iPhone15", "don't", "O'Neil's", "ABCs", "aB", "status", &"z".repeat(48), &"9".repeat(49), &"Ab".repeat(30)] {
             let alone = all(w);
             for (s, skip) in [(format!("{w} é"), 0), (format!("é {w}é"), usize::MAX), (format!("({w}) "), 0), (format!("- {w}\u{a0}"), 0), (format!("{w}, ok"), 0)] {
                 if skip == 0 {
@@ -397,6 +416,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_changed_word_leaves_its_neighbours_alone() {
+        assert_eq!(all("Cities,parties;ladies ends"), ["city@0", "party@1", "lady@2", "end@3"]);
+        assert_eq!(all("CitiesOld'S OldCities é cities"), ["citiesold@0", "city@0", "old@1", "oldcity@2", "old@2", "city@3", "e@4", "city@5"]);
+        // the room of a longer text holds nothing of it
+        let mut w = Words::of("Parties of the old cities");
+        w.read("Ties");
+        assert_eq!(w.iter().map(|w| (w.text, w.from, w.to, w.pos)).collect::<Vec<_>>(), [("tie", 0, 4, 0)]);
     }
 
     #[test]

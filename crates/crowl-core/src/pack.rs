@@ -125,7 +125,7 @@ impl Reader<'_> {
     pub fn read(&mut self, packed: &[u8]) -> Result<String> {
         let Some((id, body)) = packed.split_first() else { return Ok(String::new()) };
         if *id == PLAIN {
-            return Ok(String::from_utf8_lossy(body).into_owned());
+            return Ok(text_of(body));
         }
         if !self.ways.contains_key(id) {
             let mut d = if *id == ALONE {
@@ -144,12 +144,17 @@ impl Reader<'_> {
             self.buf.clear();
             self.buf.reserve(room);
             match way.decompress_to_buffer(body, &mut self.buf) {
-                Ok(_) => return Ok(String::from_utf8_lossy(&self.buf).into_owned()),
+                Ok(_) => return Ok(text_of(&self.buf)),
                 Err(_) if room < 64 << 20 => room *= 8,
                 Err(e) => return Err(e).context("a kept text is damaged"),
             }
         }
     }
+}
+
+/// Texts are whole as a rule, which is quickly seen; a damaged one is read as far as it goes.
+fn text_of(bytes: &[u8]) -> String {
+    std::str::from_utf8(bytes).map_or_else(|_| String::from_utf8_lossy(bytes).into_owned(), str::to_string)
 }
 
 #[cfg(test)]
