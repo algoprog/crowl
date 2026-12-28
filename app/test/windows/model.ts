@@ -18,5 +18,7 @@ export async function model(answer: (last: string, all: Said[]) => string): Prom
     r.end('data: [DONE]\n\n')
   })().catch(() => r.destroy()))
   await new Promise<void>(go => s.listen(0, '127.0.0.1', go))
+  // after a test that failed it holds nothing up
+  s.unref()
   return { asked, settings: { on: true, service: 'other', base_url: `http://127.0.0.1:${(s.address() as AddressInfo).port}/v1`, model: 'made-up' }, end: () => { s.close(); s.closeAllConnections() } }
 }

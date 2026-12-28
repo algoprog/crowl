@@ -196,7 +196,7 @@ function Text({ w, ord, words }: { w: Whole; ord: number; words: string[] }) {
     </div>
   )
 }
-function Paragraphs({ text, words, code }: { text: string; words: string[]; code: boolean }) {
+export function Paragraphs({ text, words, code }: { text: string; words: string[]; code?: boolean }) {
   const mark = (s: string) => <Marked p={markWords(s, words)} />
   if (code) return <pre>{mark(text)}</pre>
   const parts = pieces(text)

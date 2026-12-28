@@ -8,6 +8,7 @@ import { after, before, test } from 'node:test'
 import type { Page } from '../drive'
 import { Crowler, type Hit, fill, press, put, until, wait } from './kit'
 import { model } from './model'
+import { naget } from './naget'
 
 const files = {
   'Harbour/crane plan.md': '# The new crane\n\nThe crane stands on the west pier. Its base needs forty bolts.\n',
@@ -42,7 +43,7 @@ const nothingWrong = async () => assert.equal(await p.run('document.querySelecto
 
 test('every part opens, and nothing in it goes wrong', async () => {
   const all = await p.run<string[]>('[...document.querySelectorAll("nav button")].map(b => b.innerText.trim())')
-  assert.equal(all.length, 15)
+  assert.equal(all.length, 16)
   for (const name of all) {
     await go(name)
     await p.until('document.querySelector(".in").innerText.trim().length > 40')
@@ -513,13 +514,39 @@ test('a language model is found, tried with its key, and labels what is there', 
   await nothingWrong()
 })
 
+test('web search is switched on, tried with a key, and given to an assistant', async () => {
+  const web = await naget(() => [{ title: 'Why the sky is blue', url: 'https://sky.example/', snippet: 'Light is scattered.' }])
+  try {
+    await c.api('/v1/settings', 'PATCH', { web: web.settings, assistants: { on: true } })
+    await go('Web search')
+    assert.ok(!/Your key/.test(await p.run('document.querySelector(".in").innerText')))
+    await press(p, 'Search the web with Naget')
+    await press(p, 'Fast', '.pick')
+    await fill(p, 'Key for Naget', 'made-up-key')
+    await press(p, 'Keep')
+    await p.until('/In your keychain/.test(document.querySelector(".in").innerText)')
+    await press(p, 'Try', '.ctl')
+    await p.until('/1 page found after [\\d.]+ seconds, the first on sky\\.example/.test(document.querySelector(".in").innerText)')
+    assert.deepEqual([web.asked[0]!.depth, web.asked[0]!.key], ['fast', 'Bearer made-up-key'])
+    await press(p, 'Let AI assistants search the web')
+    await keeps('all of it', k => k.web?.on === true && k.web.depth === 'fast' && k.web.key === 'naget' && k.assistants?.web === true)
+    await go('AI assistants')
+    assert.equal(await p.run('document.querySelector("[aria-label=\\"Let them search the web\\"]").ariaChecked'), 'true')
+    await nothingWrong()
+  } finally {
+    await c.api('/v1/settings', 'PATCH', { web: null, assistants: null })
+    web.end()
+  }
+})
+
 test('a short word looks up the web, and an action of one’s own runs', async () => {
-  await go('Own actions')
+  await go('Web search')
   await press(p, 'Start with Wikipedia')
   await p.until('document.querySelectorAll(".cat").length === 3')
   await c.type('w low water', '/Search Wikipedia for “low water”/.test(document.querySelector(".left")?.innerText)')
   await c.search.key('Enter')
   await until('the address', async () => c.noted.some(n => n[0] === 'address' && n[1] === 'https://en.wikipedia.org/w/index.php?search=low%20water'))
+  await go('Own actions')
   const out = join(c.at, 'copied')
   await p.run('[...document.querySelectorAll(".grp")].at(-1).querySelector("header button").click()')
   await p.until('document.querySelector(".act")')

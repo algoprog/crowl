@@ -16,6 +16,7 @@ const DID: Record<string, (what: string, found: number | null) => string> = {
   collections: () => 'asked which collections there are',
   set_collection: what => `set up the collection “${what}”`,
   remove_collection: what => `removed the collection “${what}”`,
+  search_web: (what, found) => `searched the web for “${what}”: ${found ? `${found.toLocaleString()} given` : 'nothing found'}`,
 }
 const TABS = Object.entries(GROUPS) as [Tab, string][]
 const tabOf = (name: string) => TABS.find(t => t[1] === name)![0]
@@ -28,7 +29,7 @@ export function Assistants() {
   useEffect(() => { look(); addEventListener('focus', look); return () => removeEventListener('focus', look) }, [look])
   useTold(useCallback((t: Told) => { if (t.what === 'assistants') look() }, [look]))
   if (!c || !all) return null
-  const { on, find, collections } = c.assistants
+  const { on, find, collections, web } = c.assistants
   const hook = (a: Assistant, to: 'connect' | 'disconnect') => {
     setBusy(a.id)
     void post<All>(`/v1/assistants/${a.id}`, { do: to }).then(s => { setAll(s); setFresh(to === 'connect' ? [...fresh, a.id] : fresh.filter(id => id !== a.id)) }, trouble).finally(() => setBusy(''))
@@ -41,6 +42,7 @@ export function Assistants() {
       <Group hint="Assistants such as Claude and Codex can use Crowler to find things on this computer and in your accounts. They can search, read what they find, look at its pictures, and find lines in your files. They change none of your things.">
         <Row name="Let AI assistants search with Crowler" hint="What an assistant reads here goes to whoever runs its model, as with everything you show it"><Toggle on={on} set={on => void set({ assistants: { on } })} label="Let AI assistants search with Crowler" /></Row>
         <Row name="Let them set up collections" hint="Ask one to put a folder or a website into a collection, and it does. It may also change and remove collections, but none of your files" dim={!on}><Toggle on={collections} set={collections => void set({ assistants: { collections } })} label="Let them set up collections" disabled={!on} /></Row>
+        <Row name="Let them search the web" hint={c.web.on ? 'With Naget, which then gets what they look for. Most assistants have a web search of their own' : 'This needs web search: switch it on under Web search'} dim={!on || !c.web.on}><Toggle on={web} set={web => void set({ assistants: { web } })} label="Let them search the web" disabled={!on || !c.web.on} /></Row>
       </Group>
       <Group title="On this computer" hint={all.here.length > 0 && 'Connecting adds Crowler to the tools in an assistant’s settings, and changes nothing else there.'}>
         {all.here.map(a => (

@@ -41,13 +41,13 @@ type Failed = (i64, String, Option<Value>);
 fn tools() -> Value {
     let kinds: Vec<&str> = Kind::ALL.iter().map(|k| k.id()).collect();
     let one = |name: &str, title: &str, about: &str, properties: Value, required: &[&str]| {
-        let changes = matches!(name, "set_collection" | "remove_collection");
+        let (changes, web) = (matches!(name, "set_collection" | "remove_collection"), name == "search_web");
         json!({
             "name": name,
             "title": title,
             "description": about,
             "inputSchema": {"type": "object", "properties": properties, "required": required, "additionalProperties": false},
-            "annotations": {"title": title, "readOnlyHint": !changes, "destructiveHint": changes, "idempotentHint": true, "openWorldHint": false},
+            "annotations": {"title": title, "readOnlyHint": !changes, "destructiveHint": changes, "idempotentHint": true, "openWorldHint": web},
         })
     };
     let names = |about: &str| json!({"type": "array", "items": {"type": "string"}, "description": about});
@@ -147,6 +147,16 @@ fn tools() -> Value {
             "Removes a collection. No file is touched, and what was in it stays among everything, but for files in folders that were read for it alone. Only when the user asks for it.",
             json!({"name": {"type": "string", "description": "The id or name of the collection."}}),
             &["name"],
+        ),
+        one(
+            "search_web",
+            "Search the web",
+            "Finds pages on the web with Naget, each with what it says about what you look for. For what the user's own things cannot say; for these there is `search`. What you look for is sent to naget.com, so put nothing in it from the user's things that they would not want to leave their computer. They have to allow it once in Crowler's settings; the answer says so when they have not.",
+            json!({
+                "query": {"type": "string", "description": "What to look for, as a question or in words. It may hold site:rust-lang.org, -site:example.com, after:2026-03-01 and before:2026-04-01."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 30, "default": 10, "description": "The most pages to give."},
+            }),
+            &["query"],
         ),
     ])
 }
@@ -380,7 +390,7 @@ mod tests {
         assert!(d["result"]["capabilities"]["tools"].is_object() && d["result"]["ttlMs"].is_u64() && d["result"]["cacheScope"] == "public");
         assert_eq!(d["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "crowler");
         let l = one(new("tools/list", json!({})));
-        assert_eq!(l["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), ["search", "read", "view", "grep", "sources", "collections", "set_collection", "remove_collection"]);
+        assert_eq!(l["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), ["search", "read", "view", "grep", "sources", "collections", "set_collection", "remove_collection", "search_web"]);
         let c = one(new("tools/call", json!({"name": "search", "arguments": {"query": "tides"}})));
         assert_eq!((&c["result"]["isError"], &c["result"]["resultType"]), (&json!(false), &json!("complete")));
         assert_eq!(serde_json::from_str::<Value>(c["result"]["content"][0]["text"].as_str().unwrap()).unwrap(), json!({"who": "tester", "tool": "search", "with": {"query": "tides"}}));
@@ -440,7 +450,7 @@ mod tests {
                 seen.fetch_add(1, Ordering::Relaxed);
             }
         }
-        assert_eq!(seen.into_inner(), 36);
+        assert_eq!(seen.into_inner(), 38);
         // the first 512 characters say it all
         assert!(INSTRUCTIONS.chars().count() < 2000 && INSTRUCTIONS.split("\n\n").next().unwrap().chars().count() <= 512, "{}", INSTRUCTIONS.split("\n\n").next().unwrap().chars().count());
     }

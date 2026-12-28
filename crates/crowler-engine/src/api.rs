@@ -42,6 +42,7 @@ use crate::lines::{self, Want};
 use crate::open::placed;
 use crate::llm::Message;
 use crate::same;
+use crate::web::{self, Wanted};
 
 type E = State<Arc<Engine>>;
 
@@ -171,6 +172,7 @@ fn for_the_user() -> Router<Arc<Engine>> {
         .route("/v1/apps/{id}", patch(switch))
         .route("/v1/events", get(events))
         .route("/v1/ask", post(ask))
+        .route("/v1/web", post(async |State(e): E, Json(w): Json<Wanted>| -> Got { Ok(Json(json!(web::search(&e, &w).await?))) }))
         .route("/v1/grep", post(async |State(e): E, Json(w): Json<Want>| -> Got { Ok(Json(json!(apart(move || lines::find(&e, &w)).await?))) }))
         .route("/v1/item/{id}/label", post(label))
         .route("/v1/item/{id}/page/{n}", get(page))
@@ -575,6 +577,7 @@ struct Key {
 async fn set_key(State(e): E, Path(name): Path<String>, Json(k): Json<Key>) -> Got {
     apart(move || {
         crate::keys::set(&name, k.key.trim())?;
+        e.lately.forget();
         if e.ix.config().meaning.api.key == name {
             e.set_meaning();
         }

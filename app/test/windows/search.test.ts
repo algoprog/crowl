@@ -3,6 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { model } from './model'
+import { naget } from './naget'
 import { Crowler, picture, press, until, wait } from './kit'
 
 const files = {
@@ -14,14 +15,19 @@ const files = {
   'Pictures/blue tiles.png': picture(200, 300, [30, 60, 170]),
   'Pictures/green field.png': picture(400, 160, [40, 140, 60]),
 }
-let c: Crowler, llm: Awaited<ReturnType<typeof model>>
+const pages = [
+  { title: 'Spring tides explained', url: 'https://www.tides.example/spring', filtered_snippet: '# Spring tides explained\n\nAt **full moon** the high water stands higher. ![a buoy](https://tides.example/buoy.png)\n\n- See [the tables](https://tides.example/tables) of the west pier.', date: '2026-03-14', date_source: 'published' },
+  { title: 'A pier in winter', url: 'https://piers.example/winter', snippet: 'Bread and miso for the crew.', date: '2026-11-02', date_source: 'crawled' },
+]
+let c: Crowler, llm: Awaited<ReturnType<typeof model>>, web: Awaited<ReturnType<typeof naget>>
 
 before(async () => {
   llm = await model(last => (last.startsWith('Which short questions') ? 'Who orders the bolts?\nWhen does the pier flood?' : last.includes('Last question:') ? 'When are the bolts for the crane ordered?' : 'The base needs **forty bolts** [1].'))
-  c = await Crowler.start({ files, settings: { llm: llm.settings } })
+  web = await naget(q => (q.includes('nothing') ? [] : q.includes('spent') ? 402 : pages))
+  c = await Crowler.start({ files, settings: { llm: llm.settings, web: web.settings } })
   await until('the files', async () => { const s = await c.api<{ kinds: { image?: number }; reading: boolean; waiting: { words: number } }>('/v1/status'); return s.kinds.image === 3 && !s.reading && s.waiting.words === 0 }, 60_000)
 })
-after(async () => { await c?.end(); llm?.end() })
+after(async () => { await c?.end(); llm?.end(); web?.end() })
 
 test('finds while one types, also by the beginning of a word', async () => {
   await c.type('cra', 'document.querySelector(".left .row b")?.innerText === "crane plan.md"')
@@ -97,6 +103,87 @@ test('answers a question from the files, and names them', async () => {
   await c.search.until('!document.querySelector(".ans")')
 })
 
+test('the web is searched when the user says so, and only then', async () => {
+  const s = c.search, mod = process.platform === 'darwin' ? 'Meta' : 'Control'
+  const says = (what: string, t: string) => s.until(`document.querySelector(${JSON.stringify(what)})?.innerText.replace(/\\s+/g, " ").includes(${JSON.stringify(t)})`)
+  const queries = () => web.asked.map(a => a.query)
+  // shown again after a while it begins anew: a question is no longer one that follows those of before
+  await c.api('/v1/settings', 'PATCH', { look: { remember_seconds: 0 } })
+  await c.type('something else')
+  await until('a new beginning', async () => { await s.run('window.crowler.ask("search")'); await wait(150); return s.run('document.querySelector(".q input").value === ""') })
+  await c.api('/v1/settings', 'PATCH', { look: { remember_seconds: null } })
+  await c.type('high water', 'document.querySelector(".left .row b")?.innerText === "tide table.txt"')
+  await s.key('Enter', ['Alt'])
+  await says('.blank', 'Crowler can search the web, too')
+  await s.key('Enter')
+  await wait(200)
+  assert.deepEqual(queries(), [], 'before the user has allowed it, nobody is asked')
+  await press(s, 'Switch on web search')
+  await s.until('document.querySelectorAll(".left .row").length === 2')
+  assert.deepEqual([await c.rows(), queries(), web.asked[0]!.depth, web.asked[0]!.key], [['Spring tides explained', 'A pier in winter'], ['high water'], 'balanced', ''])
+  assert.match(await s.run('document.querySelector(".left .row").innerText'), /14 Mar|Mar 14|March/)
+  // what a page says is words: nothing in it is fetched, and no address in it can be clicked
+  await says('.prev .view', 'Spring tides explained At full moon the high water stands higher. • See the tables of the west pier.')
+  assert.equal(await s.run('document.querySelectorAll(".prev img, .prev a").length'), 0)
+  // the date when it was only read is not told as that of the page
+  await s.key('ArrowDown')
+  await says('.prev', 'Bread and miso for the crew. Where piers.example/winter')
+  assert.ok(!/Published/.test(await s.run('document.querySelector(".prev").innerText')))
+
+  // other words wait for the key, and a time is a new question
+  await s.type(' at the pier')
+  await says('.foot', 'Search')
+  await wait(400)
+  assert.deepEqual(queries(), ['high water'])
+  await s.key('Enter')
+  await until('the second question', async () => queries()[1] === 'high water at the pier')
+  await s.until('document.querySelector(".left .row.on b")?.textContent === "Spring tides explained"')
+  await press(s, 'Any time', '.narrow')
+  await press(s, 'Last 30 days', '.narrower')
+  await until('the third', async () => web.asked[2]?.freshness?.after && !web.asked[2].freshness.before)
+  await s.until('document.querySelector(".left .row")')
+  await s.key('c', [mod, 'Shift'])
+  await until('its address', async () => c.noted.some(n => n[0] === 'copy' && n[1] === 'https://www.tides.example/spring'))
+  await s.key('Enter')
+  await until('the page', async () => c.noted.some(n => n[0] === 'address' && n[1] === 'https://www.tides.example/spring'))
+
+  // what one has that is like it, and an answer from both
+  await s.key('l', [mod])
+  await says('.field .chip', 'Like Spring tides explained')
+  await s.until('[...document.querySelectorAll(".left .row b")].some(b => b.textContent === "tide table.txt")')
+  await s.key('Escape')
+  await c.type('How many bolts does the crane need?')
+  await s.key('Enter', ['Alt'])
+  await s.until('document.querySelector(".left .row b")?.textContent === "Spring tides explained"')
+  const before = web.asked.length
+  await s.key('Tab')
+  await s.until('document.querySelector(".ans .next button")')
+  assert.equal(web.asked.length, before, 'the same question a moment ago is known')
+  assert.ok(await s.run('document.querySelector("button[aria-label=\\"Look on the web as well\\"]").ariaPressed === "true"'))
+  await says('.foot', 'The question went to naget.com, too')
+  assert.ok(llm.asked.some(m => JSON.stringify(m).includes('Spring tides explained (web page, tides.example, 2026-03-14)')))
+  // a follow-up: the web is told what was typed, not what was answered
+  await s.run('document.querySelector(".q input").focus()')
+  await s.type('and when?')
+  await s.key('Enter')
+  await until('the web to be asked', async () => web.asked.length === before + 1)
+  await s.until('document.querySelectorAll(".ans section").length === 2 && document.querySelector(".ans .next button")')
+  const rewritten = llm.asked.map(m => String(m.at(-1)!.content)).filter(t => t.endsWith('Last question: and when?'))
+  assert.ok(rewritten.length === 2 && rewritten.some(t => t === 'Question: How many bolts does the crane need?\nLast question: and when?'), rewritten.join('\n---\n'))
+  await s.key('Escape')
+  await s.until('!document.querySelector(".ans")')
+
+  // nothing here, nothing there, and what goes wrong
+  await c.type('gooseberry nothing')
+  await press(s, 'Search the web')
+  await says('.blank', 'Nothing found on the web for “gooseberry nothing”')
+  await c.type('spent')
+  await s.key('Enter')
+  await says('.blank', 'The web could not be searched The free searches of today are used up')
+  await s.key('Escape')
+  await s.until('!document.querySelector(".field .chip")')
+})
+
 test('pins a result, and leaves out a file that is not wanted', async () => {
   const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
   await c.type('salt', 'document.querySelector(".left .row b")?.innerText === "bread.txt"')
@@ -111,6 +198,8 @@ test('pins a result, and leaves out a file that is not wanted', async () => {
   await c.search.type('leave out')
   await c.search.key('Enter')
   await until('it to be left out', async () => !(await c.find('miso')).length)
+  await c.api('/v1/settings', 'PATCH', { files: { skip: null } })
+  await until('it to be back', async () => (await c.find('miso')).length)
 })
 
 test('a result can be looked at, copied, dragged and compared', async () => {

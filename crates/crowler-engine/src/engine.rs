@@ -31,6 +31,7 @@ use crate::meaning::Meaning;
 use crate::models::{self, Fetching};
 use crate::pictures::Thumbs;
 use crate::versions::Versions;
+use crate::web::Lately;
 use crate::work::{self, Board, Lane, Shown, Sort, Watch};
 
 /// Heavy work waits this long after a search.
@@ -138,6 +139,8 @@ pub struct Engine {
     meaning: RwLock<Option<Arc<Meaning>>>,
     recent: Mutex<Recent>,
     pub gists: Mutex<Gists>,
+    /// What the web was asked last.
+    pub lately: Lately,
     /// Other apps that search with Crowler.
     pub guests: Guests,
     /// What AI assistants asked for.
@@ -240,6 +243,7 @@ impl Engine {
             meaning: RwLock::default(),
             recent: Mutex::default(),
             gists: Mutex::default(),
+            lately: Lately::default(),
             guests: Guests::new(dir.join("apps"), config),
             assistants: Asks::default(),
             greps: RwLock::new(greps),

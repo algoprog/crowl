@@ -107,6 +107,22 @@ export interface Whole { item: Item; group: Group; source_name: string; chunks: 
 
 export interface Cited { n: number; item: Item; group: Group; source_name: string; place: string[]; chunk: number; picture: boolean }
 
+/** A page of the web, as Naget found it. */
+export interface WebPage {
+  title: string
+  url: string
+  /** "docs.example.com" */
+  site: string
+  /** What it says about what was looked for, in Markdown. */
+  text: string
+  /** The day it was published, where that is known: "2026-03-14". */
+  date: string | null
+}
+/** `took` in milliseconds; 0: the same was asked just before. */
+export interface WebSeen { pages: WebPage[]; took: number; credits: string }
+/** A page that an answer may rest on. */
+export interface CitedPage { n: number; web: WebPage }
+
 export type Access = { state: 'absent' | 'ready' } | { state: 'needs'; what: string; how: string; settings: string | null }
 export type Sort = 'files' | 'browser' | 'pages' | 'app' | 'session' | 'site' | 'account' | 'own'
 export interface Source {
@@ -248,12 +264,15 @@ export interface Config {
   collections: Collection[]
   llm: Llm
   labels: { with: string; categories: Category[]; keywords: boolean; summary: boolean; kinds: string[] }
-  ask: Record<string, unknown>
+  /** `web`: answers look on the web as well. */
+  ask: { passages: number; pictures: number; follow_ups: boolean; instructions: string; web: boolean }
+  /** Searching the web with Naget. `depth`: "balanced" or "fast"; `key`: its name in the keychain. */
+  web: { on: boolean; depth: string; pages: number; key: string; base_url: string }
   actions: Action[]
   web_searches: WebSearch[]
   /** `find`: by tab, whether they may have what is in it. What is not named is open to them. `collections`: they may make,
-   * change and remove collections. */
-  assistants: { on: boolean; find: Record<string, boolean>; collections: boolean }
+   * change and remove collections. `web`: they may search the web, too. */
+  assistants: { on: boolean; find: Record<string, boolean>; collections: boolean; web: boolean }
   updates: { automatic: boolean }
 }
 /** A part of a settings change: objects are merged, `null` puts the default back. */

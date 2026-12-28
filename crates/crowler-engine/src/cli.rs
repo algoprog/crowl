@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use crowler_core::collections::{is_folder, shown};
+use crowler_core::rank::plain;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 
@@ -19,7 +20,9 @@ const HELP: &str = "Crowler finds what is on this computer and in your accounts.
                               in some: --collection work, --collection ~/Code/ferry, --collection . for this folder)
   crowler similar FILE        things like a file, wherever it lies, or like a result by its number (the same can be added)
   crowler grep PATTERN        lines in files, as ripgrep finds them, but sooner (`crowler grep --help`)
-  crowler ask QUESTION...     answer a question from your own things
+  crowler ask QUESTION...     answer a question from your own things (add --web to look on the web as well)
+  crowler web WORDS...        find pages on the web with Naget (add --json, --limit N). What you look for goes to
+                              naget.com, so it is off until you allow it: crowler set web.on true
   crowler show NUMBER         the text of a result
   crowler status              what is kept, and what is being read
   crowler sources             what can be read, and what is switched on
@@ -38,7 +41,7 @@ const HELP: &str = "Crowler finds what is on this computer and in your accounts.
   crowler serve               run without the app
 
 In the words: \"exact phrase\", -without, in:slack, in:work (a collection), in:~/Code (a folder), from:anna, type:pdf,
-before:2024-05, after:monday.";
+before:2024-05, after:monday. For the web: site:rust-lang.org, -site:example.com, before: and after:.";
 
 /// The running Crowler, as other programs reach it.
 pub struct Crowler {
@@ -122,7 +125,9 @@ pub fn run(dir: &Path, mut a: Vec<String>) -> Result<()> {
         return rt.block_on(collection(&Crowler::here(dir, web()?)?, a.split_off(1), raw));
     }
     let (limit, kind, source, within) = (take(&mut a, "--limit"), take(&mut a, "--kind"), take(&mut a, "--source"), places(take_all(&mut a, "--collection")));
+    let limit = limit.and_then(|l| l.parse::<usize>().ok());
     let what = a.remove(0);
+    let wide = what == "ask" && a.iter().position(|x| x == "--web").map(|i| a.remove(i)).is_some();
     let words = a.join(" ");
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     if matches!(what.as_str(), "connect" | "disconnect") {
@@ -133,7 +138,7 @@ pub fn run(dir: &Path, mut a: Vec<String>) -> Result<()> {
         match what.as_str() {
             "search" | "find" | "similar" => {
                 let list = |s: &Option<String>| s.as_deref().unwrap_or("").split(',').filter(|x| !x.is_empty()).map(String::from).collect::<Vec<_>>();
-                let mut with = json!({"limit": limit.and_then(|l| l.parse::<usize>().ok()).unwrap_or(10), "filter": {"kinds": list(&kind), "sources": list(&source), "collections": within}});
+                let mut with = json!({"limit": limit.unwrap_or(10), "filter": {"kinds": list(&kind), "sources": list(&source), "collections": within}});
                 let v = if what == "similar" {
                     // a number is that of a result, unless a file here is called so
                     match words.parse::<u32>() {
@@ -147,7 +152,11 @@ pub fn run(dir: &Path, mut a: Vec<String>) -> Result<()> {
                 };
                 if raw { println!("{}", serde_json::to_string_pretty(&v)?) } else { results(&v) }
             }
-            "ask" => answer(&ask, &words).await?,
+            "ask" => answer(&ask, &words, wide).await?,
+            "web" => {
+                let v = ask.post("/v1/web", json!({"text": words, "limit": limit})).await?;
+                if raw { println!("{}", serde_json::to_string_pretty(&v)?) } else { pages(&v) }
+            }
             "show" => {
                 let v = ask.get(&format!("/v1/item/{words}")).await?;
                 if raw {
@@ -346,8 +355,24 @@ fn results(v: &Value) {
     }
 }
 
-async fn answer(ask: &Crowler, question: &str) -> Result<()> {
-    let a = ask.web.post(format!("{}/v1/ask", ask.base)).bearer_auth(&ask.token).json(&json!({"question": question})).send().await.context("Crowler does not answer. Open the Crowler app, then try again.")?;
+fn pages(v: &Value) {
+    let colour = std::io::stdout().is_terminal();
+    let paint = |s: &str, code: &str| if colour { format!("\x1b[{code}m{s}\x1b[0m") } else { s.to_string() };
+    let all = v["pages"].as_array().cloned().unwrap_or_default();
+    if all.is_empty() {
+        println!("Nothing found.");
+    }
+    for p in &all {
+        let said = |k: &str| p[k].as_str().unwrap_or("");
+        println!("{}\n    {}", paint(said("title"), "1"), paint(&[said("url"), said("date")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "), "2"));
+        let text = plain(said("text")).replace("**", "");
+        let words: Vec<&str> = text.split_whitespace().collect();
+        println!("    {}{}", words[..words.len().min(40)].join(" "), if words.len() > 40 { " …" } else { "" });
+    }
+}
+
+async fn answer(ask: &Crowler, question: &str, web: bool) -> Result<()> {
+    let a = ask.web.post(format!("{}/v1/ask", ask.base)).bearer_auth(&ask.token).json(&json!({"question": question, "web": web.then_some(true)})).send().await.context("Crowler does not answer. Open the Crowler app, then try again.")?;
     let (mut s, mut rest, mut sources) = (a.bytes_stream(), String::new(), vec![]);
     while let Some(b) = s.next().await {
         rest.push_str(&String::from_utf8_lossy(&b?));
@@ -360,6 +385,9 @@ async fn answer(ask: &Crowler, question: &str) -> Result<()> {
             if let Some(all) = v["sources"].as_array() {
                 sources = all.clone();
             }
+            if let Some(n) = v["note"].as_str().filter(|n| !n.is_empty()) {
+                eprintln!("{n}\n");
+            }
             if let Some(t) = v["text"].as_str() {
                 print!("{t}");
                 std::io::stdout().flush()?;
@@ -368,7 +396,8 @@ async fn answer(ask: &Crowler, question: &str) -> Result<()> {
                 println!("\n");
                 for n in v["used"].as_array().into_iter().flatten().filter_map(Value::as_u64) {
                     if let Some(s) = sources.iter().find(|s| s["n"] == n) {
-                        println!("[{n}] {}  {}", s["item"]["title"].as_str().unwrap_or(""), s["item"]["open"].as_str().unwrap_or(""));
+                        let (of, at) = if s["web"].is_object() { ("web", "url") } else { ("item", "open") };
+                        println!("[{n}] {}  {}", s[of]["title"].as_str().unwrap_or(""), s[of][at].as_str().unwrap_or(""));
                     }
                 }
             }

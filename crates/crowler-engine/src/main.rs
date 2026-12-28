@@ -31,6 +31,7 @@ mod pages;
 mod pictures;
 mod swap;
 mod versions;
+mod web;
 mod work;
 
 use std::io::Read;

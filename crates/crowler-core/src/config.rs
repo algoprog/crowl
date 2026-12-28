@@ -46,6 +46,7 @@ settings! {
         llm: Llm = Llm::default(),
         labels: Labels = Labels::default(),
         ask: Ask = Ask::default(),
+        web: Web = Web::default(),
         assistants: Assistants = Assistants::default(),
         grep: Grep = Grep::default(),
         /// Own entries for the menu of a result, and own searches.
@@ -370,6 +371,22 @@ settings! {
         follow_ups: bool = true,
         /// Told to the language model with each question.
         instructions: String = String::new(),
+        /// Look on the web as well, once web search is on. Your question then goes to Naget, never what was found here.
+        web: bool = false,
+    }
+
+    /// Searching the web with Naget (naget.com). What you look for is sent there when you ask for it, and nothing else.
+    Web {
+        /// Nothing is sent there before this is on.
+        on: bool = false,
+        /// "balanced" also reads the best pages and picks what answers you, "fast" only looks into Naget's own index.
+        depth: String = "balanced".into(),
+        /// Pages to find.
+        pages: usize = 10,
+        /// Name of the key in the system's keychain. Without one there are a few free searches a day, which all in your
+        /// network share.
+        key: String = String::new(),
+        base_url: String = "https://naget.com/api".into(),
     }
 
     /// AI assistants on this computer that search with Crowler, such as Claude Code and Codex.
@@ -381,6 +398,8 @@ settings! {
         /// They may also make, change and remove collections, and so have Crowler read more folders in your home folder,
         /// and websites.
         collections: bool = false,
+        /// They may also search the web with Naget, once web search is on. What they look for goes there.
+        web: bool = false,
     }
 
     /// Finding lines in files, for `crowler grep` and AI assistants.

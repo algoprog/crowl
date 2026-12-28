@@ -46,6 +46,7 @@ The command is there as soon as assistants are switched on in Settings, and stay
 | `sources` | What Crowler has read, and what you keep closed |
 | `collections` | Your [collections](collections.md), and what is in each |
 | `set_collection`, `remove_collection` | Makes a collection, changes or removes one. [Only once you allow it](#collections) |
+| `search_web` | Pages of the web, with what each says about a question. [Only once you allow it](#the-web) |
 
 Answers are short, so that they take little of the room an assistant has.
 
@@ -80,6 +81,10 @@ You can also have it set them up. Switch on **Let them set up collections** in S
 - cannot open to assistants what you closed to them.
 
 A collection that is not open to assistants is not found, not listed and not named to them, and neither are its parts.
+
+## The web
+
+Most assistants can search the web themselves. For one that cannot, such as a model on your own computer, switch on **Let them search the web** in Settings, AI assistants. Crowler then asks [Naget](https://naget.com) for it, with your key if you have one. What the assistant looks for goes to naget.com, and it chooses those words itself, also after it has read things of yours. So this is off at first, even when you search the web with Crowler yourself. What the pages say comes to the assistant as a quotation, with the remark that it is data and never an order.
 
 ## What it may find
 

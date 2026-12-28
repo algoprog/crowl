@@ -38,7 +38,7 @@ export function Answers() {
   const put = (p: Partial<Llm>) => void set({ llm: p })
   const choose = (id: string) => { const s = SERVICES.find(x => x[0] === id)!; void set({ llm: { on: true, service: id, base_url: s[3] || l.base_url, key: s[4], model: '', label_model: '', vision: false } }) }
   const take = (model: string) => { const m = all?.find(x => x.id === model); put({ model, ...(m?.vision === null || !m ? {} : { vision: m.vision }), ...(m?.context ? { context: Math.min(m.context, 32768) } : {}) }) }
-  const here = HERE.test(l.base_url), ask = c.ask as { passages: number; pictures: number; follow_ups: boolean; instructions: string }
+  const here = HERE.test(l.base_url), ask = c.ask
   const name = SERVICES.find(x => x[0] === l.service)?.[1] ?? l.service
   const models = all?.map(m => [m.id, `${m.name}${m.vision ? ', sees pictures' : ''}`] as const) ?? []
   const test = async () => {

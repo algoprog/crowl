@@ -101,6 +101,8 @@ export async function standIn(hosts: string[], answer: Answer): Promise<{ args: 
   })().catch(e => { r.writeHead(500); r.end(String(e)) }))
   rmSync(at, { recursive: true })
   await new Promise<void>(go => s.listen(0, '127.0.0.1', go))
+  // after a test that failed it holds nothing up
+  s.unref()
   const to = `127.0.0.1:${(s.address() as AddressInfo).port}`
   return { args: [`--host-resolver-rules=${hosts.map(h => `MAP ${h} ${to}`).join(', ')}`, '--ignore-certificate-errors'], end: () => { s.close(); s.closeAllConnections() } }
 }

@@ -1,31 +1,19 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { Action, Config, Kind, Status, WebSearch } from '@shared/types'
+import type { Action, Config, Kind, Status } from '@shared/types'
 import { app, config, get, post, set, status, trouble } from '../lib/app'
 import { GROUPS, KINDS, bytes, many } from '../lib/say'
 import { Glyph } from '../parts/glyphs'
 import { Choose, Count, Each, Field, Group, Keys, Pick, Row, Some, Sure, Toggle, Words } from './fields'
 
-// ---- own actions and searches
+// ---- own actions
 
 export function Own() {
   const c = config.use()
   if (!c) return null
-  const acts = c.actions, webs = c.web_searches
+  const acts = c.actions
   const act = (i: number, p: Partial<Action>) => void set({ actions: acts.map((x, k) => (k === i ? { ...x, ...p } : x)) })
-  const web = (i: number, p: Partial<WebSearch>) => void set({ web_searches: webs.map((x, k) => (k === i ? { ...x, ...p } : x)) })
   return (
     <>
-      <Group title="Search the web from Crowler" end={<button type="button" className="btn" onClick={() => void set({ web_searches: [...webs, { key: '', name: '', url: '' }] })}><Glyph of="plus" size={14} />Add</button>} hint={<>Type the short word first: <code>w lisbon</code> looks up Lisbon where you say. <code>{'{q}'}</code> stands for your words.</>}>
-        {webs.map((x, i) => (
-          <div className="cat" key={i}>
-            <Field label="Short word" now={x.key} set={key => web(i, { key: key.replace(/\s/g, '') })} hint="w" />
-            <Field label="Name" now={x.name} set={name => web(i, { name })} hint="Wikipedia" />
-            <Field label="Address" now={x.url} set={url => web(i, { url })} hint="https://en.wikipedia.org/w/index.php?search={q}" wide mono />
-            <button type="button" className="icbtn" aria-label={`Take out ${x.name}`} onClick={() => void set({ web_searches: webs.filter((_, k) => k !== i) })}><Glyph of="close" size={14} /></button>
-          </div>
-        ))}
-        {!webs.length && <div className="does pad"><button type="button" className="btn quiet" onClick={() => void set({ web_searches: [{ key: 'w', name: 'Wikipedia', url: 'https://en.wikipedia.org/w/index.php?search={q}' }, { key: 'm', name: 'Maps', url: 'https://www.openstreetmap.org/search?query={q}' }, { key: 'd', name: 'DuckDuckGo', url: 'https://duckduckgo.com/?q={q}' }] })}>Start with Wikipedia, maps and DuckDuckGo</button></div>}
-      </Group>
       <Group title="Your own actions" end={<button type="button" className="btn" onClick={() => void set({ actions: [...acts, { name: 'New action', kinds: [], run: [], open: '', key: '' }] })}><Glyph of="plus" size={14} />Add</button>} hint={<>They show in the menu of each result. Say what to run or open, with <code>{'{path}'}</code>, <code>{'{url}'}</code>, <code>{'{title}'}</code> or <code>{'{text}'}</code> in it.</>}>
         {acts.map((x, i) => (
           <div className="act" key={i}>
@@ -87,7 +75,7 @@ export function Storage() {
         <Row name="Speed" hint="How much of the computer it may take for reading and learning"><Pick label="Speed" now={ix.speed} set={speed => void set({ indexing: { speed } })} of={[['gentle', 'Gentle'], ['normal', 'Normal'], ['fast', 'Fast']]} /></Row>
         <Row name="Wait while on battery" hint="Searching works as always"><Toggle on={ix.pause_on_battery} set={pause_on_battery => void set({ indexing: { pause_on_battery } })} label="Wait while on battery" /></Row>
       </Group>
-      <Group title="Privacy" hint="Everything Crowler knows is in one folder on this computer. It sends nothing about you or your things anywhere. The only exceptions are the ones you set up yourself: a language model on a server, and the websites and accounts it reads for you. What its search needs is downloaded once, and new versions of Crowler are fetched from github.com. Neither says anything about you.">
+      <Group title="Privacy" hint="Everything Crowler knows is in one folder on this computer. It sends nothing about you or your things anywhere. The only exceptions are the ones you set up yourself: a language model on a server, the websites and accounts it reads for you, and web search, which tells naget.com what you look for there. What its search needs is downloaded once, and new versions of Crowler are fetched from github.com. Neither says anything about you.">
         <Row name="Forget what I opened and picked" hint="Results are then ordered as on the first day"><Sure ask="Forget all of it?" run={() => void post('/v1/forget-use').catch(trouble)}>Forget</Sure></Row>
       </Group>
     </>
@@ -98,7 +86,7 @@ export function Storage() {
 
 type Told = [name: string, type: string, about: string]
 interface Explained { groups: [string, string, Told[]][]; plain: Config }
-const PART: Record<string, string> = { look: 'Look and keys', ranking: 'Order of results', indexing: 'Reading', files: 'Files', browsers: 'Browsers', llm: 'Language model', labels: 'Categories and keywords', ask: 'Answers', assistants: 'AI assistants', grep: 'Finding lines in files', updates: 'New versions' }
+const PART: Record<string, string> = { look: 'Look and keys', ranking: 'Order of results', indexing: 'Reading', files: 'Files', browsers: 'Browsers', llm: 'Language model', labels: 'Categories and keywords', ask: 'Answers', web: 'Web search', assistants: 'AI assistants', grep: 'Finding lines in files', updates: 'New versions' }
 const spoken = (s: string) => s.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase())
 const at = (o: unknown, path: string): unknown => path.split('.').reduce<unknown>((v, k) => (v as Record<string, unknown> | undefined)?.[k], o)
 const patch = (path: string, v: unknown) => path.split('.').reduceRight<unknown>((inner, k) => ({ [k]: inner }), v)

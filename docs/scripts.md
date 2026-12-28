@@ -24,6 +24,7 @@ crowler search 'in:slack from:anna after:monday "push messages"'
 crowler search tides --collection papers   # only in a collection of yours
 crowler search tides --collection .        # only in the folder you are in
 crowler ask "when do my tiles arrive?"
+crowler web borrow checker site:rust-lang.org   # pages of the web, once web search is switched on
 crowler show 12                    # the text of result number 12
 crowler similar offer.pdf          # what is most like this file, wherever it lies, or like a result by its number
 crowler grep -n 'fn \w+_poll' src   # lines in files, as ripgrep finds them, but sooner. The app need not run for it
@@ -62,7 +63,8 @@ for hit in ask("/v1/search", {"text": "kitchen tiles", "limit": 5, "filter": {"k
 | Request | What it does |
 |---|---|
 | `POST /v1/search` | `text`, `limit`, and a `filter` with any of `sources`, `collections`, `kinds`, `groups`, `exts`, `people`, `places`, `categories`, `after`, `before` (milliseconds), `pinned`, `looks`, and `without`: groups that are left out, such as `["mail"]` |
-| `POST /v1/ask` | `question`. The answer comes in pieces, each a line that begins with `data:` |
+| `POST /v1/ask` | `question`, and if you like a `filter` as in a search, and `web`: `true` looks on the web as well, `false` does not. For a question that follows another, `before` has the pairs of questions and answers so far, and `typed` the questions as they were typed: the web learns nothing but these. The answer comes in pieces, each a line that begins with `data:`. The first has the `sources`: an `item` of yours or a page of the `web` each. If the web could not be searched, a `note` there says why |
+| `POST /v1/web` | Pages of the web, found with [Naget](https://naget.com): `text`, and if you like `limit` (at most 100), `after` and `before` (milliseconds). In the text, `site:rust-lang.org`, `-site:example.com`, `after:2026-03` and `before:` hold, too. Each page has its `title`, `url`, `site`, `date`, and in `text` what it says about what you looked for. The text goes to naget.com, so this answers only once `web.on` is set |
 | `GET /v1/item/12` | One item with its text |
 | `POST /v1/grep` | Lines in files of any folder, as [`crowler grep`](agents.md#grep-for-coding-agents) finds them: `pattern` and `path` (a whole path), and if you like `glob` and `type` (one or a list), `ignore_case`, `literal`, `word`, `multiline`, `hidden`, `ignored`, `before`, `after`, `output` (`lines`, `files` or `count`), `limit` (100, at most 10,000) and `skip` |
 | `GET /v1/sources` | What is read, and how far it is |

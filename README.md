@@ -34,6 +34,7 @@
 - **Collections.** Put folders, apps and websites that belong together into a [collection](docs/collections.md), with settings of its own, and search in it alone. One can be a part of another, and each of your folders is one by itself. A thing may be in several of them and is still kept only once.
 - **It keeps up by itself.** New and changed things come in within seconds or minutes, while your computer has nothing better to do. Crowler starts when you log in, and updates itself.
 - **Ask it.** With a language model of your choice (Ollama, vLLM, OpenAI, OpenRouter, or any server that speaks OpenAI's language) Crowler answers questions from what you have, says where each part comes from, and sorts and labels things. This is off until you set it up.
+- **The web, too, when you say so.** Press ⌥↩ (Alt+Enter), and what you typed is looked for on the web with [Naget](https://naget.com), in the same window. An answer can draw on your things and on the web at once. This is off until you switch it on, and nothing goes out while you type.
 - **For your AI assistants, too.** Claude, Codex, Copilot and others can [find your things with Crowler](docs/agents.md). A click connects them. They change none of your things, and your mail and messages stay closed to them until you open them.
 - **Yours to change.** The keys, the look, the order of results, what is read and what never is: all of it is in Settings, and in one file, `settings.json`. Your own scripts can [search it and hand it things](docs/scripts.md).
 - **A search engine for other apps, too.** An app on your computer can [have Crowler search its things](docs/apps.md). It gets an index to itself, and does not see yours.
@@ -46,7 +47,7 @@ Everything in these pictures is made up. The photos are [by others](docs/picture
 
 ## Your data
 
-Everything is read and kept on your computer. Nothing is read before you switch it on. Crowler only reads: it never changes, sends or deletes anything of yours. It talks to the services you connect, to the websites you name, and to the language model you set, if any. If you connect an AI assistant, what it finds goes to whoever runs its model. What its search by meaning needs is downloaded once, about 360 MB from huggingface.co, and that says nothing about you. Every few hours Crowler looks on github.com whether there is a new version, which you can switch off. There is no account and no tracking.
+Everything is read and kept on your computer. Nothing is read before you switch it on. Crowler only reads: it never changes, sends or deletes anything of yours. It talks to the services you connect, to the websites you name, and to the language model you set, if any. If you switch on web search, what you look for on the web goes to naget.com, and nothing from your things goes along. If you connect an AI assistant, what it finds goes to whoever runs its model. What its search by meaning needs is downloaded once, about 360 MB from huggingface.co, and that says nothing about you. Every few hours Crowler looks on github.com whether there is a new version, which you can switch off. There is no account and no tracking.
 
 ## Get it
 

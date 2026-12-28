@@ -43,8 +43,8 @@ export class Driven {
     throw new Error(`no window with ${name}\n${this.said}`)
   }
 
-  /** Until it has ended by itself. */
-  async gone(ms = 8000): Promise<boolean> {
+  /** Until it has ended by itself. Its engine is gone in a moment, but on a busy computer Electron waits long for its own helpers. */
+  async gone(ms = 25_000): Promise<boolean> {
     for (const t = Date.now(); Date.now() - t < ms; await wait(50)) if (this.#p.exitCode !== null || this.#p.signalCode) return true
     return false
   }
