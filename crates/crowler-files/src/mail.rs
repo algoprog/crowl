@@ -10,7 +10,7 @@ use mail_parser::{Message, MessageParser, MimeHeaders, PartType};
 
 use crate::Res;
 use crate::old::{filetime, u64_at, utf16};
-use crate::read::{Ctx, Read, Src, read_src};
+use crate::read::{Ctx, Going, Read, Src, read_src};
 use crate::text::Sections;
 
 pub(crate) fn one(src: &Src, cx: &Ctx, r: &mut Read) -> Res {
@@ -103,7 +103,7 @@ pub(crate) fn inner(bytes: &[u8], name: &str, mime: &str, cx: &Ctx, r: &mut Read
     if matches!(t.kind, crowler_core::Kind::Image | crowler_core::Kind::Audio | crowler_core::Kind::Video) || bytes.is_empty() {
         return;
     }
-    if let Ok(x) = read_src(&Src::Bytes(bytes), name, mime, cx.tools, cx.ix, cx.depth + 1) {
+    if let Ok(x) = read_src(&Src::Bytes(bytes), name, mime, cx.tools, cx.ix, cx.depth + 1, &Going::default()) {
         for p in x.parts {
             if let Part::Text { text, place } = p {
                 r.parts.push(Part::at(text, if place.is_empty() { name.to_string() } else { format!("{name}, {place}") }));

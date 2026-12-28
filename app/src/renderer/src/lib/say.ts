@@ -91,6 +91,9 @@ export function why(w: Why): string {
 /** How far Crowler is with fetching what it does not come with. */
 export const readying = ({ model: { download: d } }: Status) => (d.all ? `Getting ready, ${Math.floor(100 * d.done / d.all)}%` : 'Getting ready')
 
+/** What is still to be done with what has come in. Nothing when all is. */
+export const toCome = ({ waiting: w }: Status) => (w.vectors > 0 ? `${many(w.vectors, 'passage')} still to learn` : w.pictures > 0 ? `${many(w.pictures, 'picture')} still to look through for words` : '')
+
 /** The passage's place in words of the window: "page 3" of twelve. */
 export const pageOf = (place: string) => { const n = /\bpage (\d+)\b/i.exec(place)?.[1]; return n ? Number(n) : null }
 

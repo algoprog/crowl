@@ -1320,7 +1320,7 @@ fn text_blocks(lines: Vec<Line>, out: &mut Vec<Block>) {
 // ---- The document
 
 /// A page after it was read: its number, its size and what is on it.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Laid {
     pub page: u32,
     pub high: f32,

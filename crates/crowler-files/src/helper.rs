@@ -6,7 +6,7 @@ use std::io::{BufReader, BufWriter, Read as _, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::time::{Duration, Instant};
 
@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::Res;
-use crate::picture::Line;
+use crate::picture::{Line, Of, Seen};
 use crate::read::{Ctx, Read, Src, Trouble};
 use crate::tools::{Limits, Tools};
 use crate::video::Film;
@@ -60,6 +60,8 @@ struct Ask {
     film: Option<usize>,
     /// What a film shows at a time, in milliseconds, and the most pixels.
     frame: Option<(u32, u32)>,
+    /// Not the picture is wanted but the words in it: in these parts of it, or in all of it.
+    said: Option<Vec<[f32; 4]>>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -78,6 +80,7 @@ struct Told {
     size: Option<(u32, u32)>,
     marks: Option<(Vec<[f32; 4]>, bool)>,
     words: Option<Vec<Line>>,
+    said: Option<Vec<Seen>>,
     film: Option<Film>,
     failed: Option<String>,
     /// The helper may not open the file.
@@ -178,13 +181,49 @@ impl Worker {
 /// same moment.
 const SHOWING: u32 = 4;
 
+/// No more than so many do something at the same time. The others wait for their turn.
+#[derive(Default)]
+struct Turns {
+    taken: Mutex<u32>,
+    free: Condvar,
+}
+
+/// One of them, until it is dropped.
+struct Turn<'a>(&'a Turns);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        *self.0.taken.lock() -= 1;
+        self.0.free.notify_all();
+    }
+}
+
+impl Turns {
+    /// Waits for a turn. How many there are is asked each time one is free.
+    fn take(&self, most: impl Fn() -> u32) -> Turn<'_> {
+        let mut n = self.taken.lock();
+        while *n >= most().max(1) {
+            self.free.wait(&mut n);
+        }
+        *n += 1;
+        Turn(self)
+    }
+}
+
 /// Helpers waiting for work. There are as many as files are read at once, and a few for what somebody waits for.
 #[derive(Default)]
 pub(crate) struct Pool {
     idle: Mutex<Vec<Worker>>,
-    showing: Mutex<u32>,
-    shown: Condvar,
+    showing: Turns,
+    /// Those that read the words in pictures for the index, of all files together.
+    reading: Turns,
+    /// The words of a picture were read since the app started.
+    reads: AtomicBool,
 }
+
+/// The first picture that a program has read on a new macOS (27) can take minutes: the system gets its models ready for
+/// it. Ended before that, a helper would leave the next one to begin all over.
+const FIRST: Duration = Duration::from_secs(5 * 60);
 
 impl Pool {
     /// The one of this pace that worked last.
@@ -196,23 +235,6 @@ impl Pool {
         drop(all);
         drop(late);
         one
-    }
-
-    /// Waits for a turn to have a picture made, and holds it until what is given back is dropped.
-    fn turn(&self) -> impl Drop + '_ {
-        struct Turn<'a>(&'a Pool);
-        impl Drop for Turn<'_> {
-            fn drop(&mut self) {
-                *self.0.showing.lock() -= 1;
-                self.0.shown.notify_one();
-            }
-        }
-        let mut n = self.showing.lock();
-        while *n >= SHOWING {
-            self.shown.wait(&mut n);
-        }
-        *n += 1;
-        Turn(self)
     }
 
     fn ask(&self, ask: &Ask, body: &[u8], tools: &Tools) -> Res<(Told, Vec<u8>)> {
@@ -227,7 +249,8 @@ impl Pool {
                 Some(w) => w,
                 None => Worker::start(&ask.ix.speed, open, tools)?,
             };
-            let wait = tools.patience() + Duration::from_secs(5);
+            let first = cfg!(target_os = "macos") && (ask.said.is_some() || ask.words.is_some()) && !self.reads.load(Ordering::Relaxed);
+            let wait = if first { tools.patience().max(FIRST) } else { tools.patience() + Duration::from_secs(5) };
             let told = std::thread::scope(|s| {
                 let Worker { to, from, child, .. } = &mut w;
                 // more than fits in the pipe is handed over beside, or one that never reads would hold us up
@@ -244,6 +267,9 @@ impl Pool {
             });
             match told {
                 Ok(t) => {
+                    if t.0.said.is_some() || t.0.words.is_some() {
+                        self.reads.store(true, Ordering::Relaxed);
+                    }
                     (w.used, w.since) = (w.used + 1, Instant::now());
                     // a new one now and then, so that what libraries forget to give back does not add up
                     if w.used < 2000 {
@@ -261,7 +287,7 @@ impl Pool {
 
     fn about(src: &Src, name: &str, mime: &str, tools: &Tools, ix: &Indexing, depth: u32) -> Ask {
         let path = src.path().and_then(Path::to_str).map(String::from);
-        Ask { name: name.into(), mime: mime.into(), path, held: false, ix: ix.clone(), limits: tools.limits.clone(), pdfium: tools.pdfium.clone(), depth, picture: None, page: None, marks: None, words: None, letters: None, film: None, frame: None }
+        Ask { name: name.into(), mime: mime.into(), path, held: false, ix: ix.clone(), limits: tools.limits.clone(), pdfium: tools.pdfium.clone(), depth, picture: None, page: None, marks: None, words: None, letters: None, film: None, frame: None, said: None }
     }
 
     /// Asks about a file. The helper opens it itself, unless it is only in memory or the system does not let it: what
@@ -303,7 +329,7 @@ impl Pool {
 
     /// What the helper draws or opens, as pixels.
     fn drawn(&self, src: &Src, ask: Ask, tools: &Tools) -> Res<RgbImage> {
-        let _turn = (ask.ix.speed == NOW).then(|| self.turn());
+        let _turn = (ask.ix.speed == NOW).then(|| self.showing.take(|| SHOWING));
         let (t, body) = if ask.frame.is_some() { self.ask_of_film(src, ask, tools)? } else { self.ask_of(src, ask, tools)? };
         match (t.size, t.failed) {
             (Some((w, h)), None) => RgbImage::from_raw(w, h, body).context("no picture"),
@@ -331,9 +357,37 @@ impl Pool {
         }
     }
 
+    /// To be asked for the words in a picture, in its turn.
+    fn to_read(&self, src: &Src, pace: &str, tools: &Tools) -> (Ask, Option<Turn<'_>>) {
+        // (the first one alone, while the system may still get ready for it)
+        let first = || cfg!(target_os = "macos") && !self.reads.load(Ordering::Relaxed);
+        let turn = (pace != NOW).then(|| self.reading.take(|| if first() { 1 } else { tools.pictures_at_once(pace) }));
+        let mut ask = Ask { letters: tools.letters.clone(), ..Pool::part(src, "", pace, tools) };
+        if pace != NOW {
+            // several pictures at once by one thread each are read sooner than one after the other by several
+            ask.limits.threads = 1;
+        }
+        (ask, turn)
+    }
+
+    /// What is said in a picture, or in these parts of it.
+    pub fn said(&self, src: &Src, of: Of, parts: &[[f32; 4]], pace: &str, tools: &Tools) -> Res<Vec<Seen>> {
+        let (ask, _turn) = self.to_read(src, pace, tools);
+        let ask = Ask { said: Some(parts.to_vec()), ..ask };
+        let (t, _) = match of {
+            Of::Picture => self.ask_of(src, Ask { picture: Some(crate::picture::FINE), ..ask }, tools)?,
+            Of::Page(n) => self.ask_of(src, Ask { page: Some((n, crate::picture::FINE)), ..ask }, tools)?,
+            Of::Moment(at, most) => self.ask_of_film(src, Ask { frame: Some((at, most)), ..ask }, tools)?,
+        };
+        match (t.said, t.failed) {
+            (Some(s), None) => Ok(s),
+            (_, why) => bail!("{}", why.unwrap_or_else(|| "the picture could not be read".into())),
+        }
+    }
+
     pub fn words(&self, img: &RgbImage, pace: &str, tools: &Tools) -> Res<Vec<Line>> {
-        let ask = Ask { words: Some(img.dimensions()), letters: tools.letters.clone(), ..Pool::part(&Src::Bytes(&[]), "", pace, tools) };
-        let (t, _) = self.ask(&ask, img.as_raw(), tools)?;
+        let (ask, _turn) = self.to_read(&Src::Bytes(&[]), pace, tools);
+        let (t, _) = self.ask(&Ask { words: Some(img.dimensions()), ..ask }, img.as_raw(), tools)?;
         match (t.words, t.failed) {
             (Some(w), None) => Ok(w),
             (_, why) => bail!("{}", why.unwrap_or_else(|| "the picture could not be read".into())),
@@ -383,7 +437,7 @@ impl Told {
                 Piece::Picture(media, place, words, page) => Part::Picture { media, place, words, page },
             })
             .collect();
-        Read { kind: self.kind, mime: self.mime, title: self.title, author: self.author, people: self.people, created: self.created, parts, extra: self.extra, keep, warning: self.warning, scans: self.scans }
+        Read { kind: self.kind, mime: self.mime, title: self.title, author: self.author, people: self.people, created: self.created, parts, extra: self.extra, keep, warning: self.warning, scans: self.scans, more: None }
     }
 }
 
@@ -465,11 +519,17 @@ fn answer(ask: &Ask, body: &[u8]) -> (Told, Vec<Vec<u8>>) {
         };
     }
     let picture = match (ask.page, ask.picture, ask.frame) {
-        (Some((n, most)), _, _) => Some(crate::pdf::draw(&src, n, most, &tools)),
+        (Some((n, most)), _, _) => Some(crate::pages::draw(&src, n, most, &tools)),
         (_, Some(most), _) => Some(crate::picture::open_here(&src, most)),
         (_, _, Some((at, most))) => Some(film(&src).and_then(|p| crate::video::frame_here(&p, at, most))),
         _ => None,
     };
+    if let (Some(p), Some(parts)) = (&picture, &ask.said) {
+        return match p.as_ref().map_err(|e| anyhow::anyhow!("{e}")).and_then(|i| crate::picture::said_here(i, parts, &tools)) {
+            Ok(s) => (Told { said: Some(s), ..Default::default() }, vec![]),
+            Err(e) => (Told { failed: Some(e.to_string()), ..Default::default() }, vec![]),
+        };
+    }
     if let Some(p) = picture {
         return match p {
             Ok(i) => (Told { size: Some(i.dimensions()), ..Default::default() }, vec![i.into_raw()]),
@@ -477,7 +537,7 @@ fn answer(ask: &Ask, body: &[u8]) -> (Told, Vec<Vec<u8>>) {
         };
     }
     if let Some((n, words)) = &ask.marks {
-        return match crate::pdf::find(&src, *n, words, &tools) {
+        return match crate::pages::find(&src, *n, words, &tools) {
             Ok(m) => (Told { marks: Some(m), ..Default::default() }, vec![]),
             Err(e) => (Told { failed: Some(e.to_string()), ..Default::default() }, vec![]),
         };

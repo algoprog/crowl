@@ -724,18 +724,20 @@ fn found(c: &Ctx, at: &Url, r: Read, before: &Row1, out: Option<&mut dyn Sink>) 
     let has_shot = r.shot.is_some() && out.is_some();
     let (mut kept, mut names, mut shows) = (0, vec![], vec![]);
     if let Some(out) = out {
-        let mut keep = |s: &pictures::Small| {
+        let mut keep = |s: &pictures::Small, read: bool| {
             kept += 1;
-            out.keep(&format!("{}/{}", c.site.id, s.name()), &s.webp)
+            let name = format!("{}/{}", c.site.id, s.name());
+            if read { out.keep_read(&name, &s.webp) } else { out.keep(&name, &s.webp) }
         };
         if let Some(s) = &r.shot {
-            f.parts.push(Part::Picture { media: keep(s)?, place: String::new(), words: p.title.clone(), page: true });
+            // (what stands on it is the text of the page)
+            f.parts.push(Part::Picture { media: keep(s, true)?, place: String::new(), words: p.title.clone(), page: true });
         }
         let mut seen = HashSet::new();
         for p in r.pictures {
             let media = match p.kept {
                 Ok(name) => Media::Kept(name),
-                Err(s) => keep(&s)?,
+                Err(s) => keep(&s, false)?,
             };
             if let Media::Kept(name) = &media
                 && p.id != 0

@@ -219,6 +219,22 @@ impl Board {
         }
     }
 
+    /// What changed while this one is read, once it is due: for a reader that sees to it in between. Nothing when all of it
+    /// is to be read again anyway.
+    pub fn changed(&self, id: &str) -> Vec<PathBuf> {
+        let mut s = self.slots.lock();
+        let Some(slot) = s.get_mut(id).filter(|s| !s.whole && !s.touched.is_empty() && s.due <= now()) else { return vec![] };
+        slot.due = NEVER;
+        std::mem::take(&mut slot.touched)
+    }
+    /// All of it is looked over again once this reading is done.
+    pub fn look_again(&self, id: &str) {
+        if let Some(slot) = self.slots.lock().get_mut(id) {
+            slot.whole = true;
+            slot.soon();
+        }
+    }
+
     /// Reading may go on, or has to stop: those who wait for their turn look again.
     pub fn wake(&self) {
         // held for a moment, so that nobody is between looking and waiting
@@ -367,6 +383,36 @@ mod tests {
         assert_eq!(after(Ok((vec![], 0)), None), 60);
         // it would come at once, or not for hours
         assert_eq!([fails(Some(0)), fails(Some(now() + 3 * HOUR))], [1, 180]);
+    }
+
+    #[test]
+    fn what_changes_during_a_reading_is_told_once_when_it_is_due() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let files = crowler_core::config::Files { folders: vec![root.to_string_lossy().into()], ..Default::default() };
+        let r = Arc::new(FilesReader::new(files, Default::default(), Arc::new(crowler_files::Tools::new(None, None))));
+        let job = |mark: &str| Job { id: "files".into(), name: "Files".into(), lane: Lane::Files, mark: mark.into(), every: HOUR, least: 0, roots: vec![root.clone()], what: What::Files(r.clone()) };
+        let b = Board::default();
+        b.set(vec![job("one")], |_| None);
+        let becomes = |whole: bool, due: Millis| {
+            let mut s = b.slots.lock();
+            let slot = s.get_mut("files").unwrap();
+            (slot.whole, slot.due) = (whole, due);
+        };
+        // it is being read
+        becomes(false, NEVER);
+        let new = root.join("new.txt");
+        b.touched(&new);
+        assert!(b.changed("files").is_empty(), "more of the same may come in");
+        becomes(false, now());
+        assert_eq!((b.changed("files"), b.changed("files"), b.shown("files").unwrap().due), (vec![new.clone()], vec![], None));
+        b.look_again("files");
+        assert!(b.slots.lock()["files"].whole && b.shown("files").unwrap().due.is_some());
+        // new settings have all of it read, and it stays due for that
+        becomes(false, NEVER);
+        b.touched(&new);
+        b.set(vec![job("two")], |_| None);
+        assert!(b.changed("files").is_empty() && b.shown("files").unwrap().due <= Some(now()));
     }
 }
 

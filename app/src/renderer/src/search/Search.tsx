@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { Collected, Folder, Group, Hit, Remark, Source, Told } from '@shared/types'
 import { api, app, away, config, engine, get, post, settled, status, trouble, troubles, update, useLook, useTold, wrong } from '../lib/app'
 import { EVERYTHING, calledShort, isFolder, laidOut } from '../lib/collections'
-import { type Does, GROUPS, day, is, isFile, keyOf, keys, many, named, pressed, readying } from '../lib/say'
+import { type Does, GROUPS, day, is, isFile, keyOf, keys, many, named, pressed, readying, toCome } from '../lib/say'
 import { Icon, Over } from '../parts/bits'
 import { Eyes, Glyph } from '../parts/glyphs'
 import { type Act, ActMenu, actsFor } from './Actions'
@@ -363,7 +363,7 @@ function Foot({ mode, n, took, half, picks, note, answered }: { mode: Mode; n: n
     : what ? <span className="busy"><i />{what}</span>
     : s?.model.download.running ? <span className="busy"><i />{readying(s)}</span>
     : picks ? <span>{many(n, 'result')} in {Math.max(1, Math.round(took))} ms</span>
-    : s && s.waiting.vectors > 0 ? <span className="busy"><i />{many(s.waiting.vectors, 'passage')} still to learn</span>
+    : s && toCome(s) ? <span className="busy"><i />{toCome(s)}</span>
     : newer ? <button type="button" className="link" onClick={() => void app.settings('about')}>{newer}</button>
     : <span>{s ? many(s.items, 'item') : ''}</span>
   const k = (d: Does, name: string) => <span><kbd>{keys(keyOf(d))}</kbd>{name}</span>

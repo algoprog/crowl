@@ -1,7 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import type { Guest, Kind, Source, Told } from '@shared/types'
 import { Kept, api, app, config, get, post, set, status, trouble, useTold } from '../lib/app'
-import { KINDS, ago, bytes, many, named, readying } from '../lib/say'
+import { KINDS, ago, bytes, many, named, readying, toCome } from '../lib/say'
 import { Icon } from '../parts/bits'
 import { Eyes, Glyph } from '../parts/glyphs'
 import { Bar, Choose, Count, Field, Group, Pick, Row, Some, Sure, Toggle, Words } from './fields'
@@ -142,13 +142,13 @@ export function Overview({ go }: { go: (part: string) => void }) {
   const s = useSources(), st = status.use()
   const on = s?.filter(x => x.on || x.items > 0) ?? []
   const off = s?.filter(x => !x.on && !x.items && x.access.state !== 'absent' && x.sort !== 'files' && x.id !== 'downloads') ?? []
-  const wait = st?.waiting.vectors ?? 0, part = st?.model
+  const wait = st ? toCome(st) : '', part = st?.model
   const now = !st || !part ? ''
     : st.hold === 'paused' ? 'Paused. What is there can be searched, nothing new comes in.'
     : st.reading ? 'Reading what is new.'
     : part.state === 'missing' ? `${part.download.error ? `Crowler is not quite ready: ${part.download.error} It tries again by itself.` : `${readying(st)}.`} Search by words works already.`
     : part.state === 'failed' ? `${part.error} Search by words works.`
-    : wait > 0 ? `${many(wait, 'passage')} still to learn${st.hold === 'battery' ? ', once the computer is plugged in' : ''}. Search by words works already.`
+    : wait ? `${wait}${st.hold === 'battery' ? ', once the computer is plugged in' : ''}. Search by words works already.`
     : 'All up to date.'
   return (
     <>
@@ -211,7 +211,7 @@ export function Files() {
       <Group title="What is read">
         <Row name="Kinds of files" under={<Some label="Kinds of files" now={f.kinds as Kind[]} set={kinds => void set({ files: { kinds } })} of={(['document', 'sheet', 'slides', 'code', 'image', 'video', 'audio', 'mail', 'file'] as const).map(k => [k, KINDS[k][1]] as const)} />} />
         <Row name="Programs" hint="So that you can open an app by typing its name"><Toggle on={f.apps} set={apps => void set({ files: { apps } })} label="Programs" /></Row>
-        <Row name="Words in pictures and scans" hint="Screenshots, photos of letters, scanned documents. Read on this computer"><Toggle on={ix.read_pictures} set={read_pictures => void set({ indexing: { read_pictures } })} label="Words in pictures and scans" /></Row>
+        <Row name="Words in pictures and scans" hint="Screenshots, photos of letters, scanned documents, also those in messages and notes. Read on this computer"><Toggle on={ix.read_pictures} set={read_pictures => void set({ indexing: { read_pictures } })} label="Words in pictures and scans" /></Row>
         <Row name="Key moments of videos" hint="Finds a video by a scene in it. At most this many of each; 0 for none"><Count now={ix.video_pictures} set={video_pictures => void set({ indexing: { video_pictures: Math.round(video_pictures) } })} label="Key moments of videos" max={100} unit="pictures" /></Row>
         <Row name="Look at pages as pictures" hint="Finds drawings, charts and forms by what they look like">
           <Pick label="Look at pages as pictures" now={ix.pages_as_pictures} set={pages_as_pictures => void set({ indexing: { pages_as_pictures } })} of={[['none', 'Never'], ['auto', 'Where it helps'], ['all', 'Every page']]} />

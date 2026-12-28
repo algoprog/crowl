@@ -314,7 +314,7 @@ fn collections_lie_in_each_other_and_each_folder_is_one() {
     assert!(y25["part_of"] == "taxes" && y25["path"] == "Taxes/2025", "{y25}");
     assert_eq!(e.post("/v1/collections", json!({"name": "taxes/Old", "folders": [at("Taxes/2024")]}))["part_of"], "taxes");
     e.post("/v1/collections", json!({"name": "Work"}));
-    e.until("the taxes", |e| find(json!(["taxes"])) == ["one.md", "one.txt", "two.md"] && settled(e));
+    e.until("the taxes", |e| find(json!(["taxes"])) == ["one.md", "one.txt", "two.md"] && find(json!(["old"])) == ["two.md"] && settled(e));
     assert_eq!((find(json!(["Taxes/2025"])), find(json!(["old"])), find(json!([])).len()), (vec!["one.txt".to_string()], vec!["two.md".to_string()], 7), "what is left out above is left out below, and what is apart is not among everything");
     let list = || e.get("/v1/collections").as_array().unwrap().iter().map(|c| format!("{} {}", c["path"].as_str().unwrap(), c["items"])).collect::<Vec<_>>();
     assert_eq!(list()[1..], ["Taxes 3", "Taxes/2025 1", "Taxes/Old 1", "Work 0"]);
@@ -1080,7 +1080,7 @@ fn learns_texts_and_pictures_without_pauses_and_leaves_code_and_logs_to_their_wo
     let e = Running::start(&d.path().join("data"));
     let done = |items: u32| move |e: &Running| {
         let s = e.get("/v1/status");
-        s["items"] == items && s["reading"] == false && s["waiting"] == json!({"vectors": 0, "words": 0})
+        s["items"] == items && s["reading"] == false && s["waiting"] == json!({"vectors": 0, "words": 0, "pictures": 0})
     };
     e.until("all files", done(810));
     // some thirty rounds, most of them after the last file came in
@@ -1121,7 +1121,7 @@ fn films_are_found_by_what_they_show_and_when_also_those_other_programs_keep() {
     // learning steps back while somebody searches, so it is not asked for that way
     let done = |items: u32| move |e: &Running| {
         let s = e.get("/v1/status");
-        s["items"] == items && s["waiting"] == json!({"vectors": 0, "words": 0})
+        s["items"] == items && s["waiting"] == json!({"vectors": 0, "words": 0, "pictures": 0})
     };
     e.until("the film", done(3));
     assert_eq!(e.titles("brest")[0], "Summer in Brest.mp4");
@@ -1151,6 +1151,56 @@ fn films_are_found_by_what_they_show_and_when_also_those_other_programs_keep() {
     let r = e.ask(&key, "POST", "/v1/search", Some(json!({"text": "grandma"}))).1;
     let i = e.ask(&key, "GET", &format!("/v1/item/{}", r["results"][0]["item"]["id"]), None).1;
     assert!(i["item"]["title"] == "Grandma sails" && moments(&i) == 0, "{i}");
+}
+
+/// The Mac can always read words in pictures. Elsewhere Crowler brings a reader along, and the reader of files has tests of
+/// its own.
+#[cfg(target_os = "macos")]
+#[test]
+fn pictures_that_other_programs_hand_in_are_found_by_the_words_in_them() {
+    const NOTICE: &[u8] = include_bytes!("../../crowler-files/tests/pictures/notice.png");
+    let (port, _asked, read) = pretend_and_note(&[]);
+    let d = folder(json!({
+        "meaning": {"with": "api", "api": {"base_url": format!("http://127.0.0.1:{port}/v1"), "model": "words", "pictures": true}},
+        "collections": [{"id": "unread", "name": "Unread", "settings": {"indexing": {"read_pictures": false}}}],
+    }));
+    let data = d.path().join("data");
+    let e = Running::start(&data);
+    let photo = |id: &str, text: &str, collections: Value| {
+        let name = format!("{id}.png");
+        json!({"keep": [{"name": name, "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, NOTICE)}], "items": [{"id": id, "kind": "message", "title": format!("Photo {id}"), "text": text, "parts": [{"picture": name, "text": "a photo"}], "collections": collections}]})
+    };
+    let done = |e: &Running| e.get("/v1/status")["waiting"] == json!({"vectors": 0, "words": 0, "pictures": 0});
+    let says = |e: &Running, id: &str| -> String {
+        let r = e.post("/v1/search", json!({"text": "photo", "filter": {"sources": ["chat"]}}));
+        let i = r["results"].as_array().unwrap().iter().find(|h| h["item"]["ext"] == id).unwrap()["item"]["id"].clone();
+        e.get(&format!("/v1/item/{i}"))["chunks"].as_array().unwrap().iter().filter(|c| c["picture"] == true).map(|c| c["text"].as_str().unwrap()).collect()
+    };
+    e.post("/v1/ingest/chat", photo("one", "Look what hangs there.", json!([])));
+    e.post("/v1/ingest/chat", photo("two", "The same once more.", json!(["unread"])));
+    e.until("the words in the first", |e| done(e) && says(e, "one").contains("Oliveira"));
+    assert_eq!(e.titles("tulips quay oliveira")[0], "Photo one");
+    assert!(says(&e, "one").starts_with("a photo\nNotice of the harbour master") && says(&e, "two") == "a photo", "{}", says(&e, "one"));
+    // it is learned once, with them
+    let learned = |what: &str| read.lock().unwrap().texts.iter().filter(|t| t.contains(what) && t.contains("a photo")).cloned().collect::<Vec<_>>();
+    assert!(learned("Photo one").len() == 1 && learned("Photo one")[0].contains("widow Oliveira"), "{:?}", learned("Photo one"));
+    // the message comes in again with another text: what is in the picture stays known
+    e.post("/v1/ingest/chat", photo("one", "Look what hangs at the quay.", json!([])));
+    assert!(says(&e, "one").contains("Oliveira"));
+    // the collection has its pictures read after all
+    assert_eq!(e.send("PATCH", "/v1/collections/unread", Some(json!({"settings": {"indexing": {"read_pictures": null}}}))).0, 200);
+    e.until("the words in the second", |e| done(e) && says(e, "two").contains("Oliveira"));
+
+    // what an app of its own hands in is read too, but nothing that it only names
+    let key = connect(&e, &data, "plants").1["key"].as_str().unwrap().to_string();
+    let named = d.path().join("notice.png");
+    std::fs::write(&named, NOTICE).unwrap();
+    let mut all = photo("three", "From the app.", json!([]));
+    all["items"].as_array_mut().unwrap().push(json!({"id": "four", "kind": "image", "title": "Only named", "url": named}));
+    assert_eq!(e.ask(&key, "POST", "/v1/ingest/all", Some(all)).0, 200);
+    let of_app = |text: &str| found(&e.ask(&key, "POST", "/v1/search", Some(json!({"text": text})))).iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    e.until("the app's", |_| e.ask(&key, "GET", "/v1/status", None).1["learning"] == 0 && of_app("oliveira").first().is_some_and(|f| f == "three"));
+    assert!(!e.ask(&key, "GET", "/v1/item/2", None).1.to_string().contains("Oliveira"));
 }
 
 /// In the place of Hugging Face: has one file, sends it in small pieces, and tells from where on it was asked for.

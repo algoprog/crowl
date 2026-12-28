@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crowler_core::config::Category;
+use crowler_core::config::{Category, Config};
 use crowler_core::index::Index;
 use crowler_core::store::Todo;
 use crowler_core::{Kind, Media, in_background, now, said};
@@ -17,6 +17,8 @@ use crate::pictures::Thumbs;
 const SECOND: Duration = Duration::from_secs(1);
 /// Pictures between two rounds of passages.
 const PICTURES: usize = 4;
+/// So many are read for their words before these are written down: some seconds.
+const TO_READ: u32 = 24;
 /// Items gone over at once, when it changed what is learned.
 const OVER: u32 = 500;
 /// The model is not loaded for each thing that comes in: a few of them wait this long for others. Until then they are
@@ -184,6 +186,61 @@ fn look(e: &Engine, m: &Meaning, ix: &Index, turn: u64, todo: Vec<Todo>) -> anyh
     })?;
     ix.embedded(turn, &made)?;
     Ok(made.len())
+}
+
+/// Reads the words in the pictures that did not come from files: those in messages and notes, of websites, in the photo
+/// library. (Files are read with theirs.)
+pub fn pictures(e: Arc<Engine>) {
+    in_background();
+    let mut seen = 0;
+    while !e.ending.is() {
+        if let Some(why) = e.hold() {
+            std::thread::sleep(if why == "searching" { Duration::from_millis(200) } else { SECOND });
+            continue;
+        }
+        let t = Instant::now();
+        let guests = e.guests.open();
+        let mut done = Ok(0);
+        for ix in [&e.ix].into_iter().chain(guests.iter().map(|g| &g.ix)) {
+            done = words_in_pictures(&e, ix);
+            if !matches!(done, Ok(0)) {
+                break;
+            }
+        }
+        drop(guests);
+        match done {
+            Ok(0) => e.bell.wait(&mut seen, 20 * SECOND),
+            Ok(_) => {
+                e.bell.ring();
+                e.tell_status();
+                std::thread::sleep(e.breath(t.elapsed()));
+            }
+            Err(err) => {
+                tracing::warn!("the words in pictures are not kept: {err:#}");
+                std::thread::sleep(60 * SECOND);
+            }
+        }
+    }
+}
+fn words_in_pictures(e: &Engine, ix: &Index) -> anyhow::Result<usize> {
+    let c = ix.config();
+    ix.store.read_pictures(&whose_pictures(&c), ix.store.source_of("files")?)?;
+    let todo = ix.store.to_read(TO_READ)?;
+    if todo.is_empty() {
+        return Ok(0);
+    }
+    let sources = ix.store.sources()?;
+    let wanted = |src: u16, set: u16| ix.config_for(sources.iter().find(|s| s.0 == src).map_or("", |s| &s.1), set).indexing.read_pictures;
+    let (some, others): (Vec<_>, Vec<_>) = todo.iter().partition(|(_, src, set, _)| wanted(*src, *set));
+    let words = crowler_files::words_of(&some.iter().map(|t| &t.3).collect::<Vec<_>>(), &ix.kept(), &c.indexing.speed, &e.tools);
+    ix.pictures_read(&some.iter().map(|t| t.0).zip(words.into_iter().map(Some)).chain(others.iter().map(|t| (t.0, None))).collect::<Vec<_>>())?;
+    Ok(todo.len())
+}
+/// Whose pictures are read for the words in them: a word that changes with the settings, and is empty when nobody's are. A
+/// collection may want it otherwise than the rest.
+fn whose_pictures(c: &Config) -> String {
+    let own: Vec<_> = c.collections.iter().filter_map(|x| Some((&x.id, &x.part_of, &x.sources, x.settings.get("indexing")?.get("read_pictures")?.as_bool()?))).collect();
+    if c.indexing.read_pictures || own.iter().any(|o| o.3) { serde_json::json!([c.indexing.read_pictures, own]).to_string() } else { String::new() }
 }
 
 /// Keeps the vectors quick to search where there are very many.

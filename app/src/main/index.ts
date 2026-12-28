@@ -204,7 +204,7 @@ function paint(): void {
   if (!tray) return
   const s = status
   const paused = s?.hold === 'paused'
-  const line = !s ? 'Starting' : paused ? 'Indexing is paused' : s.reading ? 'Reading…' : s.model.state === 'missing' ? 'Getting ready…' : s.waiting.vectors > 0 ? `${s.waiting.vectors.toLocaleString()} passages still to learn` : `${s.items.toLocaleString()} items, all up to date`
+  const line = !s ? 'Starting' : paused ? 'Indexing is paused' : s.reading ? 'Reading…' : s.model.state === 'missing' ? 'Getting ready…' : s.waiting.vectors > 0 ? `${s.waiting.vectors.toLocaleString()} passages still to learn` : s.waiting.pictures > 0 ? `${s.waiting.pictures.toLocaleString()} pictures still to look through` : `${s.items.toLocaleString()} items, all up to date`
   const pause = (minutes: number) => void engine.ask('POST', '/v1/pause', { minutes })
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Search', accelerator: config?.look.shortcut || undefined, registerAccelerator: false, click: () => search.show() },

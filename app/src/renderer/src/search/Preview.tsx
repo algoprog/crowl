@@ -56,7 +56,7 @@ function Body({ hit, w, words, small }: { hit: Shown; w: Whole | null; words: st
   if (i.kind === 'image') return <Picture i={i} most={1400} />
   if (i.kind === 'video') return w ? <Film w={w} hit={hit} strip={!small} /> : <div className="view" />
   if (i.kind === 'app' || i.kind === 'folder' || i.kind === 'file' && w && !w.chunks.some(c => c.text)) return <Plain i={i} hit={hit} />
-  if (/\.pdf$/i.test(i.open) && !noPage) return <Page i={i} start={pageOf(hit.place as string) ?? 1} words={words} none={() => setNoPage(true)} />
+  if (/\.(pdf|djvu?|tiff?)$/i.test(i.open) && !noPage) return <Page i={i} start={pageOf(hit.place as string) ?? 1} words={words} none={() => setNoPage(true)} />
   if (!w) return <div className="view" />
   if (i.kind === 'message') return <Chat w={w} ord={hit.ord ?? 0} words={words} />
   if (i.kind === 'session') return <Chat w={w} ord={hit.ord ?? 0} words={words} wide />

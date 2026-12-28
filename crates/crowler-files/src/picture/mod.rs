@@ -28,6 +28,10 @@ mod other;
 use other as here;
 
 mod own;
+mod tiff;
+
+use tiff::{From, Leaf};
+pub(crate) use tiff::leaves;
 
 /// Long side, in pixels, at which the words in a picture are read: an A4 page at 210 dots to the inch.
 pub(crate) const FINE: u32 = 2400;
@@ -55,6 +59,25 @@ pub struct Line {
     pub words: Vec<[f32; 2]>,
 }
 
+/// Where the words are that are wanted.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Of {
+    /// In a picture.
+    Picture,
+    /// On a page of a document, from 1.
+    Page(u32),
+    /// In what a film shows at this time, in milliseconds, made no larger than so many pixels.
+    Moment(u32, u32),
+}
+
+/// What was read in a picture, or in a part of one: its lines, how large it was, and whether it is a page.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Seen {
+    pub lines: Vec<Line>,
+    pub size: (u32, u32),
+    pub page: bool,
+}
+
 /// What a picture says of itself.
 #[derive(Default, Debug, PartialEq)]
 pub(crate) struct Facts {
@@ -69,7 +92,7 @@ pub(crate) struct Facts {
 /// A picture, or a page of a PDF: upright, on white where it is see-through, its long side no larger than `most`.
 pub fn look(media: &Media, kept_dir: &Path, most: u32, tools: &Tools) -> Res<RgbImage> {
     match media {
-        Media::PdfPage(p, n) => crate::pdf::page(&Src::file(p.as_ref())?, *n, most, NOW, tools),
+        Media::PdfPage(p, n) => crate::pages::page(&Src::file(p.as_ref())?, *n, most, NOW, tools),
         Media::Moment(p, at) => crate::video::frame(&Src::file(p.as_ref())?, *at, most, NOW, tools),
         Media::File(p) => open(&Src::file(p.as_ref())?, most, NOW, tools),
         Media::Kept(name) => open(&Src::file(&kept(kept_dir, name)?)?, most, NOW, tools),
@@ -83,7 +106,12 @@ pub(crate) fn open(src: &Src, most: u32, pace: &str, tools: &Tools) -> Res<RgbIm
 
 /// The same in this process, whatever happens.
 pub(crate) fn open_here(src: &Src, most: u32) -> Res<RgbImage> {
-    here::open(src, most)
+    here::open(src, None, most)
+}
+
+/// One page of a TIFF with several.
+pub(crate) fn open_page(src: &Src, page: Leaf, most: u32) -> Res<RgbImage> {
+    here::open(src, Some(page), most)
 }
 
 /// How closely pictures that are kept follow the first one, 0 to 100: the index has to stay small, and small print
@@ -136,6 +164,53 @@ pub(crate) fn lines_in(img: &RgbImage, pace: &str, tools: &Tools) -> Res<Vec<Lin
     if tools.helper.is_some() { tools.pool.words(img, pace, tools) } else { words_here(img, tools) }
 }
 
+/// What is said in a picture, a page or a film, or in these parts of it (left, top, right, bottom, 0 to 1), at the speed set
+/// for reading. It is opened and read in the same place, the helper when there is one: a page is 17 MB of pixels.
+pub(crate) fn said_in(src: &Src, of: Of, parts: &[[f32; 4]], pace: &str, tools: &Tools) -> Res<Vec<Seen>> {
+    if tools.helper.is_some() {
+        return tools.pool.said(src, of, parts, pace, tools);
+    }
+    let img = match of {
+        Of::Picture => open_here(src, FINE)?,
+        Of::Page(n) => crate::pages::draw(src, n, FINE, tools)?,
+        Of::Moment(at, most) => crate::video::frame_here(src.path().context("no film")?, at, most)?,
+    };
+    said_here(&img, parts, tools)
+}
+
+pub(crate) fn said_here(img: &RgbImage, parts: &[[f32; 4]], tools: &Tools) -> Res<Vec<Seen>> {
+    let read = |img: &RgbImage| Seen { lines: if img.width().min(img.height()) < 12 { vec![] } else { words_here(img, tools).unwrap_or_default() }, size: img.dimensions(), page: looks_like_page(img) };
+    if parts.is_empty() {
+        return Ok(vec![read(img)]);
+    }
+    let part = |[x0, y0, x1, y1]: &[f32; 4]| {
+        let ([x0, x1], [y0, y1]) = ([x0, x1].map(|x| (x * img.width() as f32) as u32), [y0, y1].map(|y| (y * img.height() as f32) as u32));
+        read(&image::imageops::crop_imm(img, x0, y0, x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1)).to_image())
+    };
+    Ok(parts.iter().map(part).collect())
+}
+
+/// So much is kept of what a picture says: a page full of small print.
+const SAYS: usize = 4000;
+
+/// The words in pictures that are no files of the user's, such as those in messages, as many of them read at the same
+/// time as fits this pace. Nothing for one that has none, or cannot be opened.
+pub fn words_of(all: &[&Media], kept_dir: &Path, pace: &str, tools: &Tools) -> Vec<String> {
+    let one = |m: &&Media| -> Res<String> {
+        let src = match m {
+            Media::File(p) => Src::file(p.as_ref())?,
+            Media::Kept(name) => Src::file(&kept(kept_dir, name)?)?,
+            _ => return Ok(String::new()),
+        };
+        let seen = said_in(&src, Of::Picture, &[], pace, tools)?.pop().context("no picture")?;
+        let sheet = seen.page;
+        let said = crowler_core::md::plain(&crate::read::text_of(seen, sheet, SAYS));
+        // a letter or two are a sign on a wall, or none at all
+        Ok(if said.chars().filter(|c| c.is_alphanumeric()).count() < 3 { String::new() } else { crate::read::shortened(&said, SAYS) })
+    };
+    crate::read::side_by_side(all, tools.pictures_at_once(pace), |m| catch_unwind(AssertUnwindSafe(|| one(m))).ok().and_then(Result::ok).unwrap_or_default())
+}
+
 /// Where Crowler's own reader of words is, when it is the one to use. It knows Latin letters and simplified Chinese ones.
 pub(crate) fn own_reader(folders: &[&Path]) -> Option<PathBuf> {
     let folder = folders.iter().map(|f| f.join("letters")).find(|f| own::FILES.iter().all(|n| f.join(n).is_file()))?;
@@ -172,7 +247,7 @@ const PHOTO: u32 = 1100;
 
 /// A page as it is kept.
 pub(crate) fn page_to_keep(src: &Src, n: u32, pace: &str, tools: &Tools) -> Res<Vec<u8>> {
-    encoded(&crate::pdf::page(src, n, PAGE, pace, tools)?)
+    encoded(&crate::pages::page(src, n, PAGE, pace, tools)?)
 }
 
 /// A picture as it is kept. What is only in the index should take little room there; its words have been read
@@ -237,6 +312,11 @@ pub(crate) fn worth_keeping(b: Vec<u8>) -> Option<Vec<u8>> {
 
 pub(crate) fn read(src: &Src, cx: &Ctx, r: &mut Read) -> Res {
     let f = here::facts(src)?;
+    // whether they are pages of a letter shows when the first one is looked at
+    let pages = leaves(src).len().min(cx.tools.limits.pages as usize) as u32;
+    if pages > 1 && cx.depth == 0 {
+        r.scans = (1..=pages).map(|n| (n, vec![])).collect();
+    }
     r.created = f.taken;
     r.note("width", f.width);
     r.note("height", f.height);

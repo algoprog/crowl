@@ -1,6 +1,7 @@
 //! Where readers hand in what they find: kept at once, with what is gone taken out at the end.
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -47,6 +48,8 @@ pub struct Intake<'a> {
     /// What is in other collections now.
     moved: Vec<(u32, u16)>,
     uses: Vec<(String, u32, Option<Millis>)>,
+    /// Pictures that were kept for items to come, and whose words are known already.
+    read: HashSet<String>,
     pub warnings: Vec<String>,
     pub skipped: u64,
     pub taken: u64,
@@ -61,7 +64,7 @@ impl<'a> Intake<'a> {
         let src = ix.source(id, name)?;
         let cursor = ix.store.cursor(src)?;
         let before = Instant::now() - Duration::from_secs(9);
-        Ok(Intake { e, ix, src, id, stop, scan: now(), cursor, new: vec![], letters: 0, written: before, lost: None, asked: None, same: vec![], seen: Seen::default(), stays: vec![], moved: vec![], uses: vec![], warnings: vec![], skipped: 0, taken: 0, told: before })
+        Ok(Intake { e, ix, src, id, stop, scan: now(), cursor, new: vec![], letters: 0, written: before, lost: None, asked: None, same: vec![], seen: Seen::default(), stays: vec![], moved: vec![], uses: vec![], read: HashSet::new(), warnings: vec![], skipped: 0, taken: 0, told: before })
     }
     /// The settings for something that is read now, by the collections it is in.
     fn settings(&self, collections: &[String]) -> Arc<Config> {
@@ -149,6 +152,14 @@ impl Sink for Intake<'_> {
     fn put(&mut self, mut item: Found) -> Result<()> {
         self.taken += 1;
         self.look_through(&mut item);
+        if self.id != "files" {
+            // an app that only searches with Crowler gets nothing read but what it handed in itself
+            let own = std::ptr::eq(self.ix, &self.e.ix);
+            let kept = |p: &Part| if let Part::Picture { media: Media::Kept(n), .. } = p { Some(n.clone()) } else { None };
+            let unread = |m: &Media| match m { Media::Kept(n) => !self.read.contains(n), Media::File(_) => own, _ => false };
+            item.to_read = item.parts.iter().filter_map(|p| if let Part::Picture { media, .. } = p { unread(media).then(|| media.code()) } else { None }).collect();
+            item.parts.iter().filter_map(kept).for_each(|n| _ = self.read.remove(&n));
+        }
         self.letters += item.parts.iter().map(|p| match p { Part::Text { text, .. } => text.len(), Part::Picture { words, .. } => words.len() }).sum::<usize>();
         self.new.push(item);
         if self.new.len() >= TOGETHER || self.letters >= LETTERS || self.written.elapsed() >= SOON { self.write() } else { Ok(()) }
@@ -230,6 +241,19 @@ impl Sink for Intake<'_> {
         std::fs::write(&new, bytes)?;
         std::fs::rename(&new, &at)?;
         Ok(Media::Kept(file))
+    }
+    fn changed(&mut self) -> Vec<PathBuf> {
+        if std::ptr::eq(self.ix, &self.e.ix) { self.e.board.changed(self.id) } else { vec![] }
+    }
+    fn look_again(&mut self) {
+        self.e.board.look_again(self.id);
+    }
+    fn keep_read(&mut self, name: &str, bytes: &[u8]) -> Result<Media> {
+        let m = self.keep(name, bytes)?;
+        if let Media::Kept(n) = &m {
+            self.read.insert(n.clone());
+        }
+        Ok(m)
     }
     fn stop(&self) -> bool {
         self.stop.load(Ordering::Relaxed) || self.lost.is_some() || self.e.ending.is()

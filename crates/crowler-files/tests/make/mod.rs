@@ -1,5 +1,5 @@
 //! Files made up for the tests: nothing here comes from a real person's computer.
-#![allow(dead_code)]
+#![allow(dead_code, unused_imports)]
 
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
@@ -9,6 +9,9 @@ use crowler_core::config::Indexing;
 use crowler_core::{Media, Part};
 use crowler_files::{Read, Tools, read_bytes};
 use image::RgbImage;
+
+mod tiff;
+pub use tiff::tiff;
 
 pub fn pdfium() -> Option<PathBuf> {
     let name = if cfg!(windows) { "bin/pdfium.dll" } else if cfg!(target_os = "macos") { "lib/libpdfium.dylib" } else { "lib/libpdfium.so" };
@@ -290,6 +293,36 @@ pub fn page_picture(size: (f32, f32), ink: Vec<Ink>, most: u32) -> Option<RgbIma
     let f = dir.path().join("a.pdf");
     std::fs::write(&f, pdf_of(size, "", "", &[ink])).unwrap();
     Some(crowler_files::look(&Media::PdfPage(f.to_string_lossy().into(), 1), dir.path(), most, &tools()).unwrap())
+}
+
+/// A page as a scanner gives it, with these lines on it.
+pub fn scanned(all: &[&str]) -> Option<RgbImage> {
+    page_picture((595.0, 842.0), lines(16.0, 90.0, all), 1600)
+}
+
+/// A PDF of scanned pages.
+pub fn scans(pages: &[RgbImage]) -> Vec<u8> {
+    pdf(&pages.iter().map(|p| vec![Ink::Photo(jpeg(p), p.width(), p.height(), [0.0, 0.0, 595.0, 842.0])]).collect::<Vec<_>>())
+}
+
+/// A DjVu of these pages, with the words of those that have any noted where they stand: all lines of a page alike.
+pub fn djvu(pages: &[(RgbImage, &[&str])], title: &str) -> Vec<u8> {
+    use djvu_rs::djvu_encode::PageEncoder;
+    use djvu_rs::metadata::DjVuMetadata;
+    use djvu_rs::text::{Rect, TextLayer, TextZone, TextZoneKind};
+    let one = |(img, said): &(RgbImage, &[&str])| {
+        let (w, h) = img.dimensions();
+        let mut bits = djvu_rs::Bitmap::new(w, h);
+        img.enumerate_pixels().filter(|p| p.2.0[0] < 128).for_each(|p| bits.set_black(p.0, p.1));
+        let line = |(i, l): (usize, &&str)| TextZone { kind: TextZoneKind::Line, rect: Rect { x: w / 8, y: h / 10 + i as u32 * h / 40, width: (l.len() as u32 * w / 90).max(1), height: h / 60 }, text: l.to_string(), children: vec![] };
+        let of = PageEncoder::from_bitmap(&bits).with_metadata(DjVuMetadata { title: Some(title.into()), author: Some("Ann Example".into()), ..Default::default() });
+        let text = said.join("\n");
+        let whole = TextZone { kind: TextZoneKind::Page, rect: Rect { x: 0, y: 0, width: w, height: h }, text: text.clone(), children: said.iter().enumerate().map(line).collect() };
+        if said.is_empty() { of } else { of.with_text_layer(TextLayer { text, zones: vec![whole] }) }.encode().unwrap()
+    };
+    let all: Vec<Vec<u8>> = pages.iter().map(one).collect();
+    // (one of several pages keeps no title that way)
+    if let [one] = &all[..] { one.clone() } else { djvu_rs::djvm::merge(&all.iter().map(Vec::as_slice).collect::<Vec<_>>()).unwrap() }
 }
 
 // ---- pictures

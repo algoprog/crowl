@@ -42,6 +42,7 @@ pub(crate) enum Form {
     Svg,
     Sound,
     Video,
+    Djvu,
     /// Found by name; what is in it is not read.
     Name,
 }
@@ -84,6 +85,7 @@ const TABLE: &[(&str, Type)] = &[
     ("ass ssa lrc", t(Form::Text(""), Kind::Document, "text/plain")),
     ("rtf", t(Form::Rtf, Kind::Document, "application/rtf")),
     ("pdf ai", t(Form::Pdf, Kind::Document, "application/pdf")),
+    ("djvu djv", t(Form::Djvu, Kind::Document, "image/vnd.djvu")),
     ("docx docm dotx dotm", t(Form::Docx, Kind::Document, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")),
     ("doc dot", t(Form::Doc, Kind::Document, "application/msword")),
     ("odt ott", t(Form::Odt, Kind::Document, "application/vnd.oasis.opendocument.text")),
@@ -110,7 +112,7 @@ const TABLE: &[(&str, Type)] = &[
     ("zip jar war apk ipa xpi crx whl nupkg aar cbz", t(Form::Zip, Kind::File, "application/zip")),
     ("tar", t(Form::Tar, Kind::File, "application/x-tar")),
     ("tgz tar.gz", t(Form::TarGz, Kind::File, "application/gzip")),
-    ("gz bz2 xz zst 7z rar lz lzma tbz txz tar.bz2 tar.xz tar.zst dmg iso pkg deb rpm msi exe dll so dylib bin dat db sqlite sqlite3 class o a pyc wasm ttf otf woff woff2 parquet arrow npy npz h5 hdf5 pt pth onnx gguf safetensors pkl blend fbx glb stl step dwg psb indd qxd sketch fig xd cbr mobi azw azw3 djvu xps one wpd wps vsd vsdx mdb accdb pst ost torrent swp lock idx pack p12 pfx keychain", t(Form::Name, Kind::File, "application/octet-stream")),
+    ("gz bz2 xz zst 7z rar lz lzma tbz txz tar.bz2 tar.xz tar.zst dmg iso pkg deb rpm msi exe dll so dylib bin dat db sqlite sqlite3 class o a pyc wasm ttf otf woff woff2 parquet arrow npy npz h5 hdf5 pt pth onnx gguf safetensors pkl blend fbx glb stl step dwg psb indd qxd sketch fig xd cbr mobi azw azw3 xps one wpd wps vsd vsdx mdb accdb pst ost torrent swp lock idx pack p12 pfx keychain", t(Form::Name, Kind::File, "application/octet-stream")),
     ("jpg jpeg jpe jfif", t(Form::Picture, Kind::Image, "image/jpeg")),
     ("png apng", t(Form::Picture, Kind::Image, "image/png")),
     ("gif", t(Form::Picture, Kind::Image, "image/gif")),
@@ -213,6 +215,7 @@ pub(crate) fn by_mime(mime: &str) -> Option<Type> {
     let other = match m.as_str() {
         "image/jpg" | "image/pjpeg" => "jpg",
         "image/heif" => "heic",
+        "image/x-djvu" | "image/djvu" | "application/djvu" | "application/x-djvu" => "djvu",
         "text/xml" | "application/xhtml+xml" => "xml",
         "text/json" => "json",
         "text/rtf" => "rtf",
@@ -243,6 +246,7 @@ pub(crate) fn by_head(h: &[u8]) -> Option<Type> {
     let brand = h.get(8..12).unwrap_or(b"");
     Some(match () {
         _ if at(0, b"%PDF-") => ext("pdf"),
+        _ if at(0, b"AT&TFORM") => ext("djvu"),
         _ if at(0, b"PK\x03\x04") || at(0, b"PK\x05\x06") => ext("zip"),
         _ if at(0, &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) => ext("doc"),
         _ if at(0, b"{\\rtf") => ext("rtf"),
@@ -305,7 +309,7 @@ fn plain(kind: Kind) -> Type {
 
 fn needs_mark(f: Form) -> bool {
     use Form::*;
-    matches!(f, Pdf | Docx | Pptx | Xlsx | Xlsb | Epub | Iwork | Zip | TarGz | Rtf | OutlookMail)
+    matches!(f, Pdf | Djvu | Docx | Pptx | Xlsx | Xlsb | Epub | Iwork | Zip | TarGz | Rtf | OutlookMail)
 }
 
 #[cfg(test)]
@@ -326,6 +330,7 @@ mod tests {
         assert_eq!(settle("thing.txt", "", &[0, 1, 2, 3, 0, 0, 7, 0, 9]).form, Form::Name);
         assert_eq!(settle("a.docx", "", b"PK\x03\x04").form, Form::Docx);
         assert_eq!(settle("raw.cr2", "", b"II*\0").mime, "image/x-raw");
+        assert_eq!((settle("book.bin", "", b"AT&TFORM....DJVM").form, settle("book.djvu", "", b"gone wrong").form), (Form::Djvu, Form::Text("")));
         assert_eq!(settle("attachment", "application/pdf", b"%PDF-1.4").form, Form::Pdf);
         assert_eq!(settle("empty.txt", "", b"").form, Form::Text(""));
     }

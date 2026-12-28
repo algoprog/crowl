@@ -14,6 +14,7 @@ nothing in a file is run.
 | Jupyter notebooks | Notes, code, and what the code printed. |
 | Web pages (`.html`, `.mht`) | The main text, without menus and notices, and title and author. |
 | PDF | The text in the order one reads it, also from columns; notes and form fields, title, author, date. [Scans](#scans-and-the-words-in-pictures) are read from their picture, and so are the words in charts and screenshots. Pages with figures are also [looked at](#pages-as-pictures). |
+| DjVu (`.djvu`, `.djv`) | The text that came with it, by page, or else [the words on its pages](#scans-and-the-words-in-pictures); title, author. |
 | Word (`.docx`, `.doc`), RTF, OpenDocument text | The text, footnotes and comments, title, author, date; charts as their tables, and larger pictures, in `.docx` and `.odt`. |
 | PowerPoint (`.pptx`, `.ppt`), OpenDocument slides | The text by slide, speaker notes; charts as their tables, and larger pictures, in `.pptx` and `.odp`. |
 | Excel (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`), OpenDocument sheets, CSV | Each row with the names of its columns, by sheet. |
@@ -23,7 +24,7 @@ nothing in a file is run.
 | Calendars and contacts (`.ics`, `.vcf`) | Events with time, place and people; names, numbers and addresses. |
 | Subtitles (`.srt`, `.vtt`) | What is said, by the minute. |
 | Archives (`.zip`, `.tar`, `.tar.gz`) | The names of the files inside, not what is in them. |
-| Pictures | The picture itself, the words in it, size, camera, date and place taken. On a Mac: everything Preview opens, also HEIC, AVIF and raw photos. On Windows and Linux: JPEG, PNG, GIF, WebP, BMP and TIFF. |
+| Pictures | The picture itself, the words in it, size, camera, date and place taken. On a Mac: everything Preview opens, also HEIC, AVIF and raw photos. On Windows and Linux: JPEG, PNG, GIF, WebP, BMP and TIFF. A letter or fax in one TIFF is a document with pages. |
 | Drawings (`.svg`) | The words in them. |
 | Sound (`.mp3`, `.m4a`, `.flac`, `.ogg`, `.wav`, `.aiff`…) | Title, artist, album, lyrics, length. What is said in them is not written down. |
 | Video (`.mp4`, `.mov`, `.mkv`, `.webm`, `.avi`, `.wmv`, `.mpg`…) | Its [key moments](#videos), and the words in them; title, length, size of the picture, date. |
@@ -34,7 +35,7 @@ nothing says what is a heading or a table, Crowler sees it from where the letter
 at the end of a line are put together again, in scans too.
 
 Pictures found inside documents and mails are kept in the index as small copies. Pictures that are files of their own,
-PDF files and videos are looked at where they are, so only the tiny ones for lists are kept.
+PDF, DjVu and TIFF files and videos are looked at where they are, so only the tiny ones for lists are kept.
 
 Every other file is found by its name, and so are folders and the apps on this computer.
 
@@ -52,8 +53,8 @@ A file with a wrong or missing ending is recognised by what is in it.
 Reading stops at these limits, so that one file cannot hold up the rest. What was read up to there is found.
 
 - 6 MB of text. Of a workbook, each sheet gets its share.
-- A minute.
-- 5,000 pages of a PDF. Of a scanned one, the words of the first 200 pages.
+- A minute. Pages that are pictures have a minute each.
+- 5,000 pages.
 - 100 moments of a video.
 - 5,000 names of an archive.
 
@@ -118,7 +119,14 @@ computer. On a Mac that is the system's own. On Windows and Linux Crowler brings
 languages of Europe that are written in Latin letters, and simplified Chinese. For other scripts it asks Windows' reader,
 or [Tesseract](https://tesseract-ocr.github.io) where that is installed. Handwriting is read poorly.
 
-`indexing.read_pictures` switches it off.
+Several pages are read at the same time, how many depends on the speed in the settings: five or six in a second on a Mac
+with an M2 Pro, one or two with the model that Crowler brings along. A long scan is left until all other files are read.
+It is found by its first pages early on, and what you save meanwhile goes before the rest of it.
+
+The words in pictures that did not come from files are read too, a little later and behind the scenes: those in messages,
+mails and notes, on websites, in the photo library, and those that [other programs](apps.md) hand in.
+
+`indexing.read_pictures` switches it off, for everything or for one [collection](collections.md).
 
 ## Videos
 

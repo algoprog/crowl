@@ -269,6 +269,7 @@ impl Engine {
             run(&format!("accounts {n}"), |e| work::lane(e, Lane::Accounts))?;
         }
         run("words", crate::background::words)?;
+        run("pictures", crate::background::pictures)?;
         run("vectors", crate::background::vectors)?;
         run("sorting", crate::background::sorting)?;
         run("labels", crate::background::labels)?;
@@ -745,7 +746,7 @@ impl Engine {
             "kinds": kinds.iter().map(|(k, n)| (k.id().to_string(), *n)).collect::<std::collections::BTreeMap<String, u32>>(),
             "passages": passages,
             "learned": self.ix.vectors().map_or(0, |v| v.len()),
-            "waiting": {"vectors": vectors, "words": words},
+            "waiting": {"vectors": vectors, "words": words, "pictures": self.ix.store.unread()?},
             "reading": self.board.reading(),
             "hold": self.hold().filter(|h| *h != "searching"),
             "model": {"state": state, "error": why, "download": self.model_files.now()},

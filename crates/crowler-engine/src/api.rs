@@ -513,11 +513,11 @@ async fn item_picture(a: Asks, Path(id): Path<u32>, Query(w): Query<Which>) -> R
     got.map(shown).ok_or_else(|| none("picture"))
 }
 
-/// One page of a PDF, as it looks.
+/// One page of a document, as it looks.
 async fn page(State(e): E, Path((id, n)): Path<(u32, u32)>, Query(w): Query<Which>) -> Result<Response, Wrong> {
     let most = if w.most == 0 { 1000 } else { w.most.clamp(32, 4096) };
     let got = apart(move || {
-        let Some(i) = e.ix.store.item(id)?.filter(|i| i.open.to_lowercase().ends_with(".pdf") && n > 0) else { return Ok(None) };
+        let Some(i) = e.ix.store.item(id)?.filter(|i| crowler_files::has_pages(&i.open) && n > 0) else { return Ok(None) };
         e.thumbs.get(&i, &Media::PdfPage(i.open.clone(), n), &e.ix.kept(), most, &e.tools).map(Some)
     })
     .await?;
@@ -528,8 +528,8 @@ async fn page(State(e): E, Path((id, n)): Path<(u32, u32)>, Query(w): Query<Whic
 async fn marks(State(e): E, Path((id, n)): Path<(u32, u32)>, Query(w): Query<Words>) -> Got {
     let got = apart(move || {
         let Some(i) = e.ix.store.item(id)? else { return Ok(vec![]) };
-        // a page of a PDF, or the picture that is all there is of it
-        let of = if i.open.to_lowercase().ends_with(".pdf") && n > 0 { Some(Media::PdfPage(i.open.clone(), n)) } else { e.ix.store.media_of(id)? };
+        // a page of a document, or the picture that is all there is of it
+        let of = if crowler_files::has_pages(&i.open) && n > 0 { Some(Media::PdfPage(i.open.clone(), n)) } else { e.ix.store.media_of(id)? };
         let words: Vec<String> = w.words.split_whitespace().take(40).map(String::from).collect();
         of.map_or(Ok(vec![]), |m| crowler_files::marks(&m, &e.ix.kept(), &words, &e.tools))
     })

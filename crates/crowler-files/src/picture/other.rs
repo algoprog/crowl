@@ -1,19 +1,23 @@
 //! Pictures where the system does not open them: the `image` crate, photos (JPEG) decoded at a smaller size.
 
-use std::io::{BufRead, Seek};
+use std::io::{BufRead, BufReader, Seek};
 
 use anyhow::{Context, bail};
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbImage};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbImage};
 
 #[cfg(not(target_os = "macos"))]
 use super::Line;
-use super::{Facts, HUGE};
+use super::{Facts, From, HUGE, Leaf};
 use crate::Res;
 use crate::cards::when;
 use crate::read::Src;
 
-pub(crate) fn open(src: &Src, most: u32) -> Res<RgbImage> {
+/// `page`: one of a TIFF with several.
+pub(crate) fn open(src: &Src, page: Option<Leaf>, most: u32) -> Res<RgbImage> {
+    if let Some(page) = page {
+        return Ok(on_white(shrink(decoded(ImageReader::with_format(BufReader::new(From::page(src.open()?, page)?), ImageFormat::Tiff))?, most)));
+    }
     let turn = exif(src).as_ref().and_then(|e| e.get_field(exif::Tag::Orientation, exif::In::PRIMARY)?.value.get_uint(0)).unwrap_or(1);
     let img = if src.head(3)? == [0xFF, 0xD8, 0xFF] { photo(src, most).or_else(|_| any(src))? } else { any(src)? };
     let mut img = shrink(img, most);
@@ -44,15 +48,18 @@ fn photo(src: &Src, most: u32) -> Res<DynamicImage> {
 }
 
 fn reader<'a>(src: &'a Src) -> Res<ImageReader<impl BufRead + Seek + 'a>> {
-    let mut r = ImageReader::new(src.open()?).with_guessed_format()?;
-    let mut l = Limits::default();
-    l.max_alloc = Some(HUGE * 4);
-    r.limits(l);
-    Ok(r)
+    Ok(ImageReader::new(src.open()?).with_guessed_format()?)
 }
 
 fn any(src: &Src) -> Res<DynamicImage> {
-    let d = reader(src)?.into_decoder()?;
+    decoded(reader(src)?)
+}
+
+fn decoded(mut r: ImageReader<impl BufRead + Seek>) -> Res<DynamicImage> {
+    let mut l = Limits::default();
+    l.max_alloc = Some(HUGE * 4);
+    r.limits(l);
+    let d = r.into_decoder()?;
     let (w, h) = d.dimensions();
     if w as u64 * h as u64 > HUGE {
         bail!("too large a picture");
@@ -323,7 +330,7 @@ mod tests {
     fn a_photo_is_upright_small_and_says_where_it_was_taken() {
         let b = photo_with_facts();
         let src = Src::Bytes(&b);
-        let img = open(&src, 500).unwrap();
+        let img = open(&src, None, 500).unwrap();
         assert_eq!(img.dimensions(), (375, 500));
         // turned a quarter to the right: what was left is on top
         assert!(img.get_pixel(180, 50)[0] > 150 && img.get_pixel(180, 450)[2] > 150);
@@ -340,9 +347,9 @@ mod tests {
         let mut png = std::io::Cursor::new(vec![]);
         image::RgbaImage::from_pixel(40, 40, image::Rgba([0, 0, 0, 0])).write_to(&mut png, image::ImageFormat::Png).unwrap();
         let png = png.into_inner();
-        assert_eq!(open(&Src::Bytes(&png), 100).unwrap().get_pixel(5, 5).0, [255, 255, 255]);
-        assert!(open(&Src::Bytes(&png[..40]), 100).is_err());
-        assert!(open(&Src::Bytes(b""), 100).is_err());
+        assert_eq!(open(&Src::Bytes(&png), None, 100).unwrap().get_pixel(5, 5).0, [255, 255, 255]);
+        assert!(open(&Src::Bytes(&png[..40]), None, 100).is_err());
+        assert!(open(&Src::Bytes(b""), None, 100).is_err());
     }
 
     #[test]

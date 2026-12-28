@@ -5,7 +5,6 @@ use std::ffi::c_void;
 use std::sync::OnceLock;
 
 use anyhow::{Context, bail};
-use crowler_core::{Media, Part};
 use image::RgbImage;
 use parking_lot::Mutex;
 use pdfium_render::prelude::{Pdfium, PdfiumLibraryBindings, PdfiumLibraryBindingsAccessor};
@@ -13,9 +12,9 @@ use pdfium_render::prelude::{Pdfium, PdfiumLibraryBindings, PdfiumLibraryBinding
 use crate::Res;
 use crate::cards::when;
 use crate::figures::{Figures, Piece, What, without_repeated};
-use crate::layout::{Area, Laid, Letter, Lines, Sheet, blocks, is_hyphen, is_right_to_left, levelled, straighten, written};
+use crate::layout::{Area, Laid, Letter, Lines, Sheet, blocks, is_hyphen, is_right_to_left, levelled, straighten};
 use crate::marks::{Letters, Wanted};
-use crate::read::{Ctx, Read, Src, Trouble, locked, shortened};
+use crate::read::{Ctx, Read, Src, Trouble, locked};
 use crate::signs::{accented, drawn_as_one, guessed, meant};
 use crate::tools::Tools;
 
@@ -121,7 +120,6 @@ pub(crate) fn read(src: &Src, cx: &Ctx, r: &mut Read) -> Res {
     if pages == 0 {
         bail!("no pages in it");
     }
-    let path = src.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let want = cx.ix.pages_as_pictures.as_str();
     let mut laid: Vec<Laid> = vec![];
     let mut figures: Vec<Figures> = vec![];
@@ -167,22 +165,7 @@ pub(crate) fn read(src: &Src, cx: &Ctx, r: &mut Read) -> Res {
     looks.truncate(cx.ix.page_pictures as usize);
     let mut looks: Vec<u32> = looks.into_iter().map(|l| l.1).collect();
     looks.sort_unstable();
-    let mut looks = looks.into_iter().peekable();
-    let picture = |n: u32, words: &str| Part::Picture { media: Media::PdfPage(path.clone(), n), place: format!("page {n}"), words: shortened(words, 400), page: true };
-    for p in written(laid, cx.tools.limits.text) {
-        let (n, words) = match &p {
-            Part::Text { place, text, .. } => (place.strip_prefix("page ").and_then(|n| n.parse().ok()).unwrap_or(0), text.clone()),
-            _ => (0, String::new()),
-        };
-        while let Some(before) = looks.next_if(|l| *l < n) {
-            r.parts.push(picture(before, ""));
-        }
-        r.parts.push(p);
-        if looks.next_if(|l| *l == n).is_some() {
-            r.parts.push(picture(n, &words));
-        }
-    }
-    r.parts.extend(looks.map(|n| picture(n, "")));
+    crate::pages::hand_in(src, laid, looks, cx, r);
     if bad == pages {
         bail!("no page could be opened");
     }
@@ -193,7 +176,7 @@ pub(crate) fn read(src: &Src, cx: &Ctx, r: &mut Read) -> Res {
 }
 
 /// Fewer letters than this on a page are a page number or a stamp, not its text.
-const FEW: usize = 40;
+pub(crate) const FEW: usize = 40;
 
 /// From a place in the file to where it is seen on the page: from its top left corner, in points.
 struct Seen {
@@ -693,11 +676,6 @@ fn nonsense(s: &str) -> bool {
     all > 0 && odd * 4 > all
 }
 
-/// One page as a picture, in the helper when there is one.
-pub(crate) fn page(src: &Src, n: u32, most: u32, pace: &str, tools: &Tools) -> Res<RgbImage> {
-    if tools.helper.is_some() { tools.pool.page(src, n, most, pace, tools) } else { draw(src, n, most, tools) }
-}
-
 pub(crate) fn draw(src: &Src, n: u32, most: u32, tools: &Tools) -> Res<RgbImage> {
     let l = lib(tools)?;
     let _one = ONE.lock();
@@ -730,12 +708,7 @@ pub(crate) fn draw(src: &Src, n: u32, most: u32, tools: &Tools) -> Res<RgbImage>
     RgbImage::from_raw(pw as u32, ph as u32, out).context("no picture of the page")
 }
 
-/// Where the words stand on a page, in the helper when there is one. `false`: the page has little text of its own, so
-/// its picture has to be read.
-pub(crate) fn marks(src: &Src, n: u32, words: &[String], tools: &Tools) -> Res<(Vec<[f32; 4]>, bool)> {
-    if tools.helper.is_some() { tools.pool.marks(src, n, words, tools) } else { find(src, n, words, tools) }
-}
-
+/// Where the words stand on a page. `false`: it has little text of its own.
 pub(crate) fn find(src: &Src, n: u32, words: &[String], tools: &Tools) -> Res<(Vec<[f32; 4]>, bool)> {
     let l = lib(tools)?;
     let _one = ONE.lock();

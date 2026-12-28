@@ -137,7 +137,7 @@ export interface Status {
   passages: number
   /** Passages found by what they mean too. */
   learned: number
-  waiting: { vectors: number; words: number }
+  waiting: { vectors: number; words: number; pictures: number }
   reading: boolean
   hold: 'ending' | 'paused' | 'battery' | null
   /** What search by meaning needs. Crowler fetches it by itself. */

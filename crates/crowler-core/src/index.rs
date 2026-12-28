@@ -1041,6 +1041,18 @@ impl Index {
     pub fn to_embed(&self, most: u32, pictures: Option<bool>) -> Result<Vec<Todo>> {
         self.store.to_embed(most, pictures)
     }
+    /// The words in these pictures, which come after what was known of each; none for one that was not to be read.
+    pub fn pictures_read(&self, all: &[(u64, Option<String>)]) -> Result<()> {
+        let _together = self.changing.read();
+        let without = self.store.pictures_read(all)?;
+        if let Some(v) = &*self.vectors.read() {
+            v.remove(&without);
+        }
+        if all.iter().any(|(_, words)| words.as_ref().is_some_and(|w| !w.is_empty())) {
+            self.changed();
+        }
+        Ok(())
+    }
     /// Goes over some of what is kept, when the settings (or another Crowler) now say otherwise what is worth learning.
     /// Vectors that are no longer wanted go, and what is wanted now waits for one. False when all of it is done.
     pub fn go_over(&self, most: u32) -> Result<bool> {

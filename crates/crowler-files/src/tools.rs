@@ -24,17 +24,15 @@ pub struct Limits {
     pub nested: u32,
     /// Names listed from an archive.
     pub names: usize,
-    /// Pages of one PDF.
+    /// Pages of one document, also of a scanned one.
     pub pages: u32,
-    /// Pages of one scanned document whose words are read from their picture.
-    pub scanned_pages: u32,
-    /// Parts of the processor that read words in one picture at the same time.
+    /// Parts of the processor that read words in one picture at the same time, when somebody waits for it.
     pub threads: u32,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { seconds: 60, text: 6_000_000, unpacked: 400 << 20, memory_mb: 1500, nested: 3, names: 5000, pages: 5000, scanned_pages: 200, threads: std::thread::available_parallelism().map_or(2, |n| n.get() as u32 / 2).clamp(1, 4) }
+        Limits { seconds: 60, text: 6_000_000, unpacked: 400 << 20, memory_mb: 1500, nested: 3, names: 5000, pages: 5000, threads: std::thread::available_parallelism().map_or(2, |n| n.get() as u32 / 2).clamp(1, 4) }
     }
 }
 
@@ -71,6 +69,17 @@ impl Tools {
         let pdfium = folders.iter().flat_map(|f| [f.join(name), f.join("lib").join(name), f.join("bin").join(name)]).find(|p| p.is_file());
         let helper = std::env::current_exe().ok().map(|p| vec![p.into_os_string(), crate::helper::ASKED.into()]);
         Tools { letters: crate::picture::own_reader(folders), ffmpeg: crate::video::find_ffmpeg(), ..Tools::new(pdfium, helper) }
+    }
+
+    /// So many pictures are read for their words at the same time, of all files together. More than six are read no
+    /// sooner (docs/bench/documents.txt), and each takes some hundred megabytes while it is read.
+    pub(crate) fn pictures_at_once(&self, pace: &str) -> u32 {
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get() as u32);
+        match pace {
+            "gentle" => 1,
+            "fast" => cores.min(6),
+            _ => cores.div_ceil(2).min(6),
+        }
     }
 
     pub(crate) fn patience(&self) -> Duration {

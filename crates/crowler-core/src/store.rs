@@ -72,6 +72,7 @@ CREATE INDEX IF NOT EXISTS chunks_due ON chunks (media IS NOT NULL, state) WHERE
 CREATE INDEX IF NOT EXISTS chunks_media ON chunks (item) WHERE media IS NOT NULL;
 CREATE INDEX IF NOT EXISTS chunks_kept ON chunks (media) WHERE media >= 'kept:' AND media < 'kept;';
 CREATE TABLE IF NOT EXISTS to_words (item INTEGER PRIMARY KEY, n INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS to_read (chunk INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS sources (
   id INTEGER PRIMARY KEY,
   name TEXT NOT NULL UNIQUE,
@@ -117,6 +118,7 @@ END;
 CREATE TRIGGER IF NOT EXISTS passage_went AFTER DELETE ON chunks BEGIN
   UPDATE totals SET passages = passages - 1, waiting = waiting - (old.state < 1);
   INSERT OR REPLACE INTO to_vectors SELECT old.id, 1 WHERE old.state < 2;
+  DELETE FROM to_read WHERE chunk = old.id AND old.media IS NOT NULL;
 END;
 CREATE TRIGGER IF NOT EXISTS passage_learned AFTER UPDATE OF state ON chunks WHEN old.state = 1 OR (old.state < 1) <> (new.state < 1) BEGIN
   UPDATE totals SET waiting = waiting + (new.state < 1) - (old.state < 1);
@@ -138,6 +140,7 @@ INSERT OR REPLACE INTO totals SELECT 1, (SELECT count(*) FROM chunks), (SELECT c
 const NO_SETS: &str = "
 ALTER TABLE items ADD COLUMN within INTEGER NOT NULL DEFAULT 0;
 DROP TRIGGER IF EXISTS item_came; DROP TRIGGER IF EXISTS item_went; DROP TRIGGER IF EXISTS item_changed; DROP TRIGGER IF EXISTS item_other;
+DROP TRIGGER IF EXISTS passage_went;
 ";
 const TALLY_AWAY: &str = "ALTER TABLE tally RENAME TO tally_before;";
 const TALLY_BACK: &str = "INSERT INTO tally SELECT src, kind, 0, n FROM tally_before; DROP TABLE tally_before;";
@@ -145,6 +148,10 @@ const TALLY_BACK: &str = "INSERT INTO tally SELECT src, kind, 0, n FROM tally_be
 /// Notes that the words of an item are to be written again. Each change counts, so that one which comes in while they
 /// are being written is not taken for written.
 const TO_WORDS: &str = "INSERT INTO to_words (item) VALUES (?1) ON CONFLICT DO UPDATE SET n = n + 1";
+/// In `chunks.page`, beside that a picture is a page of its document (1): nobody has to read the words in it any more.
+const READ: u8 = 2;
+/// Whose pictures are read for the words in them, as it was the last time (`kv`).
+const READS: &str = "reads pictures";
 /// The form of the tables, kept with them.
 const FORM: i32 = 3;
 
@@ -187,6 +194,8 @@ pub struct Store {
     turn: AtomicUsize,
     pack: Pack,
     damaged: AtomicBool,
+    /// Whose pictures are read for the words in them. Empty when nobody's are.
+    reads: RwLock<String>,
     /// By the number of a set of collections, those that are in it. The first is that of what is in none.
     sets: RwLock<Vec<Arc<[String]>>>,
 }
@@ -293,7 +302,7 @@ fn bare(r: &Row) -> rusqlite::Result<Chunk> {
         text: String::new(),
         place: r.get(4)?,
         media: r.get::<_, Option<String>>(5)?.as_deref().and_then(Media::parse),
-        page: r.get(6)?,
+        page: r.get::<_, u8>(6)? & !READ > 0,
     })
 }
 /// Whether a name begins with one of these, however its letters are written: most disks do not mind that either.
@@ -370,7 +379,8 @@ impl Store {
             sets.resize(sets.len().max(n as usize + 1), Arc::default());
             sets[n as usize] = split(&names).into();
         }
-        Ok(Store { write: Mutex::new(write), read, turn: AtomicUsize::new(0), pack, damaged: AtomicBool::new(false), sets: RwLock::new(sets) })
+        let reads: String = write.query_row("SELECT v FROM kv WHERE k = ?1", [READS], |r| r.get(0)).optional()?.unwrap_or_default();
+        Ok(Store { write: Mutex::new(write), read, turn: AtomicUsize::new(0), pack, damaged: AtomicBool::new(false), reads: reads.into(), sets: RwLock::new(sets) })
     }
 
     /// Whether every page of the file is as it should be. Reads all of it.
@@ -579,7 +589,14 @@ impl Store {
                     changed = true;
                     let state = if n.learn.get(ord).is_none_or(|l| *l) && !f.words_only { WAITS } else { left };
                     waits |= state == WAITS;
-                    t.prepare_cached("INSERT INTO chunks (item, ord, text, place, media, page, hash, state) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)")?.execute(params![id, ord as u32, self.pack.pack(&p.text), p.place, p.media.as_ref().map(Media::code), p.page, h, state])?;
+                    let media = p.media.as_ref().map(Media::code);
+                    let to_read = media.as_ref().is_some_and(|m| f.to_read.contains(m));
+                    let page = p.page as u8 | if media.is_some() && !to_read { READ } else { 0 };
+                    t.prepare_cached("INSERT INTO chunks (item, ord, text, place, media, page, hash, state) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)")?.execute(params![id, ord as u32, self.pack.pack(&p.text), p.place, media, page, h, state])?;
+                    if to_read && !self.reads.read().is_empty() {
+                        let c = t.last_insert_rowid();
+                        t.prepare_cached("INSERT OR IGNORE INTO to_read VALUES (?1)")?.execute([c])?;
+                    }
                 }
             }
         }
@@ -915,7 +932,9 @@ impl Store {
         };
         // which they are stands in the index; what is read of each lies anywhere in the file, and a server for the
         // vectors may be done with the ones before by the time these are read one after the other
-        let next = format!("SELECT id FROM chunks c WHERE c.state < 1 AND (c.media IS NOT NULL) = {} ORDER BY c.state DESC, c.id DESC LIMIT ?1", pictures as u8);
+        // (a picture is learned with the words in it, once these are read)
+        let read = if pictures { "AND NOT EXISTS (SELECT 1 FROM to_read r WHERE r.chunk = c.id)" } else { "" };
+        let next = format!("SELECT id FROM chunks c WHERE c.state < 1 AND (c.media IS NOT NULL) = {} {read} ORDER BY c.state DESC, c.id DESC LIMIT ?1", pictures as u8);
         let next: Vec<i64> = self.reading(|c| Ok(c.prepare_cached(&next)?.query_map([most], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?))?;
         let one = format!("SELECT {CHUNK}, {ITEM} FROM chunks c CROSS JOIN items i ON i.id = c.item CROSS JOIN sources s ON s.id = i.src WHERE c.id = ?1");
         self.each(&one, &next, |r, texts| Ok(Todo { chunk: chunk(r, texts)?, item: item_at(r, CHUNK_COLUMNS)? }))
@@ -931,6 +950,61 @@ impl Store {
                 }
             }
             Ok(gone)
+        })
+    }
+    /// Whose pictures are read for the words in them from now on, in any words; nobody's when these are empty. When that is
+    /// something else than before, all that nobody has read so far wait for it, but for those of a source that sees to its
+    /// own.
+    pub fn read_pictures(&self, whose: &str, own: Option<u16>) -> Result<()> {
+        if *self.reads.read() == whose {
+            return Ok(());
+        }
+        self.writing(|t| {
+            t.execute("DELETE FROM to_read", [])?;
+            if !whose.is_empty() {
+                t.execute("INSERT INTO to_read SELECT c.id FROM chunks c CROSS JOIN items i ON i.id = c.item WHERE c.media IS NOT NULL AND c.page < 2 AND i.src IS NOT ?1", [own])?;
+            }
+            t.execute("INSERT INTO kv VALUES (?1, ?2) ON CONFLICT DO UPDATE SET v = ?2", params![READS, whose])?;
+            // what comes in meanwhile waits for this, and is queued or not by the new word
+            *self.reads.write() = whose.into();
+            Ok(())
+        })
+    }
+    /// Pictures with words that nobody has read yet, the last that came in first: the passage, the numbers of its source
+    /// and its set of collections, and where it is.
+    pub fn to_read(&self, most: u32) -> Result<Vec<(u64, u16, u16, Media)>> {
+        let all: Vec<(i64, u16, u16, String)> = self.reading(|c| Ok(c.prepare_cached("SELECT c.id, i.src, i.within, c.media FROM to_read r CROSS JOIN chunks c ON c.id = r.chunk CROSS JOIN items i ON i.id = c.item ORDER BY r.chunk DESC LIMIT ?1")?.query_map([most], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?))?;
+        Ok(all.into_iter().filter_map(|(c, src, set, m)| Some((c as u64, src, set, Media::parse(&m)?))).collect())
+    }
+    /// How many of them there are.
+    pub fn unread(&self) -> Result<u64> {
+        self.reading(|c| Ok(c.prepare_cached("SELECT count(*) FROM to_read")?.query_row([], |r| r.get::<_, i64>(0))? as u64))
+    }
+    /// The words in these pictures; none for one that was not to be read. They are found from now on with what was known of
+    /// each, and learned with it: those that have a vector without them, which are returned, wait for another.
+    pub fn pictures_read(&self, all: &[(u64, Option<String>)]) -> Result<Vec<u64>> {
+        let mut texts = self.pack.reader();
+        self.writing(|t| {
+            let mut without = vec![];
+            for (c, words) in all {
+                let c = *c as i64;
+                t.prepare_cached("DELETE FROM to_read WHERE chunk = ?1")?.execute([c])?;
+                let Some(words) = words else { continue };
+                let old = t.prepare_cached("SELECT item, text, state FROM chunks WHERE id = ?1 AND page < 2")?.query_row([c], |r| Ok((r.get::<_, u32>(0)?, texts.read(r.get_ref(1)?.as_blob()?).unwrap_or_default(), r.get::<_, i64>(2)?))).optional()?;
+                let Some((item, text, state)) = old else { continue };
+                if words.is_empty() {
+                    t.prepare_cached("UPDATE chunks SET page = page | ?2 WHERE id = ?1")?.execute(params![c, READ])?;
+                    continue;
+                }
+                let text = if text.is_empty() { words.clone() } else { format!("{text}\n{words}") };
+                t.prepare_cached(&format!("UPDATE chunks SET page = page | ?2, text = ?3, state = CASE WHEN state IN ({HAS}, {CANNOT}) THEN {TURN} ELSE state END WHERE id = ?1"))?.execute(params![c, READ, self.pack.pack(&text)])?;
+                t.prepare_cached(TO_WORDS)?.execute([item])?;
+                t.prepare_cached("UPDATE items SET labelled = 0 WHERE id = ?1 AND labelled <> 3")?.execute([item])?;
+                if state == HAS as i64 {
+                    without.push(c as u64);
+                }
+            }
+            Ok(without)
         })
     }
     /// These wait for a vector (again).
@@ -1205,6 +1279,59 @@ mod tests {
         // its numbers are not given to another
         let d = put(&s, src, doc("/b.pdf", "Lease", &["Another one."]));
         assert!(d.id > a.id && s.chunks_of(d.id, 0, 9).unwrap()[0].id > after[1].id);
+    }
+
+    #[test]
+    fn a_picture_waits_for_the_words_in_it_and_keeps_them() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(&d.path().join("a.db")).unwrap();
+        let (mail, files) = (s.source("mail").unwrap(), s.source("files").unwrap());
+        // a message with a picture, whose words somebody has yet to read, or are known
+        let with = |ext: &str, text: &str, known: bool| {
+            let media = Media::Kept(format!("{ext}.webp"));
+            let to_read = if known { vec![] } else { vec![media.code()] };
+            Found { parts: vec![Part::text(text), Part::Picture { media, place: String::new(), words: format!("the picture of {ext}"), page: true }], to_read, ..Found::new(Kind::Mail, ext, "Hello") }
+        };
+        let picture = |id: u32| s.chunks_of(id, 1, 1).unwrap().remove(0);
+        let queue = || s.to_read(9).unwrap().iter().map(|t| t.0).collect::<Vec<_>>();
+        let to_look_at = || s.to_embed(9, Some(true)).unwrap().iter().map(|t| t.chunk.id).collect::<Vec<_>>();
+        let [a, b, known, file] = [(mail, "a", false), (mail, "b", false), (mail, "c", true), (files, "d", false)].map(|(src, ext, known)| put(&s, src, with(ext, "Look at this.", known)).id);
+        let [pa, pb, pk, pf] = [a, b, known, file].map(|i| picture(i).id);
+        // nobody reads them: they wait for nothing
+        assert_eq!((queue(), to_look_at(), picture(a).page), (vec![], vec![pf, pk, pb, pa], true));
+        s.read_pictures("everybody's", Some(files)).unwrap();
+        assert_eq!((queue(), s.unread().unwrap(), to_look_at()), (vec![pb, pa], 2, vec![pf, pk]));
+        assert_eq!(s.to_read(1).unwrap()[0], (pb, mail, 0, Media::Kept("b.webp".into())));
+        let e = put(&s, mail, with("e", "Look at this.", false)).id;
+        let pe = picture(e).id;
+        assert_eq!(queue(), [pe, pb, pa]);
+
+        // it is found by what it says, with what was known of it, and is learned with that
+        s.embedded(&[pa], true).unwrap();
+        s.words_done(&s.to_words(0, 99).unwrap()).unwrap();
+        assert_eq!(s.pictures_read(&[(pa, Some("Rent is due.".into())), (pb, Some(String::new())), (pe, None)]).unwrap(), [pa]);
+        assert_eq!((picture(a).text, picture(b).text), ("the picture of a\nRent is due.".into(), "the picture of b".into()));
+        assert_eq!((queue(), s.to_words(0, 99).unwrap().iter().map(|w| w.0).collect::<Vec<_>>()), (vec![], vec![a]));
+        assert_eq!((to_look_at().len(), picture(a).page, picture(b).page), (5, true, true));
+        // the message comes in again, as it was and with another text: what the picture says stays
+        assert_eq!(put(&s, mail, with("a", "Look at this.", false)).put, Put::Same);
+        assert_eq!(put(&s, mail, with("a", "Look at that.", false)).put, Put::Changed);
+        assert_eq!((picture(a).id, picture(a).text, s.unread().unwrap()), (pa, "the picture of a\nRent is due.".into(), 0));
+
+        // other settings: those nobody has read so far wait again, but no others
+        s.read_pictures("not mail's", Some(files)).unwrap();
+        assert_eq!(queue(), [pe]);
+        drop(s);
+        let s = Store::open(&d.path().join("a.db")).unwrap();
+        s.read_pictures("not mail's", Some(files)).unwrap();
+        assert_eq!(s.unread().unwrap(), 1);
+        s.remove(&[e]).unwrap();
+        assert_eq!(s.unread().unwrap(), 0);
+        put(&s, mail, with("f", "", false));
+        assert_eq!(s.unread().unwrap(), 1);
+        s.read_pictures("", Some(files)).unwrap();
+        put(&s, mail, with("g", "", false));
+        assert_eq!((s.unread().unwrap(), s.to_embed(9, Some(true)).unwrap().len()), (0, 6));
     }
 
     #[test]

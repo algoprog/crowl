@@ -2,6 +2,7 @@
 //! the graphics chip; what it does not know, and everything on Linux, by ffmpeg when that is installed.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
@@ -11,10 +12,11 @@ use image::RgbImage;
 use serde::{Deserialize, Serialize};
 
 use crate::kinds::{self, Form};
-use crate::read::{Ctx, Read, Src, shortened};
+use crate::picture::{Of, Seen};
+use crate::read::{Ctx, Going, Read, Src, shortened, side_by_side, text_of};
 use crate::text::clock;
 use crate::tools::Tools;
-use crate::{Res, layout, picture};
+use crate::{Res, picture};
 
 mod pick;
 
@@ -153,12 +155,12 @@ pub fn key_moments(path: &Path, tools: &Tools, ix: &Indexing) -> Vec<Part> {
     let Some(src) = kinds::by_name(&name).filter(|t| t.form == Form::Video).and_then(|_| Src::file(path).ok()) else { return vec![] };
     let mut r = Read::default();
     let ix = Indexing { read_pictures: false, ..ix.clone() };
-    moments(&src, &mut r, &Ctx { name: &name, ix: &ix, tools, until: Instant::now() + tools.patience(), depth: 0 });
+    moments(&src, &mut r, &Ctx { name: &name, ix: &ix, tools, until: Instant::now() + tools.patience(), depth: 0 }, &Going::default());
     r.parts
 }
 
 /// Adds the key moments of a film to what its tags say, with the words that are to be read in them.
-pub(crate) fn moments(src: &Src, r: &mut Read, cx: &Ctx) {
+pub(crate) fn moments(src: &Src, r: &mut Read, cx: &Ctx, going: &Going) {
     let most = cx.ix.video_pictures as usize;
     let Some(path) = src.path().map(|p| p.to_string_lossy().into_owned()) else { return };
     if most == 0 {
@@ -173,13 +175,17 @@ pub(crate) fn moments(src: &Src, r: &mut Read, cx: &Ctx) {
         r.note("width", film.width);
         r.note("height", film.height);
     }
-    let (mut said, mut read) = (Said::default(), cx.ix.read_pictures);
-    for (at, screen) in film.moments {
+    // what does not open a second time is not asked for a hundred times
+    let read = AtomicBool::new(cx.ix.read_pictures);
+    let texts = side_by_side(&film.moments, cx.tools.pictures_at_once(&cx.ix.speed), |(at, screen)| {
+        let text = if read.load(Ordering::Relaxed) && !(going.stop)() { words(src, *at, *screen, cx) } else { Some(String::new()) };
+        read.fetch_and(text.is_some(), Ordering::Relaxed);
+        text.unwrap_or_default()
+    });
+    let mut said = Said::default();
+    for ((at, _), text) in film.moments.into_iter().zip(texts) {
         let place = format!("at {}", clock(at as f64 / 1000.0));
-        let text = if read { words(src, at, screen, cx) } else { Some(String::new()) };
-        // what does not open a second time is not asked for a hundred times
-        read &= text.is_some();
-        let text = said.first(&text.unwrap_or_default());
+        let text = said.first(&text);
         r.parts.push(Part::Picture { media: Media::Moment(path.clone(), at), place: place.clone(), words: shortened(&md::plain(&text), 400), page: false });
         // a title belongs to its picture; a slide full of text is worth finding by itself
         if text.len() >= 120 {
@@ -190,11 +196,18 @@ pub(crate) fn moments(src: &Src, r: &mut Read, cx: &Ctx) {
 
 /// The words a film shows at a time. None when that cannot be opened.
 fn words(src: &Src, at: u32, screen: bool, cx: &Ctx) -> Option<String> {
-    let img = frame(src, at, WORDS, &cx.ix.speed, cx.tools).ok()?;
-    let mut lines = picture::lines_in(&img, &cx.ix.speed, cx.tools).unwrap_or_default();
+    let own = if OWN { picture::said_in(src, Of::Moment(at, WORDS), &[], &cx.ix.speed, cx.tools).ok().and_then(|mut s| s.pop()) } else { None };
+    let mut seen = match own {
+        Some(s) => s,
+        // ffmpeg opens it, and hands it over
+        None => {
+            let img = frame(src, at, WORDS, &cx.ix.speed, cx.tools).ok()?;
+            Seen { lines: picture::lines_in(&img, &cx.ix.speed, cx.tools).unwrap_or_default(), size: img.dimensions(), ..Default::default() }
+        }
+    };
     // leaves and shadows are taken for letters now and then
-    lines.retain(|l| l.sure >= 0.4 && l.text.chars().filter(|c| c.is_alphanumeric()).count() > 1);
-    Some(if screen { layout::text_of(layout::from_picture(1, &lines, img.dimensions()), cx.tools.limits.text) } else { picture::as_text(&picture::in_order(lines)) })
+    seen.lines.retain(|l| l.sure >= 0.4 && l.text.chars().filter(|c| c.is_alphanumeric()).count() > 1);
+    Some(text_of(seen, screen, cx.tools.limits.text))
 }
 
 /// What was to be read so far: a slide stays for minutes, and says the same each time.

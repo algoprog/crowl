@@ -24,7 +24,7 @@ pub fn marks(media: &Media, kept_dir: &Path, words: &[String], tools: &Tools) ->
     }
     let mut own = vec![];
     if let Media::PdfPage(p, n) = media {
-        let (v, enough) = crate::pdf::marks(&Src::file(p.as_ref())?, *n, words, tools)?;
+        let (v, enough) = crate::pages::marks(&Src::file(p.as_ref())?, *n, words, tools)?;
         if enough {
             return Ok(v);
         }

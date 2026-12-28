@@ -80,10 +80,10 @@ fn tools() -> Value {
         one(
             "view",
             "Look at something found",
-            "Shows a result of search as a picture: a photo, a page of a PDF (for its figures, tables and layout), a picture in a document or web page, or a moment of a video.",
+            "Shows a result of search as a picture: a photo, a page of a PDF or a scan (for its figures, tables and layout), a picture in a document or web page, or a moment of a video.",
             json!({
                 "id": {"type": "integer", "description": "The id of a result of search."},
-                "page": {"type": "integer", "minimum": 1, "description": "The page of a PDF. The first when left out."},
+                "page": {"type": "integer", "minimum": 1, "description": "The page of a PDF, a DjVu or a TIFF. The first when left out."},
                 "passage": {"type": "integer", "minimum": 0, "description": "Of something with several pictures, such as the moments of a video: the passage of the one to show, as search and read number them."},
             }),
             &["id"],

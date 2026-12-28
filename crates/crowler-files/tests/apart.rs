@@ -57,12 +57,29 @@ fn main() {
     if pdfium().is_some() {
         all.push(("p.pdf", pdf(&[lines(12.0, 80.0, LETTER), vec![Ink::Photo(photo.clone(), 640, 480, [0.0, 0.0, 595.0, 842.0])]])));
     }
+    let grey = |v: u8| image::GrayImage::from_pixel(300, 400, image::Luma([v]));
+    all.push(("t.tif", tiff(&[grey(90), grey(160), grey(230)], true, |_| 2)));
+    all.push(("d.djvu", djvu(&[(make::photo(300, 400), &LETTER[..4]), (make::photo(300, 400), &[])], "The blue wall")));
     for (name, b) in &all {
         let (x, y) = (read_bytes(b, name, "", &apart, &ix).unwrap(), read_bytes(b, name, "", &tools(), &ix).unwrap());
         assert_eq!((&x.kind, &x.title, &x.author, &x.people, x.created, &x.extra, &x.parts, &x.keep), (&y.kind, &y.title, &y.author, &y.people, y.created, &y.extra, &y.parts, &y.keep), "{name}");
         assert!(x.warning.is_none() && !x.parts.is_empty());
     }
     ok("documents read apart are the same");
+
+    // the words in pictures: of pages, of parts of one, and of what is inside a document
+    if reads() && let Some(page) = scanned(&LETTER[..6]) {
+        let mut apart = Tools::new(pdfium(), helper.clone());
+        apart.letters = tools().letters.clone();
+        let scan = scans(&[page.clone(), page.clone(), page.clone()]);
+        let beside = pdf(&[[lines(12.0, 60.0, &LETTER.repeat(2)[..20]), vec![Ink::Photo(jpeg(&page), page.width(), page.height(), [80.0, 400.0, 300.0, 400.0])]].concat()]);
+        for (name, b) in [("s.pdf", scan), ("p.pdf", beside), ("s.png", png(&page)), ("s.docx", docx("T", &para("inside"), &[("word/media/a.png", &png(&page))]))] {
+            let ix = Indexing { speed: "fast".into(), ..Default::default() };
+            let (x, y) = (read_bytes(&b, name, "", &apart, &ix).unwrap(), read_bytes(&b, name, "", &tools(), &ix).unwrap());
+            assert!((&x.kind, &x.title, &x.extra, &x.parts, &x.keep) == (&y.kind, &y.title, &y.extra, &y.parts, &y.keep) && make::text(&x).contains("looked at them"), "{name}: {} and {}", make::text(&x), make::text(&y));
+        }
+        ok("words in pictures read apart are the same");
+    }
 
     let d = tempfile::tempdir().unwrap();
     if pdfium().is_some() {

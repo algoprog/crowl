@@ -1,5 +1,6 @@
 //! macOS: every picture Preview opens, through ImageIO, and the words in pictures through Vision.
 
+use std::io::Read;
 use std::ptr::null;
 
 use anyhow::{Context, bail};
@@ -12,8 +13,9 @@ use objc2_core_graphics::{CGBitmapContextCreate, CGBitmapInfo, CGColorRenderingI
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSRange, NSString, ns_string};
 use objc2_image_io::*;
 use objc2_vision::{VNImageRequestHandler, VNRecognizeTextRequest, VNRecognizedText, VNRequest, VNRequestTextRecognitionLevel};
+use parking_lot::Mutex;
 
-use super::{Facts, HUGE, Line};
+use super::{Facts, From, HUGE, Leaf, Line};
 use crate::Res;
 use crate::cards::when;
 use crate::read::Src;
@@ -68,23 +70,33 @@ fn properties(s: &CGImageSource, i: usize) -> Option<Retained<Dict>> {
     unsafe { Retained::retain(p) }
 }
 
+fn size(s: &CGImageSource, i: usize) -> u64 {
+    properties(s, i).map_or(0, |d| (number(&d, ns_string!("PixelWidth")).unwrap_or(0.0) * number(&d, ns_string!("PixelHeight")).unwrap_or(0.0)) as u64)
+}
+
 /// Which picture of a file with several: the largest of an icon, the one a photo names as its own.
 fn which(s: &CGImageSource) -> (usize, u64) {
-    let size = |i| properties(s, i).map_or(0, |d| (number(&d, ns_string!("PixelWidth")).unwrap_or(0.0) * number(&d, ns_string!("PixelHeight")).unwrap_or(0.0)) as u64);
     let n = unsafe { s.count() };
     let icon = unsafe { s.r#type() }.is_some_and(|t| ["com.apple.icns", "com.microsoft.ico", "com.microsoft.cur"].contains(&t.to_string().as_str()));
     if icon {
-        return (0..n.min(64)).map(|i| (i, size(i))).max_by_key(|x| x.1).unwrap_or((0, 0));
+        return (0..n.min(64)).map(|i| (i, size(s, i))).max_by_key(|x| x.1).unwrap_or((0, 0));
     }
     let i = unsafe { s.primary_image_index() };
     let i = if i < n { i } else { 0 };
-    (i, size(i))
+    (i, size(s, i))
 }
 
-pub(crate) fn open(src: &Src, most: u32) -> Res<RgbImage> {
+/// `page`: one of a TIFF with several.
+pub(crate) fn open(src: &Src, page: Option<Leaf>, most: u32) -> Res<RgbImage> {
+    if let Some(p) = page.filter(|p| p.mixed) {
+        // ImageIO counts those that are no pages, but then leaves out as many at the end
+        let mut all = vec![];
+        From::page(src.open()?, p)?.take(1 << 30).read_to_end(&mut all)?;
+        return open(&Src::Bytes(&all), Some(Leaf { nth: 0, mixed: false, ..p }), most);
+    }
     autoreleasepool(|_| {
         let s = source(src)?;
-        let (i, pixels) = which(&s);
+        let (i, pixels) = page.map_or_else(|| which(&s), |p| (p.nth, size(&s, p.nth)));
         if pixels > HUGE {
             bail!("too large a picture");
         }
@@ -194,12 +206,62 @@ pub(crate) fn other_letters() -> bool {
     true
 }
 
+/// Which of Vision's two readers to ask. The newer one knows more scripts. On some Macs with macOS 27 it reads one picture
+/// after the program has started, and from then on fails or finds nothing (github.com/amebalabs/TRex/pull/95), where the
+/// older one goes on reading.
+#[derive(Default)]
+struct Readers {
+    older: bool,
+    /// So many pictures one after the other had no words.
+    nothing: u32,
+}
+
+impl Readers {
+    /// `print`: there should be words in it.
+    fn read(&mut self, print: bool, newer: impl FnOnce() -> Res<Vec<Line>>, older: impl FnOnce() -> Res<Vec<Line>>) -> Res<Vec<Line>> {
+        if self.older {
+            return older();
+        }
+        let got = newer();
+        self.nothing = if matches!(&got, Ok(l) if l.is_empty()) { self.nothing + 1 } else { 0 };
+        // most photos have none, so they are looked at a second time only now and then
+        let sure = match &got {
+            Ok(l) => !l.is_empty() || !print && (self.nothing < 8 || !self.nothing.is_power_of_two()),
+            Err(_) => false,
+        };
+        if sure {
+            return got;
+        }
+        match older() {
+            Ok(l) => {
+                self.older = got.is_err() || !l.is_empty();
+                Ok(l)
+            }
+            Err(_) => got,
+        }
+    }
+}
+
+/// Which of Vision's readers that is: the one of macOS 11.
+const OLDER: usize = 2;
+
 pub(crate) fn words(img: &RgbImage) -> Res<Vec<Line>> {
+    static READERS: Mutex<Readers> = Mutex::new(Readers { older: false, nothing: 0 });
+    READERS.lock().read(super::looks_like_page(img), || words_by(img, false), || words_by(img, true))
+}
+
+fn words_by(img: &RgbImage, older: bool) -> Res<Vec<Line>> {
     autoreleasepool(|_| {
         let c = handed(img)?;
         let ask = VNRecognizeTextRequest::new();
+        if older {
+            unsafe { ask.setRevision(OLDER) };
+        }
         ask.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
-        ask.setUsesLanguageCorrection(true);
+        // to correct what was read by the words of the language takes as long as the reading, and finds one word in a
+        // thousand more. Without telling the language apart, Arabic, Chinese, Japanese and Korean are not read at all
+        // (docs/bench/documents.txt)
+        ask.setUsesLanguageCorrection(false);
         ask.setAutomaticallyDetectsLanguage(true);
         // SAFETY: no options, so none of the wrong type
         let on = unsafe { VNImageRequestHandler::initWithCGImage_options(VNImageRequestHandler::alloc(), &c, &NSDictionary::new()) };
@@ -240,7 +302,7 @@ mod tests {
         let b = out.to_vec();
         let took = |most: u32, want: (u32, u32)| {
             let t = std::time::Instant::now();
-            let i = open(&Src::Bytes(&b), most).unwrap();
+            let i = open(&Src::Bytes(&b), None, most).unwrap();
             let t = t.elapsed();
             assert_eq!(i.dimensions(), want);
             // right on the right, green at the foot
@@ -249,5 +311,33 @@ mod tests {
         };
         took(100, (100, 75));
         println!("{:?} from the small one, {:?} from the photo", took(100, (100, 75)), took(1200, (1200, 900)));
+    }
+
+    #[test]
+    fn the_older_reader_takes_over_when_the_newer_one_stops() {
+        let line = |t: &str| Ok(vec![Line { text: t.into(), ..Default::default() }]);
+        let text = |r: Res<Vec<Line>>| r.unwrap().iter().map(|l| l.text.clone()).collect::<String>();
+        let bad = || anyhow::bail!("no reader");
+        // it fails: the other one from then on
+        let mut r = Readers::default();
+        assert_eq!(text(r.read(true, || line("new"), bad)), "new");
+        assert_eq!(text(r.read(false, bad, || line("old"))), "old");
+        assert_eq!(text(r.read(false, || line("new"), || line("old"))), "old");
+        // it finds nothing on a page with print
+        let mut r = Readers::default();
+        assert_eq!((text(r.read(true, || Ok(vec![]), || line("old"))), r.older), ("old".into(), true));
+        // photos without words are believed, but not for ever
+        let mut r = Readers::default();
+        for _ in 0..7 {
+            assert_eq!(text(r.read(false, || Ok(vec![]), || panic!("asked twice"))), "");
+        }
+        assert_eq!((text(r.read(false, || Ok(vec![]), || Ok(vec![]))), r.older), (String::new(), false));
+        for _ in 9..16 {
+            r.read(false, || Ok(vec![]), || panic!("asked twice")).unwrap();
+        }
+        assert_eq!((text(r.read(false, || Ok(vec![]), || line("old"))), r.older), ("old".into(), true));
+        // neither reads: why the first one did not
+        let mut r = Readers::default();
+        assert!(r.read(true, bad, || anyhow::bail!("other")).unwrap_err().to_string() == "no reader" && !r.older);
     }
 }

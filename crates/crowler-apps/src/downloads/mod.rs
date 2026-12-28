@@ -147,7 +147,11 @@ impl Sink for Through<'_> {
             let bytes = match self.stand.get(&name) {
                 Some(Stand::In(e)) => e.bytes(PICTURE).ok(),
                 Some(Stand::Here(b)) => Some(b.clone()),
-                None => None,
+                // out of a document that came with it: kept already
+                None => {
+                    parts.push(Part::Picture { media: Media::Kept(name), place, words, page });
+                    continue;
+                }
             };
             match bytes.filter(|b| can_be_seen(b)) {
                 Some(b) => parts.push(Part::Picture { media: self.out.keep(&name, &b)?, place, words, page }),

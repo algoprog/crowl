@@ -260,7 +260,7 @@ fn awkward_names_and_contents() {
     assert_eq!(read(&jpeg(&photo(200, 200)), "notes.txt").kind, Some(Kind::Image));
     // garbage by the name of something
     let noise: Vec<u8> = (0..5000).map(|i| noise(i) as u8).collect();
-    for n in ["a.pdf", "a.docx", "a.xlsx", "a.jpg", "a.txt", "a.mp3", "a.eml", "a.epub", "a.zip", "a.doc", "a.mp4", "a.mkv", "a.ods", "a.key"] {
+    for n in ["a.pdf", "a.docx", "a.xlsx", "a.jpg", "a.txt", "a.mp3", "a.eml", "a.epub", "a.zip", "a.doc", "a.mp4", "a.mkv", "a.ods", "a.key", "a.tif", "a.djvu"] {
         read(&noise, n);
     }
 }
@@ -324,6 +324,8 @@ fn damaged_files_do_no_harm() {
         ("a.webm", webm()),
         ("a.jpg", with_exif(&photo, 6)),
         ("a.png", png(&image::RgbImage::new(100, 100))),
+        ("a.tif", tiff(&[image::GrayImage::from_pixel(60, 80, image::Luma([90])), image::GrayImage::from_pixel(60, 80, image::Luma([200]))], true, |_| 2)),
+        ("a.djvu", djvu(&[(make::photo(120, 160), &["a line of it", "and one more"]), (make::photo(120, 160), &[])], "T")),
     ];
     if pdfium().is_some() {
         all.push(("a.pdf", pdf(&[lines(12.0, 80.0, LETTER), vec![Ink::Photo(photo.clone(), 200, 150, [0.0, 0.0, 595.0, 842.0])]])));

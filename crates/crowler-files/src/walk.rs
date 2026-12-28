@@ -1,14 +1,14 @@
 //! Walks the folders a person chose and hands in what is in them.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crowler_core::config::{self, AppSource, Config, Files, Indexing, real};
 use crowler_core::source::{Access, Done, Reader, Sink};
@@ -19,7 +19,7 @@ use parking_lot::Mutex;
 
 use crate::helper::no_downloads;
 use crate::kinds::{self, Form};
-use crate::read::{Read, Trouble, read_file};
+use crate::read::{Going, Read, Trouble, read_going};
 use crate::tools::Tools;
 use crate::used::{self, Uses};
 use crate::{Res, apps};
@@ -91,6 +91,8 @@ struct Reads {
     rules: Arc<Rules>,
 }
 type Here = Vec<Reads>;
+/// Files with many scanned pages, which are read after all others.
+type Scans = Mutex<VecDeque<Seen>>;
 
 /// How something is read, by the settings of the collections it is in.
 struct How {
@@ -126,14 +128,19 @@ struct Seen {
     modified: Option<Millis>,
     made: Option<Millis>,
     how: Arc<How>,
+    /// So many scanned pages of it are in the index already, when it was not read to its end; `ALL` when it is there as
+    /// it was before it changed. None: it is new.
+    has: Option<u32>,
 }
+
+const ALL: u32 = u32::MAX;
 
 impl Seen {
     fn path(&self) -> PathBuf {
         self.dir.join(&self.name)
     }
     fn new(dir: Arc<Path>, name: OsString, m: &Metadata, folder: bool, how: Arc<How>) -> Seen {
-        Seen { dir, name, folder, away: away(m), size: if folder { 0 } else { m.len() }, modified: m.modified().ok().and_then(millis), made: m.created().ok().and_then(millis).filter(|t| *t > 0), how }
+        Seen { dir, name, folder, away: away(m), size: if folder { 0 } else { m.len() }, modified: m.modified().ok().and_then(millis), made: m.created().ok().and_then(millis).filter(|t| *t > 0), how, has: None }
     }
 }
 
@@ -258,9 +265,13 @@ const BATCH: usize = 64;
 /// So many new files are listed before the first of them is read. In a folder with very many more the others wait, since
 /// the list of all would take too much memory.
 const LISTED: usize = if cfg!(test) { 10 } else { 1 << 18 };
+/// While files are read it is asked this often what has changed in the meantime.
+const ASKED: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 1000 });
 
 /// Not the version the walk sees: what stood in the way may be gone the next time, and the file still the same.
 const AGAIN: &str = "-again";
+/// The same for a long scan that is still being read, before the number of its pages that are.
+const SO_FAR: &str = "-pages-";
 
 /// How what lies in a folder that cannot be opened now may be known: by the way to it that somebody typed, or by the one
 /// path that it had when it could be. That may lead over a link to a disk that is not plugged in.
@@ -482,8 +493,8 @@ impl FilesReader {
         }
         let t = kinds::by_name(&s.name.to_string_lossy()).unwrap_or(kinds::UNKNOWN);
         let how = match t.form {
-            Form::Picture => format!("-{}", ix.read_pictures as u8),
-            Form::Pdf | Form::Docx | Form::Pptx | Form::Odt | Form::Odp | Form::Epub | Form::Iwork => format!("-{}{}{}", ix.read_pictures as u8, ix.pages_as_pictures.get(..1).unwrap_or(""), ix.page_pictures),
+            Form::Picture => format!("-{}{}", ix.read_pictures as u8, if crate::has_pages(&s.name.to_string_lossy()) { "p" } else { "" }),
+            Form::Pdf | Form::Djvu | Form::Docx | Form::Pptx | Form::Odt | Form::Odp | Form::Epub | Form::Iwork => format!("-{}{}{}", ix.read_pictures as u8, ix.pages_as_pictures.get(..1).unwrap_or(""), ix.page_pictures),
             // one that could not be opened is tried again once there is a program for it
             Form::Video => format!("-{}{}{}", ix.read_pictures as u8, ix.video_pictures, if self.tools.ffmpeg.is_some() { "f" } else { "" }),
             _ => String::new(),
@@ -538,29 +549,49 @@ impl FilesReader {
         f
     }
 
-    /// Reads one file and puts it together with what its folder says of it.
-    fn full(&self, s: &Seen, uses: &Uses) -> (Found, Option<Read>) {
+    /// Whether it has to be read. One that is in the index as it is stays there; of another it is noted how much is.
+    fn is_new(&self, s: &mut Seen, out: &mut dyn Sink) -> bool {
+        let ext = s.path().to_string_lossy().into_owned();
+        let (was, now) = (out.version(&ext), self.version(s));
+        if was.as_ref() == Some(&now) {
+            out.same_in(&ext, &s.how.collections);
+            return false;
+        }
+        s.has = was.map(|w| w.strip_prefix(&now).and_then(|w| w.strip_prefix(SO_FAR)?.parse().ok()).unwrap_or(ALL));
+        true
+    }
+
+    /// What was read of a file, put together with what its folder says of it.
+    fn with(&self, mut f: Found, mut r: Read) -> (Found, Option<Read>) {
+        f.kind = r.kind.or(f.kind);
+        f.mime = std::mem::take(&mut r.mime);
+        f.author = std::mem::take(&mut r.author);
+        f.people = std::mem::take(&mut r.people);
+        f.created = r.created.or(f.created);
+        f.extra.append(&mut r.extra);
+        if r.warning == Some(Trouble::NoPdf.to_string()) {
+            f.version.push_str(AGAIN);
+        }
+        if let Some(n) = r.more {
+            f.version.push_str(&format!("{SO_FAR}{n}"));
+        }
+        // people know the file's name; the document's own title is found too
+        if !r.title.is_empty() {
+            titled(&mut r.parts, &r.title);
+        }
+        (f, Some(r))
+    }
+
+    /// Reads one file. `later`: the pages of a scan are left for the next time. `early` is given what is read so far of a
+    /// long one, unless as much of it is in the index already.
+    fn full(&self, s: &Seen, uses: &Uses, stop: &AtomicBool, later: bool, early: &dyn Fn((Found, Option<Read>))) -> (Found, Option<Read>) {
         let mut f = self.found(s, uses);
         if !self.read_whole(s) {
             return (f, None);
         }
-        match read_file(&s.path(), &self.tools, &s.how.ix) {
-            Ok(mut r) => {
-                f.kind = r.kind.or(f.kind);
-                f.mime = std::mem::take(&mut r.mime);
-                f.author = std::mem::take(&mut r.author);
-                f.people = std::mem::take(&mut r.people);
-                f.created = r.created.or(f.created);
-                f.extra.append(&mut r.extra);
-                if r.warning == Some(Trouble::NoPdf.to_string()) {
-                    f.version.push_str(AGAIN);
-                }
-                // people know the file's name; the document's own title is found too
-                if !r.title.is_empty() {
-                    titled(&mut r.parts, &r.title);
-                }
-                (f, Some(r))
-            }
+        let so_far = |r: Read| if r.more > s.has { early(self.with(f.clone(), r)) };
+        match read_going(&s.path(), &self.tools, &s.how.ix, &Going { stop: &|| stop.load(Ordering::Relaxed), later, so_far: Some(&so_far) }) {
+            Ok(r) => self.with(f, r),
             Err(e) => {
                 let why = match e.downcast_ref::<std::io::Error>().map(|e| e.kind()) {
                     // gone since the walk saw it
@@ -588,8 +619,9 @@ impl FilesReader {
                         out.warn(w);
                     }
                 }
-                Some(w) => out.warn(format!("{}: {w}", config::short(&f.ext))),
-                None => {}
+                // (the rest of it is still to be read, and says the same)
+                Some(w) if r.more.is_none() => out.warn(format!("{}: {w}", config::short(&f.ext))),
+                _ => {}
             }
             f.parts = r.parts;
         }
@@ -609,13 +641,18 @@ impl FilesReader {
     /// cannot tell all that changed (a folder is gone, and with it files nobody named): then have `read` look over
     /// everything soon, which takes one look a file.
     pub fn touch(&self, paths: &[PathBuf], out: &mut dyn Sink) -> bool {
+        self.changed(paths, &AtomicBool::new(false), None, out)
+    }
+
+    /// The same. `scans`: long scans are left to those who read these.
+    fn changed(&self, paths: &[PathBuf], stop: &AtomicBool, scans: Option<&Scans>, out: &mut dyn Sink) -> bool {
         if !self.c.files.on {
             return true;
         }
         no_downloads(false);
         // who reads each folder on the way
         let mut known: HashMap<PathBuf, Here> = HashMap::new();
-        let (mut sure, mut programs) = (true, false);
+        let (mut sure, mut programs, mut new) = (true, false, vec![]);
         let mut paths: Vec<&PathBuf> = paths.iter().collect();
         paths.sort();
         paths.dedup();
@@ -684,38 +721,28 @@ impl FilesReader {
                 out.gone(&ext);
                 continue;
             };
-            if let Some(s) = s {
-                self.renew(&s, out);
-            }
+            new.extend(s);
             if folder {
                 // new here, or moved here with all that is in it
                 let mut more = vec![];
                 self.below(&path, &mut known, &mut more);
-                for s in more {
-                    if out.stop() {
-                        return false;
-                    }
-                    self.renew(&s, out);
-                }
+                new.extend(more);
             }
+        }
+        new.retain_mut(|s| self.is_new(s, out));
+        let uses: Uses = new.iter().filter(|s| !s.folder).map(|s| s.path()).map(|p| { let u = used::one(&p); (p, u) }).collect();
+        let n = new.len() as u64;
+        if let Err(e) = self.read_these(new, &uses, stop, (0, n), scans, out) {
+            out.warn(format!("What changed could not be kept ({e})."));
+            return false;
+        }
+        if stop.load(Ordering::Relaxed) {
+            return false;
         }
         if programs && let Err(e) = apps::read(&self.apps, out) {
             out.warn(format!("The apps on this computer could not be looked up ({e})."));
         }
         sure
-    }
-
-    /// One thing, read when it is not as it was.
-    fn renew(&self, s: &Seen, out: &mut dyn Sink) {
-        let path = s.path();
-        let ext = path.to_string_lossy().into_owned();
-        if out.version(&ext).as_deref() == Some(&self.version(s)) {
-            return out.same_in(&ext, &s.how.collections);
-        }
-        let uses: Uses = if s.folder { Uses::new() } else { [(path.clone(), used::one(&path))].into() };
-        if let Err(e) = self.hand_in(self.full(s, &uses), out) {
-            out.warn(format!("{}: it could not be kept ({e}).", config::short(&ext)));
-        }
     }
 
     /// Each of these folders where a walk begins, with those who read it.
@@ -850,14 +877,12 @@ impl Reader for FilesReader {
                     let Some(step) = from.next() else { break false };
                     match step {
                         Step::Found(v) => {
-                            for s in v {
-                                let ext = s.path().to_string_lossy().into_owned();
-                                if out.version(&ext).as_deref() == Some(&self.version(&s)) {
-                                    out.same_in(&ext, &s.how.collections);
-                                    same += 1;
-                                } else {
+                            for mut s in v {
+                                if self.is_new(&mut s, out) {
                                     new.push(s);
                                     listed += 1;
+                                } else {
+                                    same += 1;
                                 }
                             }
                         }
@@ -881,7 +906,7 @@ impl Reader for FilesReader {
                         }
                     }
                 }
-                self.read_these(new, &uses, &stop, (same + done, same + listed), out)?;
+                self.read_these(new, &uses, &stop, (same + done, same + listed), None, out)?;
                 done = listed;
             }
             Ok(())
@@ -896,19 +921,24 @@ impl Reader for FilesReader {
 
 impl FilesReader {
     /// Reads these files and hands them in: names first, then documents, then pictures, each from the newest on, since
-    /// what people look for is to come soon. `so_far`: how many are done, and how many there are.
-    fn read_these(&self, mut new: Vec<Seen>, uses: &Uses, stop: &AtomicBool, so_far: (u64, u64), out: &mut dyn Sink) -> Res {
+    /// what people look for is to come soon. The pages of long scans come after all else; until then these are found by
+    /// what else is known of them. What changes on the disk in the meantime is read in between. `so_far`: how many files
+    /// are done, and how many there are. `others`: this is such a change, and those who read these also read its scans.
+    fn read_these(&self, mut new: Vec<Seen>, uses: &Uses, stop: &AtomicBool, so_far: (u64, u64), others: Option<&Scans>, out: &mut dyn Sink) -> Res {
         new.sort_by_cached_key(|s| (self.turn(s), Reverse(s.modified)));
         let (mut done, all) = so_far;
-        let next = Mutex::new(new.into_iter());
-        let (to, from) = sync_channel(32);
-        let mut failed = None;
+        let own = Scans::default();
+        let (next, scans) = (Mutex::new(new.into_iter()), others.unwrap_or(&own));
+        // each with whether that is all of it
+        let (to, from) = sync_channel::<Vec<(bool, (Found, Option<Read>))>>(32);
+        let (mut failed, mut looked) = (None, Instant::now());
         std::thread::scope(|t| {
             for i in 0..self.threads() {
                 let (to, next) = (to.clone(), &next);
                 let work = move || {
                     no_downloads(false);
                     step_back(&self.c.indexing.speed);
+                    let early = |f| _ = to.send(vec![(false, f)]);
                     while !stop.load(Ordering::Relaxed) {
                         let some = {
                             let mut next = next.lock();
@@ -916,7 +946,26 @@ impl FilesReader {
                             let quick = next.as_slice().iter().take(BATCH).take_while(|s| self.turn(s) == 0).count();
                             next.by_ref().take(quick.max(1)).collect::<Vec<_>>()
                         };
-                        if some.is_empty() || to.send(some.iter().map(|s| self.full(s, uses)).collect::<Vec<_>>()).is_err() {
+                        if some.is_empty() {
+                            let Some(s) = others.is_none().then(|| scans.lock().pop_front()).flatten() else { break };
+                            if to.send(vec![(true, self.full(&s, uses, stop, false, &early))]).is_err() {
+                                break;
+                            }
+                            continue;
+                        }
+                        let mut done = Vec::with_capacity(some.len());
+                        for s in some {
+                            let f = self.full(&s, uses, stop, true, &early);
+                            let more = f.1.as_ref().and_then(|r| r.more);
+                            // one whose old words are still in the index keeps them until all is read
+                            if more.is_none() || more > s.has {
+                                done.push((more.is_none(), f));
+                            }
+                            if more.is_some() {
+                                scans.lock().push_back(s);
+                            }
+                        }
+                        if to.send(done).is_err() {
                             break;
                         }
                     }
@@ -928,7 +977,7 @@ impl FilesReader {
                 // look up now and then, also while a long document is read
                 match from.recv_timeout(Duration::from_millis(200)) {
                     Ok(some) => {
-                        for f in some {
+                        for (all_of_it, f) in some {
                             if failed.is_some() || stop.load(Ordering::Relaxed) {
                                 break;
                             }
@@ -936,7 +985,7 @@ impl FilesReader {
                                 failed = Some(e);
                                 stop.store(true, Ordering::Relaxed);
                             }
-                            done += 1;
+                            done += all_of_it as u64;
                             if out.stop() {
                                 stop.store(true, Ordering::Relaxed);
                             }
@@ -949,9 +998,21 @@ impl FilesReader {
                 if out.stop() {
                     stop.store(true, Ordering::Relaxed);
                 }
+                if others.is_none() && looked.elapsed() > ASKED && failed.is_none() && !stop.load(Ordering::Relaxed) {
+                    let paths = out.changed();
+                    if !paths.is_empty() && !self.changed(&paths, stop, Some(scans), out) {
+                        out.look_again();
+                    }
+                    looked = Instant::now();
+                }
             }
         });
-        failed.map_or(Ok(()), Err)
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        // one that came in between when nobody was left to read it
+        let left = std::mem::take(&mut *own.lock());
+        if left.is_empty() || stop.load(Ordering::Relaxed) { Ok(()) } else { self.read_these(left.into(), uses, stop, (done, all), None, out) }
     }
 }
 
@@ -959,6 +1020,84 @@ impl FilesReader {
 mod tests {
     use super::*;
     use crowler_core::source::Tray;
+
+    /// Takes its time. Once a hundred have come in, something else happens on the disk.
+    #[derive(Default)]
+    struct Slow {
+        tray: Tray,
+        order: Vec<String>,
+        then: Option<Box<dyn FnOnce() -> Vec<PathBuf>>>,
+        again: bool,
+    }
+    impl Sink for Slow {
+        fn version(&mut self, ext: &str) -> Option<String> {
+            self.tray.version(ext)
+        }
+        fn put(&mut self, item: Found) -> Res {
+            std::thread::sleep(Duration::from_millis(3));
+            self.order.push(item.title.clone());
+            self.tray.put(item)
+        }
+        fn same(&mut self, ext: &str) {
+            self.tray.same(ext)
+        }
+        fn gone(&mut self, ext: &str) {
+            self.tray.gone(ext)
+        }
+        fn uses(&mut self, _ext: &str, _uses: u32, _used: Option<Millis>) {}
+        fn cursor(&self) -> String {
+            self.tray.cursor()
+        }
+        fn set_cursor(&mut self, cursor: &str) {
+            self.tray.set_cursor(cursor)
+        }
+        fn keep(&mut self, name: &str, bytes: &[u8]) -> Res<Media> {
+            self.tray.keep(name, bytes)
+        }
+        fn changed(&mut self) -> Vec<PathBuf> {
+            self.then.take_if(|_| self.order.len() >= 100).map_or(vec![], |then| then())
+        }
+        fn look_again(&mut self) {
+            self.again = true;
+        }
+        fn stop(&self) -> bool {
+            false
+        }
+        fn progress(&mut self, _done: u64, _all: u64) {}
+        fn warn(&mut self, what: String) {
+            self.tray.warn(what)
+        }
+    }
+
+    #[test]
+    fn what_changes_while_others_are_read_is_read_in_between() {
+        let dir = tempfile::Builder::new().prefix("crowler").tempdir().unwrap();
+        let root = real(dir.path()).unwrap();
+        for i in 0..300 {
+            std::fs::write(root.join(format!("{i}.txt")), "words").unwrap();
+        }
+        let r = FilesReader::new(Files { folders: vec![root.to_string_lossy().into()], apps: false, ..Default::default() }, Indexing::default(), Arc::new(Tools::new(None, None)));
+        let late = root.join("late");
+        let then = {
+            let late = late.clone();
+            move || {
+                std::fs::create_dir(&late).unwrap();
+                std::fs::write(late.join("new.txt"), "a letter that came late").unwrap();
+                vec![late.with_file_name("gone.txt"), late]
+            }
+        };
+        let mut t = Slow { then: Some(Box::new(then)), ..Default::default() };
+        r.read(&AppSource::default(), &mut t).unwrap();
+        let at = t.order.iter().position(|n| n == "new.txt").unwrap();
+        assert!((100..290).contains(&at) && t.order.iter().filter(|n| *n == "new.txt").count() == 1, "{at} of {}", t.order.len());
+        assert!(t.tray.gone.iter().any(|g| g.ends_with("gone.txt")) && !t.again);
+        // a folder that is gone may have had more in it than anybody said
+        std::fs::remove_dir_all(&late).unwrap();
+        (0..300).for_each(|i| std::fs::write(root.join(format!("{i}.txt")), "other words").unwrap());
+        let mut t = Slow { then: Some(Box::new(move || vec![late])), tray: t.tray, ..Default::default() };
+        r.read(&AppSource::default(), &mut t).unwrap();
+        assert!(t.again && t.order.len() == 300);
+    }
 
     /// Has no room for more than so many. Notes how far it is said to be.
     struct Full(Tray, usize, (u64, u64));

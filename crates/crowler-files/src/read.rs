@@ -5,17 +5,17 @@ use std::fs::File;
 use std::io::{BufReader, Cursor, Read as _, Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use anyhow::{Context, bail};
 use crowler_core::config::Indexing;
 use crowler_core::source::Sink;
 use crowler_core::{Kind, Media, Millis, Part, md};
-use image::RgbImage;
 use serde_json::{Map, Value};
 
 use crate::kinds::{self, Form};
-use crate::picture::Line;
+use crate::picture::{Of, Seen};
 use crate::tools::Tools;
 use crate::{Res, layout, picture};
 
@@ -39,15 +39,39 @@ pub struct Read {
     /// One sentence when it could not be read, or not all of it.
     pub warning: Option<String>,
 
-    /// Pages of a PDF to be read from their picture: whole when they have no words of their own, else these parts of them.
+    /// Pages to be read from their picture: whole when they have no words of their own, else these parts of them.
     pub(crate) scans: Vec<(u32, Vec<[f32; 4]>)>,
+    /// Some are still to be read; so many are.
+    pub(crate) more: Option<u32>,
 }
+
+/// How a file is read when others wait too.
+#[derive(Clone, Copy)]
+pub(crate) struct Going<'a> {
+    /// The reading is to end, and nobody asks for what comes of it.
+    pub stop: &'a (dyn Fn() -> bool + Sync),
+    /// Where there are more than a few scanned pages, they are left for later: what else is in the file comes at once.
+    pub later: bool,
+    /// Is given what is read so far of a long scan, so that it is found before its last page is read.
+    pub so_far: Option<&'a dyn Fn(Read)>,
+}
+
+impl Default for Going<'_> {
+    fn default() -> Self {
+        Going { stop: &|| false, later: false, so_far: None }
+    }
+}
+
+/// Scanned pages that are read at once.
+const SOON: usize = 4;
+/// What is read of a long scan is given after so many pages, and then after four times as many each time.
+const SO_FAR: usize = 32;
 
 impl Read {
     /// Hands the pictures of `keep` to the sink, and says in `parts` where they are now.
     pub fn settle(&mut self, out: &mut dyn Sink) -> Res {
         for (name, bytes) in std::mem::take(&mut self.keep) {
-            let kept = out.keep(&name, &bytes)?;
+            let kept = out.keep_read(&name, &bytes)?;
             for p in &mut self.parts {
                 if let Part::Picture { media, .. } = p
                     && *media == Media::Kept(name.clone())
@@ -192,38 +216,38 @@ impl Ctx<'_> {
 /// Reads one file. An error means it could not be opened at all; a file that is damaged or locked comes back
 /// with what could be read and a `warning`.
 pub fn read_file(path: &Path, tools: &Tools, ix: &Indexing) -> Res<Read> {
+    read_going(path, tools, ix, &Going::default())
+}
+
+pub(crate) fn read_going(path: &Path, tools: &Tools, ix: &Indexing, going: &Going) -> Res<Read> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if path.is_dir() {
         return bundle(path, &name, tools, ix);
     }
     let src = Src::file(path)?;
-    let mut r = read_src(&src, &name, "", tools, ix, 0)?;
     // the names of kept pictures are the same each time the file is read, and no other file has them
     let own = format!("file-{:016x}-", crowler_core::hash64(&[&path.to_string_lossy()]));
+    let so_far = |r: Read| if let Some(tell) = going.so_far { tell(called(r, &own)) };
+    read_src(&src, &name, "", tools, ix, 0, &Going { so_far: going.so_far.is_some().then_some(&so_far), ..*going }).map(|r| called(r, &own))
+}
+
+/// With `own` before the names of its kept pictures.
+fn called(mut r: Read, own: &str) -> Read {
     for (name, _) in &mut r.keep {
-        name.insert_str(0, &own);
+        name.insert_str(0, own);
     }
     for p in &mut r.parts {
         if let Part::Picture { media: Media::Kept(name), .. } = p {
-            name.insert_str(0, &own);
+            name.insert_str(0, own);
         }
     }
-    Ok(r)
+    r
 }
 
 /// The same from memory, for attachments and downloads: `name` as it was given, `mime` when there is one.
 pub fn read_bytes(bytes: &[u8], name: &str, mime: &str, tools: &Tools, ix: &Indexing) -> Res<Read> {
-    let mut r = read_src(&Src::Bytes(bytes), name, mime, tools, ix, 0)?;
     let own = format!("part-{:016x}-", crowler_core::hash64(&[name, &bytes.len().to_string(), &format!("{:?}", &bytes[..bytes.len().min(4096)])]));
-    for (name, _) in &mut r.keep {
-        name.insert_str(0, &own);
-    }
-    for p in &mut r.parts {
-        if let Part::Picture { media: Media::Kept(name), .. } = p {
-            name.insert_str(0, &own);
-        }
-    }
-    Ok(r)
+    read_src(&Src::Bytes(bytes), name, mime, tools, ix, 0, &Going::default()).map(|r| called(r, &own))
 }
 
 /// A folder that people see as one document (older Pages and Keynote files, RTF with pictures).
@@ -240,7 +264,7 @@ fn bundle(path: &Path, name: &str, tools: &Tools, ix: &Indexing) -> Res<Read> {
     Ok(Read { kind: Some(t.kind), mime: t.mime.into(), ..Default::default() })
 }
 
-pub(crate) fn read_src(src: &Src, name: &str, mime: &str, tools: &Tools, ix: &Indexing, depth: u32) -> Res<Read> {
+pub(crate) fn read_src(src: &Src, name: &str, mime: &str, tools: &Tools, ix: &Indexing, depth: u32, going: &Going) -> Res<Read> {
     let head = src.head(8192)?;
     let t = kinds::settle(name, mime, &head);
     let cx = Ctx { name, ix, tools, until: Instant::now() + tools.patience(), depth };
@@ -253,15 +277,20 @@ pub(crate) fn read_src(src: &Src, name: &str, mime: &str, tools: &Tools, ix: &In
     } else {
         inside(src, t, &head, &cx)
     };
+    r.title = real_title(&r.title, name);
     if depth == 0 {
         if t.form == Form::Video {
-            crate::video::moments(src, &mut r, &cx);
+            crate::video::moments(src, &mut r, &cx, going);
         }
-        words_of_pictures(src, &mut r, &cx);
+        if going.later && ix.read_pictures && r.scans.iter().filter(|s| s.1.is_empty()).count() > SOON {
+            r.scans.clear();
+            r.more = Some(0);
+        } else {
+            words_of_pictures(src, &mut r, &cx, going);
+        }
         keep_small(&mut r, &ix.speed, tools);
         keep_pages(src, &mut r, &cx);
     }
-    r.title = real_title(&r.title, name);
     Ok(r)
 }
 
@@ -308,6 +337,7 @@ fn dispatch(src: &Src, form: Form, head: &[u8], cx: &Ctx, r: &mut Read) -> Res {
         Form::Contacts => crate::cards::contacts(src, cx, r),
         Form::Rtf => crate::old::rtf(src, cx, r),
         Form::Pdf => crate::pdf::read(src, cx, r),
+        Form::Djvu => crate::djvu::read(src, cx, r),
         Form::Docx => crate::office::docx(src, cx, r),
         Form::Pptx => crate::office::pptx(src, cx, r),
         Form::Odt | Form::Odp => crate::office::open(src, cx, r),
@@ -343,32 +373,61 @@ pub(crate) fn shortened(s: &str, most: usize) -> String {
     out
 }
 
-/// Reads the words in pictures: scanned pages, photos of documents, screenshots, slides that are one picture.
-fn words_of_pictures(src: &Src, r: &mut Read, cx: &Ctx) {
-    // each page has its own time: a long scan is worth the wait, one page that hangs is not
-    let lines = |img: &RgbImage| -> Vec<Line> {
-        if !cx.ix.read_pictures {
-            return vec![];
+/// Does this with each of them, so many at the same time, and gives what comes of it in their order.
+pub(crate) fn side_by_side<T: Sync, R: Send>(all: &[T], at_once: u32, what: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    if at_once < 2 || all.len() < 2 {
+        return all.iter().map(what).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let one = || {
+        let mut done = vec![];
+        while let Some((i, x)) = Some(next.fetch_add(1, Ordering::Relaxed)).and_then(|i| Some((i, all.get(i)?))) {
+            done.push((i, what(x)));
         }
-        catch_unwind(AssertUnwindSafe(|| picture::lines_in(img, &cx.ix.speed, cx.tools))).ok().and_then(|r| r.ok()).unwrap_or_default()
+        done
     };
-    // a sheet of paper has columns and tables, a photo only a few words here and there
-    let said = |img: &RgbImage, sheet: bool| {
-        let lines = lines(img);
-        if sheet { layout::text_of(layout::from_picture(1, &lines, img.dimensions()), cx.tools.limits.text) } else { picture::as_text(&picture::in_order(lines)) }
+    let mut done: Vec<(usize, R)> = std::thread::scope(|s| {
+        let some: Vec<_> = (1..all.len().min(at_once as usize)).map(|_| s.spawn(one)).collect();
+        let mut done = one();
+        some.into_iter().for_each(|t| done.extend(t.join().unwrap_or_default()));
+        done
+    });
+    done.sort_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
+}
+
+/// What a picture says. A sheet of paper has columns and tables, a photo only a few words here and there.
+pub(crate) fn text_of(s: Seen, sheet: bool, most: usize) -> String {
+    if sheet { layout::text_of(layout::from_picture(1, &s.lines, s.size), most) } else { picture::as_text(&picture::in_order(s.lines)) }
+}
+
+/// Reads the words in pictures: scanned pages, photos of documents, screenshots, slides that are one picture.
+fn words_of_pictures(src: &Src, r: &mut Read, cx: &Ctx, going: &Going) {
+    let at_once = cx.tools.pictures_at_once(&cx.ix.speed);
+    // each picture has its own time: a long scan is worth the wait, one page that hangs is not
+    let seen = |src: &Src, of: Of, parts: &[[f32; 4]]| -> Option<Vec<Seen>> {
+        if (going.stop)() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| picture::said_in(src, of, parts, &cx.ix.speed, cx.tools))).ok()?.ok()
     };
-    let beside = |text: &str| shortened(&md::plain(text), BESIDE);
     if r.kind == Some(Kind::Image) {
-        if matches!(r.parts.first(), Some(Part::Picture { .. })) {
-            let Ok(img) = picture::open(src, picture::FINE, &cx.ix.speed, cx.tools) else {
-                // it has a size and a date, but no program here can show it
-                r.parts.clear();
-                r.keep.clear();
-                r.warning.get_or_insert_with(|| "This picture could not be opened. It may be damaged, so it is found by its name only.".into());
-                return;
-            };
-            let sheet = picture::looks_like_page(&img);
-            let text = said(&img, sheet);
+        if !matches!(r.parts.first(), Some(Part::Picture { .. })) {
+            return;
+        }
+        let read = if cx.ix.read_pictures { seen(src, Of::Picture, &[]).and_then(|mut s| s.pop()) } else { None };
+        // one whose words cannot be read is still looked at
+        let read = read.or_else(|| picture::open(src, picture::FINE, &cx.ix.speed, cx.tools).ok().map(|i| Seen { page: picture::looks_like_page(&i), ..Default::default() }));
+        let Some(read) = read else {
+            // it has a size and a date, but no program here can show it
+            r.parts.clear();
+            r.keep.clear();
+            r.warning.get_or_insert_with(|| "This picture could not be opened. It may be damaged, so it is found by its name only.".into());
+            return;
+        };
+        let sheet = read.page;
+        if !sheet || r.scans.is_empty() || !cx.ix.read_pictures {
+            let text = text_of(read, sheet, cx.tools.limits.text);
             if let Some(Part::Picture { words, page, .. }) = r.parts.first_mut() {
                 *words = beside(&text);
                 *page = sheet;
@@ -377,48 +436,76 @@ fn words_of_pictures(src: &Src, r: &mut Read, cx: &Ctx) {
             if text.len() >= 40 {
                 r.parts.push(Part::at(text, "in the picture"));
             }
+            return;
         }
-        return;
+        // a letter from a scanner, in one file with all its pages
+        r.kind = Some(Kind::Document);
+        r.parts.remove(0);
+        r.keep.clear();
+        r.note("pages", r.scans.len());
+        crate::pages::hand_in(src, vec![], r.scans.iter().map(|s| s.0).take(cx.pictures()).collect(), cx, r);
     }
     if !cx.ix.read_pictures {
         r.scans.clear();
         return;
     }
     // pictures of slides and the previews of Pages files say what no text in the file does
-    for (i, (_, bytes)) in r.keep.iter().enumerate() {
-        let Some(at) = r.parts.iter().position(|p| matches!(p, Part::Picture { media: Media::Kept(n), .. } if *n == r.keep[i].0)) else { continue };
-        if let Ok(img) = picture::open(&Src::Bytes(bytes), picture::FINE, &cx.ix.speed, cx.tools) {
-            let text = said(&img, true);
-            if let Part::Picture { words, place, .. } = &mut r.parts[at] {
-                if words.is_empty() {
-                    *words = beside(&text);
-                }
-                if text.len() >= 40 {
-                    let p = Part::at(text, place.clone());
-                    r.parts.insert(at + 1, p);
-                }
+    let of_part = |r: &Read, name: &str| r.parts.iter().position(|p| matches!(p, Part::Picture { media: Media::Kept(n), .. } if n == name));
+    let kept: Vec<(&str, &[u8])> = r.keep.iter().filter(|k| of_part(r, &k.0).is_some()).map(|k| (&*k.0, &*k.1)).collect();
+    let texts = side_by_side(&kept, at_once, |k| seen(&Src::Bytes(k.1), Of::Picture, &[]).and_then(|mut s| s.pop()).map(|s| (k.0.to_string(), text_of(s, true, cx.tools.limits.text))));
+    for (name, text) in texts.into_iter().flatten() {
+        let Some(at) = of_part(r, &name) else { continue };
+        if let Part::Picture { words, place, .. } = &mut r.parts[at] {
+            if words.is_empty() {
+                *words = beside(&text);
+            }
+            if text.len() >= 40 {
+                let p = Part::at(text, place.clone());
+                r.parts.insert(at + 1, p);
             }
         }
     }
     // pages that have nothing but their picture come first
     let mut scans = std::mem::take(&mut r.scans);
     scans.sort_by_key(|s| !s.1.is_empty());
-    let (mut pages, mut others) = (vec![], vec![]);
-    for (n, parts) in scans.iter().take(cx.tools.limits.scanned_pages as usize) {
-        let Ok(img) = crate::pdf::page(src, *n, picture::FINE, &cx.ix.speed, cx.tools) else { continue };
-        if parts.is_empty() {
-            pages.push(layout::from_picture(*n, &lines(&img), img.dimensions()));
-        }
-        // a chart or a table that is a picture, on a page with text
-        for [x0, y0, x1, y1] in parts {
-            let ([x0, x1], [y0, y1]) = ([x0, x1].map(|x| (x * img.width() as f32) as u32), [y0, y1].map(|y| (y * img.height() as f32) as u32));
-            let text = said(&image::imageops::crop_imm(&img, x0, y0, x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1)).to_image(), true);
-            if text.chars().filter(|c| c.is_alphanumeric()).count() >= 12 {
-                // large letters in a chart are no headings of the document
-                others.push((*n, text.lines().map(|l| md::heading_of(l).map_or(l, |h| h.1)).collect::<Vec<_>>().join("\n")));
+    let (mut pages, mut others, mut letters) = (vec![], vec![], 0);
+    let (mut done, mut next) = (0, SO_FAR);
+    while done < scans.len() && letters < cx.tools.limits.text && !(going.stop)() {
+        let some = &scans[done..scans.len().min(next)];
+        for (one, (n, parts)) in side_by_side(some, at_once, |(n, parts)| seen(src, Of::Page(*n), parts)).into_iter().zip(some) {
+            for s in one.unwrap_or_default() {
+                if parts.is_empty() {
+                    let page = layout::from_picture(*n, &s.lines, s.size);
+                    letters += page.letters();
+                    pages.push(page);
+                    continue;
+                }
+                // a chart or a table that is a picture, on a page with text
+                let text = text_of(s, true, cx.tools.limits.text);
+                if text.chars().filter(|c| c.is_alphanumeric()).count() >= 12 {
+                    // large letters in a chart are no headings of the document
+                    others.push((*n, text.lines().map(|l| md::heading_of(l).map_or(l, |h| h.1)).collect::<Vec<_>>().join("\n")));
+                }
             }
         }
+        (done, next) = (done + some.len(), next * 4);
+        if let Some(tell) = going.so_far.filter(|_| done < scans.len()) {
+            let mut early = r.clone();
+            early.more = Some(done as u32);
+            put_in(&mut early, pages.clone(), others.clone(), cx);
+            tell(early);
+        }
     }
+    put_in(r, pages, others, cx);
+}
+
+/// The words that go along with a picture.
+fn beside(text: &str) -> String {
+    shortened(&md::plain(text), BESIDE)
+}
+
+/// Puts what was read from the pictures of pages where it belongs: whole pages, and what is said in parts of others.
+fn put_in(r: &mut Read, pages: Vec<layout::Laid>, others: Vec<(u32, String)>, cx: &Ctx) {
     for (n, text) in others {
         let at = r.parts.iter().position(|p| page_of(p) > n).unwrap_or(r.parts.len());
         r.parts.insert(at, Part::at(text, format!("page {n}")));
@@ -433,9 +520,6 @@ fn words_of_pictures(src: &Src, r: &mut Read, cx: &Ctx) {
         let n = page_of(&p);
         let at = here.unwrap_or_else(|| r.parts.iter().position(|p| page_of(p) > n).unwrap_or(r.parts.len()));
         r.parts.insert(at, p);
-    }
-    if scans.len() > cx.tools.limits.scanned_pages as usize {
-        r.note("scanned_pages_read", cx.tools.limits.scanned_pages);
     }
 }
 
@@ -500,6 +584,16 @@ pub(crate) fn locked<T>() -> Res<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_done_side_by_side_comes_back_in_order() {
+        let all: Vec<u64> = (0..40).collect();
+        let slow = |n: &u64| { std::thread::sleep(std::time::Duration::from_millis(n * 7 % 5)); n * 2 };
+        for at_once in [0, 1, 3, 100] {
+            assert_eq!(side_by_side(&all, at_once, slow), all.iter().map(|n| n * 2).collect::<Vec<_>>());
+        }
+        assert!(side_by_side(&all[..0], 4, slow).is_empty());
+    }
 
     #[test]
     fn titles_programs_make_up_are_left_out() {

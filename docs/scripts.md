@@ -93,7 +93,7 @@ ask("/v1/ingest/plants", {
 - **`kind`** is one of `note`, `task`, `event`, `contact`, `message`, `mail`, `post`, `page`, `bookmark`, `document`, `sheet`, `slides`, `code`, `image`, `video`, `audio`, `session`, `file`.
 - **`done`**: `"whole"` says these are all there are, and takes out what you handed in before and did not name now. `"part"` leaves the others as they are.
 - **Long things** go in `parts` instead of `text`: a list of `{"text", "place"}`, where the place is a page or a heading.
-- **Pictures and documents** go in `keep`: `[{"name": "fern.jpg", "data": "…"}]`, in Base64. A part names its picture with `"picture": "fern.jpg"`, an item its document with `"file": "care.pdf"`. Crowler reads the document as it reads files.
+- **Pictures and documents** go in `keep`: `[{"name": "fern.jpg", "data": "…"}]`, in Base64. A part names its picture with `"picture": "fern.jpg"`, an item its document with `"file": "care.pdf"`. Crowler reads the document as it reads files, and a little later the words in the pictures.
 - **Only what changed**: `POST /v1/known` with `{"source": "plants", "ids": ["7"]}` gives back the `version` kept of each. List the ids that did not change under `same`.
 - **Which [collections](collections.md) it is in**: `"collections": ["garden"]`, by id or name, beside the other fields of an item. Say it each time you hand it in.
 - **Things that need no learning**: with `"learn": false` an item is found by its words alone. Say it for what comes in thousands and says little, such as lines of a log.

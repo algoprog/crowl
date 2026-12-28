@@ -449,25 +449,25 @@ fn after<'a>(before: &str, text: &'a str) -> &'a str {
 
 fn view(e: &Engine, a: View, closed: &Closed) -> Result<Told> {
     let i = item(e, a.id, closed)?;
-    let pdf = i.open.to_lowercase().ends_with(".pdf");
+    let pages = crowler_files::has_pages(&i.open);
     let page = |n: u32| Media::PdfPage(i.open.clone(), n);
     let (media, place) = match (a.page, a.passage) {
         (Some(n), _) => {
-            ensure!(pdf, "Only a PDF has pages to look at. Leave `page` out.");
+            ensure!(pages, "Only a PDF, a DjVu or a TIFF has pages to look at. Leave `page` out.");
             ensure!(n > 0, "Pages are counted from 1.");
             (Some(page(n)), format!("page {n}"))
         }
         (None, Some(n)) => {
             let c = e.ix.store.chunks_of(i.id, n, 1)?.into_iter().find(|c| c.ord == n).ok_or_else(|| anyhow!("It has no passage {n}."))?;
             // a passage of text: the picture it stands with
-            let on = c.place.strip_prefix("page ").and_then(|p| p.split(' ').next()?.parse().ok()).filter(|_| pdf);
+            let on = c.place.strip_prefix("page ").and_then(|p| p.split(' ').next()?.parse().ok()).filter(|_| pages);
             let m = match c.media.clone() {
                 Some(m) => Some(m),
                 None => e.ix.store.media_beside(&c)?.or(on.map(page)),
             };
             (m, c.place)
         }
-        (None, None) => (e.ix.store.media_of(i.id)?.or(pdf.then(|| page(1))), String::new()),
+        (None, None) => (e.ix.store.media_of(i.id)?.or(pages.then(|| page(1))), String::new()),
     };
     let media = media.ok_or_else(|| anyhow!("There is no picture of this. `read` gives its text."))?;
     // small print has to be readable

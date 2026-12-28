@@ -81,12 +81,24 @@ pub trait Sink {
 
     /// Keeps a picture that has no lasting file of its own, and says where it can be looked at. The same `name` replaces it.
     fn keep(&mut self, name: &str, bytes: &[u8]) -> Result<Media>;
+    /// The same for one whose words are known already: nobody has to read them later.
+    fn keep_read(&mut self, name: &str, bytes: &[u8]) -> Result<Media> {
+        self.keep(name, bytes)
+    }
 
     /// Reads a document that came along with an item, such as an attachment: its text and pictures, to go with the
     /// item. Nothing where it cannot be read or is not wanted.
     fn inside(&mut self, _name: &str, _mime: &str, _bytes: &[u8]) -> Vec<Part> {
         vec![]
     }
+
+    /// Paths that changed on the disk since the reading began, for a reader that sees to them in between. They are not
+    /// told again.
+    fn changed(&mut self) -> Vec<PathBuf> {
+        vec![]
+    }
+    /// It cannot be told what changed: all of it is to be looked over again after this reading.
+    fn look_again(&mut self) {}
 
     /// True when the reader should end now, with what it has.
     fn stop(&self) -> bool;

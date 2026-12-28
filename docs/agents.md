@@ -41,7 +41,7 @@ The command is there as soon as assistants are switched on in Settings, and stay
 |---|---|
 | `search` | The best results for a description, a question or words: what each is, where it is, and the passage that fits. Or what is most like a result |
 | `read` | The text of a result, in parts, or only the passages about one thing |
-| `view` | A photo, a page of a PDF, a picture in a document, or a moment of a video, as a picture |
+| `view` | A photo, a page of a PDF or of a scan, a picture in a document, or a moment of a video, as a picture |
 | `sources` | What Crowler has read, and what you keep closed |
 | `collections` | Your [collections](collections.md), and what is in each |
 | `set_collection`, `remove_collection` | Makes a collection, changes or removes one. [Only once you allow it](#collections) |

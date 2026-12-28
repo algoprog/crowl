@@ -98,7 +98,7 @@ impl Group {
 pub enum Media {
     /// A picture file.
     File(String),
-    /// One page of a PDF, from 1.
+    /// One page of a PDF, a DjVu or a TIFF, from 1.
     PdfPage(String, u32),
     /// What a film shows at a time, in milliseconds.
     Moment(String, u32),
@@ -186,6 +186,8 @@ pub struct Found {
     /// The collections it is in, by id, beside those that have all of its source.
     pub collections: Vec<String>,
     pub parts: Vec<Part>,
+    /// Those of its pictures (`Media::code`) that may have words in them which nobody has read yet.
+    pub to_read: Vec<String>,
     /// Small facts for the preview: width, height, duration, camera, status, reactions.
     pub extra: Map<String, Value>,
 }
