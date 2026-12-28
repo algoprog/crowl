@@ -329,13 +329,12 @@ impl Lexical {
     pub fn meant(&self, q: &Query) -> Vec<Meant> {
         let ready = self.ready();
         let all = ready.searcher.num_docs().max(1) as f32;
-        // how many passages have it, in the field where most do
-        let count = |w: &str| (0..FIELDS).map(|f| ready.having(f, w)).max().unwrap_or(0) as f32;
+        let count = |words: &[&str]| ready.having(words, &[TITLE, NAMES, ABOUT, BODY]).into_iter().map(|n| n as f32).collect::<Vec<_>>();
         let telling = |n: f32| (1.0 + (all - n + 0.5).max(0.5) / (n + 0.5)).ln().max(0.1);
         q.words
             .iter()
-            .map(|w| {
-                let itself = count(&w.stem);
+            .zip(count(&q.words.iter().map(|w| w.stem.as_str()).collect::<Vec<_>>()))
+            .map(|(w, itself)| {
                 let mut m = Meant { words: vec![(w.stem.clone(), 1.0)], weight: telling(itself), guessed: false };
                 let typed = w.raw.chars().count();
                 if w.open && typed >= 1 {
@@ -361,14 +360,14 @@ impl Lexical {
                     m.weight = telling(n.min(all));
                 }
                 if itself == 0.0 && m.words.len() == 1 {
-                    if w.parts.iter().any(|p| count(p) > 0.0) {
+                    if count(&w.parts.iter().map(String::as_str).collect::<Vec<_>>()).iter().any(|n| *n > 0.0) {
                         // a glued name that is written apart here
                         m.words.extend(w.parts.iter().map(|p| (p.clone(), 0.8 / w.parts.len() as f32)));
                         m.weight = telling(1.0);
                     } else if typed >= 4 && !w.raw.contains(|c: char| c.is_ascii_digit()) {
                         let near = self.near(&ready.searcher, &w.stem, &[self.f.title, self.f.names, self.f.body]);
                         if !near.is_empty() {
-                            m.weight = telling(near.iter().map(|n| count(&n.0)).sum());
+                            m.weight = telling(count(&near.iter().map(|n| n.0.as_str()).collect::<Vec<_>>()).iter().sum());
                             m.words.extend(near);
                             m.guessed = true;
                         }
@@ -390,32 +389,49 @@ impl Lexical {
         const ENOUGH: usize = 60;
         /// Of a rarer start, words gone through in a part.
         const LOOKED_AT: usize = if cfg!(test) { 40 } else { 6000 };
-        let mut found: HashMap<String, u32> = HashMap::new();
-        let common = self.common.read();
-        for f in fields {
-            let known: Vec<(&str, u32)> = common.iter().flat_map(|c| c.starting(*f, start)).collect();
-            if known.len() >= ENOUGH {
-                known.into_iter().for_each(|(w, n)| *found.entry(w.to_string()).or_default() += n);
-                continue;
-            }
-            for p in ready.parts() {
-                let Ok(mut words) = p.fields[*f].terms().range().ge(start).into_stream() else { continue };
+        /// Gone through by one thread.
+        const PARTS: usize = 4;
+        let add = |all: &mut HashMap<String, u32>, w: &str, n: u32| match all.get_mut(w) {
+            Some(x) => *x += n,
+            None => _ = all.insert(w.to_string(), n),
+        };
+        let of = |f: usize, parts: &[add::Part]| {
+            let mut found = HashMap::new();
+            for p in parts {
+                let Ok(mut words) = p.fields[f].terms().range().ge(start).into_stream() else { continue };
                 let mut left = LOOKED_AT;
                 while left > 0 && words.advance() && words.key().starts_with(start.as_bytes()) {
                     left -= 1;
                     if let Ok(w) = std::str::from_utf8(words.key()) {
-                        let n = words.value().doc_freq;
-                        match found.get_mut(w) {
-                            Some(x) => *x += n,
-                            None => {
-                                found.insert(w.to_string(), n);
-                            }
-                        }
+                        add(&mut found, w, words.value().doc_freq);
                     }
                 }
             }
+            found
+        };
+        let mut all: HashMap<String, u32> = HashMap::new();
+        let common = self.common.read();
+        for f in fields {
+            let known: Vec<(&str, u32)> = common.iter().flat_map(|c| c.starting(*f, start)).collect();
+            if known.len() >= ENOUGH {
+                known.into_iter().for_each(|(w, n)| add(&mut all, w, n));
+                continue;
+            }
+            let mut found = match ready.parts() {
+                few if few.len() <= PARTS => of(*f, few),
+                many => many.par_chunks(PARTS).map(|p| of(*f, p)).reduce(HashMap::new, |mut a, b| {
+                    b.iter().for_each(|(w, n)| add(&mut a, w, *n));
+                    a
+                }),
+            };
+            // where so many begin so that not all were gone through, these are not left out
+            for (w, n) in known {
+                let here = found.remove(w).unwrap_or(0);
+                add(&mut found, w, n.max(here));
+            }
+            found.iter().for_each(|(w, n)| add(&mut all, w, *n));
         }
-        let mut v: Vec<(String, u32)> = found.into_iter().collect();
+        let mut v: Vec<(String, u32)> = all.into_iter().collect();
         v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         v.truncate(ENOUGH);
         v
@@ -477,19 +493,19 @@ impl Lexical {
     /// The words that set a text apart from the rest: many in it, few elsewhere. `own`: only those that also stand in
     /// other items, when each stands in so many titles and passages of its own.
     pub fn telling(&self, words: &HashMap<String, u32>, own: Option<&HashMap<String, u32>>, most: usize) -> Vec<String> {
-        let s = &self.ready().searcher;
-        let all = s.num_docs().max(1) as f32;
-        let having = |f: Field, w: &str| s.doc_freq(&Term::from_field_text(f, w)).unwrap_or(0) as u32;
+        let ready = self.ready();
+        let all = ready.searcher.num_docs().max(1) as f32;
+        let words: Vec<(&String, &u32)> = words.iter().filter(|(w, _)| w.chars().count() > 2 && !w.contains(|c: char| c.is_ascii_digit()) && !crate::words::is_common(w)).collect();
+        let having = |field: usize| ready.having(&words.iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), &[field]);
         let mut v: Vec<(f32, &String)> = words
             .iter()
-            .filter(|(w, _)| w.chars().count() > 2 && !w.contains(|c: char| c.is_ascii_digit()) && !crate::words::is_common(w))
-            .filter_map(|(w, n)| {
-                let c = having(self.f.body, w);
-                if own.is_some_and(|own| c + having(self.f.title, w) <= own.get(w).copied().unwrap_or(0)) {
+            .zip(having(BODY).into_iter().zip(having(TITLE)))
+            .filter_map(|((w, n), (c, in_titles))| {
+                if own.is_some_and(|own| c + in_titles <= own.get(*w).copied().unwrap_or(0) as u64) {
                     return None;
                 }
                 let c = c as f32;
-                Some((*n as f32 / (*n as f32 + 1.2) * (1.0 + (all - c + 0.5).max(0.5) / (c + 0.5)).ln(), w))
+                Some((**n as f32 / (**n as f32 + 1.2) * (1.0 + (all - c + 0.5).max(0.5) / (c + 0.5)).ln(), *w))
             })
             .collect();
         v.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));

@@ -275,9 +275,16 @@ impl Ready {
         kept.insert(of, lists.clone());
         Ok(lists)
     }
-    /// How many passages have a word in a field.
-    pub fn having(&self, field: usize, word: &str) -> u64 {
-        self.lists(field, word).map_or(0, |l| entries(&l))
+    /// The lists of all of these words, each in its field.
+    fn all_lists(&self, words: &[(usize, &str)]) -> Result<Vec<Lists>> {
+        let of = |(field, word): &(usize, &str)| self.lists(*field, word);
+        if words.len() * self.parts.len() > LOOKED_UP { words.par_iter().map(of).collect() } else { words.iter().map(of).collect() }
+    }
+    /// How many passages have each of these words, in the field where most do.
+    pub fn having(&self, words: &[&str], fields: &[usize]) -> Vec<u64> {
+        let all: Vec<(usize, &str)> = words.iter().flat_map(|w| fields.iter().map(move |f| (*f, *w))).collect();
+        let lists = self.all_lists(&all).unwrap_or_default();
+        (0..words.len()).map(|i| lists.iter().skip(i * fields.len()).take(fields.len()).map(entries).max().unwrap_or(0)).collect()
     }
 
     /// The best passage of each of the `most` best items.
@@ -312,8 +319,7 @@ impl Ready {
     }
     fn search<'a>(&'a self, asked: &'a Asked, most: usize, lift: &'a dyn Lift) -> Result<Search<'a>> {
         let ways: Vec<&Way> = asked.words.iter().chain(&asked.must).flatten().chain(&asked.without).collect();
-        let of = |w: &&Way| self.lists(w.field, &w.word);
-        let lists: Vec<Lists> = if ways.len() * self.parts.len() > LOOKED_UP { ways.par_iter().map(of).collect::<Result<_>>()? } else { ways.iter().map(of).collect::<Result<_>>()? };
+        let lists = self.all_lists(&ways.iter().map(|w| (w.field, w.word.as_str())).collect::<Vec<_>>())?;
         // a word that is nearly everywhere says nothing
         let all = self.passages();
         let worth = ways.iter().zip(&lists).map(|(w, l)| w.worth * (SOON + 1.0) * (rarity(all, entries(l)) / 0.1).min(1.0)).collect();
