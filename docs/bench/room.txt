@@ -50,3 +50,8 @@ found nearly as well. But this takes a table of 1 MB that holds for one model al
 
 4. What else would save little: passages packed several at a time instead of one by one, which each search would have to unpack;
 and the 160 letters that a passage shares with the one before, which would have to be put together again to show it.
+
+5. Memory. The index stays on the disk: the system reads what a search needs, keeps it while there is room, and lets it go when
+something else needs that. Crowler's own memory with these 35,000 files is 18 MB once open and 29 MB after 300 searches by words,
+as it was with 0.3.0 (the middle one of three rounds, as macOS' `footprint` says it). With ten million things the
+index takes 15 MB once open and 59 MB after many searches (scale.txt, part 4).
