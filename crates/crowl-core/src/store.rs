@@ -165,8 +165,9 @@ const AGAIN: [(&str, &str, &str); 3] = [
     ("embed again", "SELECT ifnull(max(id), 0) FROM chunks", EMBED_AGAIN),
 ];
 const LAST_ITEM: &str = "SELECT ifnull(max(id), 0) FROM items";
-/// Of what is looked up one by one, so many by the same thread.
+/// Of what is looked up one by one, so many by the same thread, and all that one thread has within this time.
 const EACH: usize = 16;
+const ALONE: Duration = Duration::from_micros(500);
 
 pub struct Store {
     write: Mutex<Connection>,
@@ -361,6 +362,16 @@ impl Store {
         }
         self.heed(f(&self.read[self.turn.fetch_add(1, Ordering::Relaxed) % self.read.len()].lock()))
     }
+    /// The same for many small questions. The file is locked once for all of them, which for each would take longer than
+    /// to answer it, and they see one state of things.
+    fn reading_many<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        self.reading(|c| {
+            let t = c.unchecked_transaction()?;
+            let out = f(&t)?;
+            t.finish()?;
+            Ok(out)
+        })
+    }
     fn writing<T>(&self, f: impl FnOnce(&Transaction) -> Result<T>) -> Result<T> {
         let mut c = self.write.lock();
         self.heed((|| {
@@ -513,27 +524,39 @@ impl Store {
         self.reading(|c| Ok(c.prepare_cached("SELECT id FROM items WHERE src = ?1")?.query_map([src], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?))
     }
     pub fn by_ext(&self, src: u16, exts: &[String]) -> Result<Vec<u32>> {
-        self.reading(|c| {
+        self.reading_many(|c| {
             let mut q = c.prepare_cached("SELECT id FROM items WHERE key = ?1")?;
             Ok(exts.iter().filter_map(|e| q.query_row([key(src, e)], |r| r.get(0)).optional().transpose()).collect::<rusqlite::Result<_>>()?)
         })
     }
 
-    /// What `read` makes of each row that `sql` finds by one of these numbers, in their order. In a large store each may
-    /// lie somewhere else on the disk, so several are looked up at the same time.
+    /// What `read` makes of each row that `sql` finds by one of these numbers, in their order. One thread soon has what
+    /// lies in memory. When it takes longer, as each may lie somewhere else on the disk, several are looked up at the
+    /// same time.
     fn each<T: Send>(&self, sql: &str, want: &[i64], read: impl Fn(&Row, &mut Reader) -> rusqlite::Result<T> + Sync) -> Result<Vec<T>> {
-        let some = |some: &[i64]| -> Result<Vec<T>> {
-            let mut texts = self.pack.reader();
-            self.reading(|c| {
+        if want.is_empty() {
+            return Ok(vec![]);
+        }
+        // with how many of them it came to
+        let some = |some: &[i64], within: Duration| -> Result<(Vec<T>, usize)> {
+            let (mut texts, t) = (self.pack.reader(), Instant::now());
+            self.reading_many(|c| {
                 let mut q = c.prepare_cached(sql)?;
                 let mut out = Vec::with_capacity(some.len());
-                for id in some {
+                for (n, id) in some.iter().enumerate() {
+                    if t.elapsed() > within {
+                        return Ok((out, n));
+                    }
                     out.extend(q.query_row([id], |r| read(r, &mut texts)).optional()?);
                 }
-                Ok(out)
+                Ok((out, some.len()))
             })
         };
-        if want.len() <= EACH { some(want) } else { Ok(want.par_chunks(EACH).map(some).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect()) }
+        let (mut all, n) = some(want, if want.len() > EACH { ALONE } else { Duration::MAX })?;
+        for more in want[n..].par_chunks(EACH).map(|w| some(w, Duration::MAX)).collect::<Result<Vec<_>>>()? {
+            all.extend(more.0);
+        }
+        Ok(all)
     }
     pub fn items(&self, want: &[u32]) -> Result<Vec<Item>> {
         self.each(&format!("SELECT {ITEM} FROM {ITEMS} WHERE i.id = ?1"), &want.iter().map(|i| *i as i64).collect::<Vec<_>>(), |r, _| item(r))
@@ -557,7 +580,7 @@ impl Store {
     pub fn passages_of(&self, items: &[u32], most: usize) -> Result<Option<Vec<u64>>> {
         let so_far = AtomicUsize::new(0);
         let some = |some: &[u32]| {
-            self.reading(|c| {
+            self.reading_many(|c| {
                 let mut q = c.prepare_cached("SELECT id FROM chunks WHERE item = ?1")?;
                 let mut all = vec![];
                 for i in some {
@@ -643,7 +666,7 @@ impl Store {
     /// What was picked for words that start with these, or that these start with.
     pub fn picks(&self, words: &str) -> Result<Vec<(String, u32, u32, Millis)>> {
         let end = format!("{words}\u{10ffff}");
-        self.reading(|c| {
+        self.reading_many(|c| {
             let mut out: Vec<(String, u32, u32, Millis)> = c.prepare_cached("SELECT words, item, n, at FROM picks WHERE words >= ?1 AND words < ?2 ORDER BY at DESC LIMIT 200")?.query_map([words, &end], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
             // "tile quote" was picked, "tile quote pdf" is asked
             let mut q = c.prepare_cached("SELECT words, item, n, at FROM picks WHERE words = ?1 LIMIT 40")?;
