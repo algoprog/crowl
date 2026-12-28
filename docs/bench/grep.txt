@@ -1,0 +1,41 @@
+How long it takes to find lines in files: `crowler grep`, ripgrep 15.2.0 and the grep of macOS. Mac with an M2 Pro (10 cores,
+16 GB), 28 December 2026: cargo build --release -p crowler-engine, then RG=/path/to/rg GREP=1 node tools/bench/grep.mts FOLDER
+
+Each question starts a program, as an agent does, and the time goes from there to its last line. The files were all in memory,
+and other programs kept most of the cores busy. Each number is the middle one of seven rounds by turns; grep was tried once.
+Crowler and ripgrep said the same lines each time.
+
+1. The sources of the Rust packages on this Mac: 39,399 files, 783 MB. The first look took 3.8 s, since all has to be read.
+What Crowler remembers of them takes 22.5 MB, with the names of the files.
+
+milliseconds                                  lines  crowler       rg     grep
+-n PhantomData                                 5205      140     1615    11914
+-n unsafe impl                                18882      267     1763    13735
+-l fn poll_next                                 178      167     2193    41800
+-n zstd_compress_block                            0      130     2065    16265
+-n no_such_word_anywhere                          0      155     1964    22297
+-n -i TODO: remove                               83      175     2417    24924
+-n -w Waker                                     758      295     2779    20649
+-n fn (new|with)_capacity\(                     109      321     3135    21511
+-n impl.*Iterator for                          2765      523     2650    33843
+-n -trust struct [A-Z]\w+Error                  707      731     1862
+-n -g *.toml proc-macro = true                   39       54      296
+
+2. A project in TypeScript: 7,036 files, 238 MB. First look 0.8 s, 5.7 MB kept. Here nothing has these lines, which is where
+the most is saved: 19 to 71 ms, and 36 to 1,090 ms with ripgrep.
+
+3. Crowler itself: 500 files, 6 MB. First look 55 ms, 0.5 MB kept. 13 to 18 ms, and 12 to 37 ms with ripgrep: in a small folder
+there is not much to save, since starting either program takes about 10 ms.
+
+Where the time goes. Crowler asks each file and folder whether it is as it was, and opens those that changed and those that may
+have the line. In the large folder that asking takes 40 to 60 ms, on ten cores. From one mark for each file, a quarter of whose
+bits are set, it knows which files cannot have a group of three letters; of those that lack the line, one in twenty is opened for
+nothing. The marks take 2.7 % of the room of the texts.
+
+What gains nothing: a pattern without three letters in a row that must be there, such as `\d+` or `.`, has to look at every file,
+as ripgrep does, and takes about as long.
+
+Who did this before: Cursor (cursor.com/blog/fast-regex-search), zoekt, tgrep, an experiment in ripgrep itself, and others. They
+keep for each group of letters a list of the files that have it. That is quicker still in very large folders, but takes more
+room, and has to be brought up to date when files change. ugrep-indexer keeps some bytes for each file, as Crowler does, in a
+file of its own in each folder.

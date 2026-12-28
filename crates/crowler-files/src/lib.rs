@@ -38,11 +38,11 @@ pub use kinds::kind_of;
 pub use marks::marks;
 pub use pages::has_pages;
 pub use picture::{Line, look, looks_like_page, small, to_keep, webp, words_in, words_of};
-pub use read::{Read, read_bytes, read_file};
+pub use read::{Read, read_beginning, read_bytes, read_file};
 pub use shut::shut_in;
 pub use tools::{Limits, Tools};
 pub use video::key_moments;
-pub use walk::FilesReader;
+pub use walk::{Asked, FilesReader};
 
 /// `with_context` and friends print paths; a message for people never holds what is in a file.
 pub(crate) type Res<T = ()> = anyhow::Result<T>;

@@ -25,6 +25,8 @@ crowler search tides --collection papers   # only in a collection of yours
 crowler search tides --collection .        # only in the folder you are in
 crowler ask "when do my tiles arrive?"
 crowler show 12                    # the text of result number 12
+crowler similar offer.pdf          # what is most like this file, wherever it lies, or like a result by its number
+crowler grep -n 'fn \w+_poll' src   # lines in files, as ripgrep finds them, but sooner. The app need not run for it
 crowler status
 crowler set look.theme dark        # any setting, by its name in settings.json
 crowler pause 60                   # no reading for an hour
@@ -62,8 +64,9 @@ for hit in ask("/v1/search", {"text": "kitchen tiles", "limit": 5, "filter": {"k
 | `POST /v1/search` | `text`, `limit`, and a `filter` with any of `sources`, `collections`, `kinds`, `groups`, `exts`, `people`, `places`, `categories`, `after`, `before` (milliseconds), `pinned`, `looks`, and `without`: groups that are left out, such as `["mail"]` |
 | `POST /v1/ask` | `question`. The answer comes in pieces, each a line that begins with `data:` |
 | `GET /v1/item/12` | One item with its text |
+| `POST /v1/grep` | Lines in files of any folder, as [`crowler grep`](agents.md#grep-for-coding-agents) finds them: `pattern` and `path` (a whole path), and if you like `glob` and `type` (one or a list), `ignore_case`, `literal`, `word`, `multiline`, `hidden`, `ignored`, `before`, `after`, `output` (`lines`, `files` or `count`), `limit` (100, at most 10,000) and `skip` |
 | `GET /v1/sources` | What is read, and how far it is |
-| `POST /v1/similar` | Things most like one: `id`, and a `filter` and `limit` as for a search |
+| `POST /v1/similar` | Things most like one, by what it is about and by the words that tell it apart: `id`, or the `path` of any file, or a `file` you hand over (its `name`, and its `data` in Base64), or a `text`. A `filter` and `limit` go with it as in a search. The file is read for this as far as is needed, and not kept |
 | `GET`, `POST /v1/collections` | [Collections](collections.md#for-other-programs): parts of all this, with places and settings of their own. `GET /v1/folders` lists folders, which can be searched in the same way |
 | `GET`, `PATCH /v1/settings` | The settings. Send only what should change; `null` puts a setting back |
 

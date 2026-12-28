@@ -11,6 +11,7 @@ const DID: Record<string, (what: string, found: number | null) => string> = {
   search: (what, found) => `searched for ${what.startsWith('like “') ? `things ${what}` : `“${what}”`}: ${found ? `${found.toLocaleString()} given` : 'nothing found'}`,
   read: what => `read “${what}”`,
   view: what => `looked at “${what}”`,
+  grep: (what, found) => `looked for lines with “${what}”: ${found ? `${found.toLocaleString()} given` : 'none found'}`,
   sources: () => 'asked what there is',
   collections: () => 'asked which collections there are',
   set_collection: what => `set up the collection “${what}”`,
@@ -37,7 +38,7 @@ export function Assistants() {
   const file = `{\n  "mcpServers": {\n    "crowler": { "command": ${JSON.stringify(command)}, "args": [${args.map(a => JSON.stringify(a)).join(', ')}] }\n  }\n}`
   return (
     <>
-      <Group hint="Assistants such as Claude and Codex can use Crowler to find things on this computer and in your accounts. They can search, read what they find, and look at its pictures. They change none of your things.">
+      <Group hint="Assistants such as Claude and Codex can use Crowler to find things on this computer and in your accounts. They can search, read what they find, look at its pictures, and find lines in your files. They change none of your things.">
         <Row name="Let AI assistants search with Crowler" hint="What an assistant reads here goes to whoever runs its model, as with everything you show it"><Toggle on={on} set={on => void set({ assistants: { on } })} label="Let AI assistants search with Crowler" /></Row>
         <Row name="Let them set up collections" hint="Ask one to put a folder or a website into a collection, and it does. It may also change and remove collections, but none of your files" dim={!on}><Toggle on={collections} set={collections => void set({ assistants: { collections } })} label="Let them set up collections" disabled={!on} /></Row>
       </Group>

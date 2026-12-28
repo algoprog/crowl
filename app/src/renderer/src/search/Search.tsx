@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Collected, Folder, Group, Hit, Remark, Source, Told } from '@shared/types'
-import { api, app, away, config, engine, get, post, settled, status, trouble, troubles, update, useLook, useTold, wrong } from '../lib/app'
+import { api, app, away, config, engine, get, settled, status, trouble, troubles, update, useLook, useTold, wrong } from '../lib/app'
 import { EVERYTHING, calledShort, isFolder, laidOut } from '../lib/collections'
 import { type Does, GROUPS, day, is, isFile, keyOf, keys, many, named, pressed, readying, toCome } from '../lib/say'
 import { Icon, Over } from '../parts/bits'
 import { Eyes, Glyph } from '../parts/glyphs'
 import { type Act, ActMenu, actsFor } from './Actions'
 import { AskView, answeredBy, useTalk } from './Ask'
-import { type Time, count, forgetWholes, tabsOf, times, useFind } from './find'
+import { type Given, type Time, count, forgetWholes, tabsOf, times, useFind } from './find'
 import { Preview } from './Preview'
 import { Results } from './Results'
 import { OPEN, type Sieve, Wall } from './Wall'
@@ -15,6 +15,8 @@ import { OPEN, type Sieve, Wall } from './Wall'
 type Mode = 'find' | 'ask' | 'wall'
 interface Pasted { id: string; url: string; name: string }
 const NONE: never[] = []
+/** Folders that are one document to those who made it. */
+const WHOLE = /\.(pages|numbers|key|rtfd)$/i
 
 export function Search() {
   useLook()
@@ -26,12 +28,13 @@ export function Search() {
   const [source, setSource] = useState<string | null>(null)
   const [chosen, setChosen] = useState<string[]>([])
   const [picture, setPicture] = useState<Pasted | null>(null)
-  const [like, setLike] = useState<{ hit: Hit; hits: Hit[] } | null>(null)
+  const [like, setLike] = useState<{ title: string; of: Given } | null>(null)
   const [about, setAbout] = useState<Hit | null>(null)
   const [sel, setSel] = useState<number | null>(null)
   const [acts, setActs] = useState<{ x: number; y: number } | true | null>(null)
   const [note, setNote] = useState('')
   const [sieve, setSieve] = useState<Sieve>(OPEN)
+  const [held, setHeld] = useState(false)
   // one that was removed meanwhile is looked in no more
   const collections = c?.collections ?? NONE, within = useMemo(() => chosen.filter(id => isFolder(id) || collections.some(x => x.id === id)), [chosen, collections])
   const inIt = within.map(id => calledShort(collections, id)).join(', ')
@@ -40,14 +43,16 @@ export function Search() {
   const shape = useRef<number[][]>([])
   const talk = useTalk()
 
-  const found = useFind({ text: like ? '' : text, tab: mode === 'wall' ? null : tab, time, source, within, picture: picture?.id ?? null, only: [], looks: mode === 'wall', limit: mode === 'wall' ? 600 : 60 }, mode !== 'ask' && !like)
-  const hits = like?.hits ?? found.answer?.results ?? []
+  const found = useFind({ text: like ? '' : text, tab: mode === 'wall' ? null : tab, time, source, within, picture: picture?.id ?? null, like: like?.of ?? null, only: [], looks: mode === 'wall', limit: mode === 'wall' ? 600 : 60 }, mode !== 'ask')
+  // a file has to be read first, and what was found before is not like it
+  const reading = !!like && !('id' in like.of) && found.late
+  const hits: Hit[] = (reading ? null : found.answer?.results) ?? NONE
   const at = hits.findIndex(h => h.item.id === sel)
   const hit = hits[at] ?? null
   const bare = mode === 'find' && !text && !picture && !like && c?.look.start_with === 'nothing' && !tab && !time && !source && !within.length
 
   // a new question starts at its first result; the same one, asked again, stays where the user is
-  const asked = JSON.stringify([text, tab, time?.id, source, within, picture?.id, like?.hit.item.id, mode === 'wall'])
+  const asked = JSON.stringify([text, tab, time?.id, source, within, picture?.id, like && [like.title, 'id' in like.of && like.of.id], mode === 'wall'])
   const before = useRef({ asked: '', half: false, moved: false })
   const pick = useCallback((id: number | null) => { before.current.moved = true; setSel(id) }, [])
   useEffect(() => {
@@ -73,25 +78,47 @@ export function Search() {
     if (t.what === 'index') forgetWholes()
   }, [clear]))
 
-  // ---- pictures as questions
-  const take = useCallback(async (f: File | undefined) => {
-    if (!f?.type.startsWith('image/')) return
+  // ---- a picture, a file or a folder as the question
+  const compare = useCallback((title: string, of: Given) => { setLike({ title, of }); setText(''); setTab(null); setPicture(null) }, [])
+  const inside = useCallback((folder: string) => { setChosen([folder]); setLike(null); field.current?.focus() }, [])
+  const take = useCallback(async (d: DataTransfer) => {
+    const f = d.files[0]
+    if (!f) return
+    const path = window.crowler.pathOf(f)
+    // (it can only be asked for before anything is waited for)
+    const folder = [...d.items].find(i => i.kind === 'file')?.webkitGetAsEntry()?.isDirectory && !WHOLE.test(f.name)
+    field.current?.focus()
+    if (folder) { if (path) inside(path); return }
+    setAbout(null)
+    setMode(m => (m === 'wall' && f.type.startsWith('image/') ? m : 'find'))
+    if (!f.type.startsWith('image/')) { compare(f.name, path ? { path } : { file: f }); return }
     try {
       const { picture: id } = await api<{ picture: string }>('POST', '/v1/look', new Blob([f], { type: f.type }))
       setPicture({ id, url: URL.createObjectURL(f), name: f.name && f.name !== 'image.png' ? f.name : 'Pasted picture' })
       setLike(null)
       setText('')
-      field.current?.focus()
     } catch (e) { trouble(e) }
-  }, [])
+  }, [compare, inside])
   useEffect(() => {
-    const paste = (e: ClipboardEvent) => { const f = [...(e.clipboardData?.files ?? [])].find(x => x.type.startsWith('image/')); if (f) { e.preventDefault(); void take(f) } }
-    const over = (e: DragEvent) => e.preventDefault()
-    const drop = (e: DragEvent) => { e.preventDefault(); void take([...(e.dataTransfer?.files ?? [])].find(x => x.type.startsWith('image/'))) }
-    addEventListener('paste', paste)
-    addEventListener('dragover', over)
-    addEventListener('drop', drop)
-    return () => { removeEventListener('paste', paste); removeEventListener('dragover', over); removeEventListener('drop', drop) }
+    // a result that is dragged out of here is not meant for here
+    let own = false
+    const on: { [K in keyof WindowEventMap]?: (e: WindowEventMap[K]) => void } = {
+      paste: e => {
+        const d = e.clipboardData, f = d?.files[0]
+        // words copied from a table or a letter often bring a picture of themselves along, which nobody means
+        if (!d || !f || (!window.crowler.pathOf(f) && d.getData('text/plain'))) return
+        e.preventDefault()
+        void take(d)
+      },
+      pointerdown: () => { own = false },
+      dragstart: () => { own = true },
+      dragover: e => { e.preventDefault(); setHeld(!own && !!e.dataTransfer?.types.includes('Files')) },
+      dragleave: e => { if (!e.relatedTarget) { own = false; setHeld(false) } },
+      drop: e => { e.preventDefault(); setHeld(false); if (!own && e.dataTransfer) void take(e.dataTransfer); own = false },
+    }
+    const all = Object.entries(on) as [string, (e: Event) => void][]
+    for (const [k, f] of all) addEventListener(k, f)
+    return () => { for (const [k, f] of all) removeEventListener(k, f) }
   }, [take])
 
   // ---- doing something with a result
@@ -100,10 +127,7 @@ export function Search() {
     const s = m && c?.web_searches.find(w => w.key && w.key.toLowerCase() === m[1]!.toLowerCase())
     return s ? { name: s.name || s.key, url: s.url.replaceAll('{q}', encodeURIComponent(m[2]!)), q: m[2]! } : null
   }, [text, c])
-  const similar = useCallback(async (h: Hit) => {
-    try { const got = await post<Hit[]>('/v1/similar', { id: h.item.id, filter: { collections: within } }); setLike({ hit: h, hits: got }); setText(''); setTab(null); setPicture(null) } catch (e) { trouble(e) }
-  }, [within])
-  const inside = useCallback((folder: string) => { setChosen([folder]); setLike(null); field.current?.focus() }, [])
+  const similar = useCallback((h: Hit) => compare(h.item.title, { id: h.item.id }), [compare])
   const askAbout = useCallback((only: number) => { const h = hits.find(x => x.item.id === only) ?? null; talk.clear(); setAbout(h); setText(''); setMode('ask'); field.current?.focus() }, [hits, talk])
   const list: Act[] = useMemo(() => (hit ? actsFor(hit, text, { ask: askAbout, similar, inside, changed: () => setNote(hit.item.pinned ? 'Unpinned' : 'Pinned'), say: setNote }) : []), [hit, text, askAbout, similar, inside])
   const open = useCallback((id: number, how: 'open' | 'folder' = 'open') => { app.open(id, how, text).then(bad => { if (bad) setNote(bad) }, trouble) }, [text])
@@ -175,7 +199,7 @@ export function Search() {
         <Eyes size={mode === 'wall' ? 44 : 34} look={text ? Math.min(1, text.length / 18) - 0.2 : 0} />
         <div className="field">
           {picture && <span className="chip"><img src={picture.url} alt="" />{picture.name}<button type="button" aria-label="Take the picture away" onClick={() => setPicture(null)}><Glyph of="close" size={13} /></button></span>}
-          {like && <span className="chip">Like {like.hit.item.title}<button type="button" aria-label="Back to the search" onClick={() => setLike(null)}><Glyph of="close" size={13} /></button></span>}
+          {like && <span className="chip">Like {like.title}<button type="button" aria-label="Back to the search" onClick={() => setLike(null)}><Glyph of="close" size={13} /></button></span>}
           {inIt && mode !== 'find' && <span className="chip"><Glyph of="stack" size={15} />{inIt}<button type="button" aria-label="Look in everything" onClick={() => setChosen([])}><Glyph of="close" size={13} /></button></span>}
           {mode === 'ask' && <span className="chip ask"><Glyph of="ask" size={15} />{about ? about.item.title : 'Ask'}<button type="button" aria-label="Back to the search" onClick={() => { setAbout(null); setMode('find') }}><Glyph of="close" size={13} /></button></span>}
           <input
@@ -192,7 +216,7 @@ export function Search() {
           <div className="tabs">
             <div className="all" role="tablist">
               <button type="button" role="tab" aria-selected={!tab} className={tab ? '' : 'on'} onClick={() => setTab(null)}>All{text && n > 0 && !tab && <em>{n}</em>}{tab && count(found, null) > 0 && text && <em>{count(found, null)}</em>}</button>
-              {(tabs.length ? tabs : tab ? [tab] : []).map(g => <button type="button" role="tab" key={g} aria-selected={tab === g} className={tab === g ? 'on' : ''} onClick={() => setTab(tab === g ? null : g)}>{GROUPS[g]}<em>{found.groups.find(x => x[0] === g)?.[1] ?? 0}</em></button>)}
+              {(tabs.length ? tabs : tab ? [tab] : []).map(g => <button type="button" role="tab" key={g} aria-selected={tab === g} className={tab === g ? 'on' : ''} onClick={() => setTab(tab === g ? null : g)}>{GROUPS[g]}{!like && <em>{found.groups.find(x => x[0] === g)?.[1] ?? 0}</em>}</button>)}
             </div>
             <Remarks of={found.answer?.understood.remarks ?? []} guessed={found.answer?.understood.guessed ?? []} />
             {(collections.length > 0 || folders.length > 0 || inIt) && <Within name={inIt} now={within} set={setChosen} outermost={folders} />}
@@ -214,14 +238,15 @@ export function Search() {
                 </Preview>
               ) : <div className="prev" />)}
             </div>
-          ) : like ? <Alone title={like.hit.item.title} back={() => setLike(null)} /> : found.answer || found.error ? <Nothing text={text} error={found.error} within={within.length === 1 ? inIt : ''} narrowed={!!(tab || time || source || inIt)} widen={() => { setTab(null); setTime(null); setSource(null); setChosen([]) }} ask={() => ask(text)} /> : <div className="cols" />}
+          ) : like ? (found.late ? <div className="cols" /> : <Alone title={like.title} error={found.error} back={() => setLike(null)} />) : found.answer || found.error ? <Nothing text={text} error={found.error} within={within.length === 1 ? inIt : ''} folder={isFolder(within[0] ?? '') && (!text || !!found.error)} narrowed={!!(tab || time || source || inIt)} widen={() => { setTab(null); setTime(null); setSource(null); setChosen([]) }} ask={() => ask(text)} /> : <div className="cols" />}
         </>
       )}
       {mode === 'ask' && <AskView turns={talk.turns} ask={ask} halt={talk.halt} />}
       {mode === 'wall' && <Wall hits={hits} on={sel} pick={id => (id === sel ? open(id) : pick(id))} open={open} sieve={sieve} setSieve={setSieve} columns={x => { shape.current = x }} />}
 
-      {!bare && <Foot mode={mode} n={n} took={found.took} half={found.half && !like} picks={!!text || !!picture} note={note} answered={talk.turns.length > 0} />}
+      {!bare && <Foot mode={mode} n={n} took={found.took} half={found.half} picks={!!text || !!picture} reads={reading ? like.title : ''} note={note} answered={talk.turns.length > 0} />}
       {acts && list.length > 0 && <ActMenu acts={list} at={acts === true ? null : acts} close={() => { setActs(null); field.current?.focus() }} />}
+      {held && <div className="dropping"><Glyph of="search" size={19} />Drop a file to find things like it, or a folder to look in it</div>}
     </div>
   )
 }
@@ -308,21 +333,31 @@ function Narrow({ time, setTime, source, setSource }: { time: Time | null; setTi
   )
 }
 
-/** Nothing is like the item that was asked about. */
-function Alone({ title, back }: { title: string; back: () => void }) {
+/** Nothing is like the item or the file that was asked about, or it cannot be told. */
+function Alone({ title, error, back }: { title: string; error: string; back: () => void }) {
   const s = status.use()
   return (
     <div className="blank">
       <Eyes size={64} />
-      <h3>Nothing is like “{title}”</h3>
-      <p>{s?.model.state === 'missing' ? 'Crowler is still getting ready, and looked only for the words they share. Soon it also finds what says the same in other words, and pictures that look alike.' : 'Nothing else here comes near it.'}</p>
+      <h3>{error ? `“${title}” cannot be compared` : `Nothing is like “${title}”`}</h3>
+      <p>{error || (s?.model.state === 'missing' ? 'Crowler is still getting ready, and looked only for the words they share. Soon it also finds what says the same in other words, and pictures that look alike.' : 'Nothing else here comes near it.')}</p>
       <div className="row2"><button type="button" className="btn p" onClick={back}>Back to the search</button></div>
     </div>
   )
 }
 
-function Nothing({ text, error, narrowed, within, widen, ask }: { text: string; error: string; narrowed: boolean; /** The one collection or folder that is looked in. */ within: string; widen: () => void; ask: () => void }) {
+function Nothing({ text, error, narrowed, within, folder, widen, ask }: { text: string; error: string; narrowed: boolean; /** The one collection or folder that is looked in. */ within: string; /** That is a folder, and nothing in it is known here. */ folder: boolean; widen: () => void; ask: () => void }) {
   const s = status.use(), c = config.use()
+  if (folder) {
+    return (
+      <div className="blank">
+        <Eyes size={64} />
+        <h3>Nothing from “{within}” is here</h3>
+        <p>{error || 'Crowler searches the folders it was given to read, and this may not be one of them.'}</p>
+        <div className="row2"><button type="button" className="btn p" onClick={() => void app.settings('sources')}>Choose what to search</button><button type="button" className="btn" onClick={widen}>Look everywhere</button></div>
+      </div>
+    )
+  }
   if (error) return <div className="blank"><Eyes size={64} /><h3>The search did not work</h3><p>{error}</p>{narrowed && <div className="row2"><button type="button" className="btn p" onClick={widen}>Look everywhere</button></div>}</div>
   if (!s?.items) {
     return s?.reading
@@ -342,7 +377,7 @@ function Nothing({ text, error, narrowed, within, widen, ask }: { text: string; 
   )
 }
 
-function Foot({ mode, n, took, half, picks, note, answered }: { mode: Mode; n: number; took: number; half: boolean; picks: boolean; note: string; answered: boolean }) {
+function Foot({ mode, n, took, half, picks, reads, note, answered }: { mode: Mode; n: number; took: number; half: boolean; picks: boolean; /** The file that is read, to compare it. */ reads: string; note: string; answered: boolean }) {
   const s = status.use(), e = engine.use(), bad = troubles.use().at(-1), by = answeredBy()
   const [what, setWhat] = useState('')
   const reading = s?.reading, resting = away.use(), newer = useNewer()
@@ -359,6 +394,7 @@ function Foot({ mode, n, took, half, picks, note, answered }: { mode: Mode; n: n
     : bad ? <button type="button" className="bad" title="Click to put away" onClick={() => settled(bad)}><Glyph of="warn" size={15} />{bad}</button>
     : e.error ? <span className="bad"><Glyph of="warn" size={15} />{e.error}</span>
     : mode === 'ask' ? (answered ? <span className="local"><i className={by.here ? '' : 'away'} />{by.here ? `Answered on this computer with ${by.name}` : `Answered by ${by.name}, which gets the passages it reads`}</span> : <span />)
+    : reads ? <span className="busy"><i />Reading “{reads}”</span>
     : half ? <span>By words so far, the rest is loading</span>
     : what ? <span className="busy"><i />{what}</span>
     : s?.model.download.running ? <span className="busy"><i />{readying(s)}</span>

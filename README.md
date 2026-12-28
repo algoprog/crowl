@@ -28,7 +28,7 @@
 
 ![Crowler over the desktop: "yellow tram" finds a chat about a photo, and the photo itself](docs/pictures/search.jpg)
 
-- **By a word, by its beginning, by what it was about, or by what it looks like.** "The place by the sea" finds the booking. "A cat on a red sofa" finds the photo, "a squirrel with a nut" the moment in the film. A picture you paste finds others like it.
+- **By a word, by its beginning, by what it was about, or by what it looks like.** "The place by the sea" finds the booking. "A cat on a red sofa" finds the photo, "a squirrel with a nut" the moment in the film. Paste or drop a file on Crowler, and it finds what is like it: the other offers for the same job, the photos of the same place.
 - **What is in your documents.** PDFs, Word, PowerPoint, Excel, e-books and more are [read as text](docs/files.md), columns and tables in order. Scans are read from their picture, and pages with a figure are also found by how they look.
 - **One place for all of it.** Folders, [the apps on your computer](docs/readers.md), browser history and bookmarks, [more than 30 online services](docs/accounts.md), [websites you name](docs/crawler.md), and data you downloaded from a service.
 - **Collections.** Put folders, apps and websites that belong together into a [collection](docs/collections.md), with settings of its own, and search in it alone. One can be a part of another, and each of your folders is one by itself. A thing may be in several of them and is still kept only once.
@@ -94,6 +94,7 @@ A small program in Rust, the engine, reads, keeps and searches. An Electron app 
 | `crates/crowler-files` | Reads files: documents, PDFs, pictures, code, archives ([more](docs/files.md)) |
 | `crates/crowler-apps` | Reads apps, browsers, AI sessions and downloaded data ([more](docs/readers.md)) |
 | `crates/crowler-crawl` | Reads websites and notices what changed ([more](docs/crawler.md)) |
+| `crates/crowler-grep` | Finds lines in files as ripgrep does, but opens only those that can have them ([more](docs/agents.md#grep-for-coding-agents)) |
 | `crates/crowler-engine` | Puts these together: what is read when, search, answers, labels |
 | `app` | The windows, and the readers of online accounts ([more](docs/accounts.md)) |
 | `recipes` | Small files that tell Crowler how to read one more app, without code ([more](docs/recipes.md)) |

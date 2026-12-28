@@ -126,6 +126,7 @@ More to ask:
 | `GET /v1/complete?text=qui` | Ends the word that is being typed |
 | `GET /v1/item/12` | One item with all its text |
 | `GET /v1/item/12/similar` | Others like it |
+| `POST /v1/similar` with `{"file": {"name": "plan.pdf", "data": "…"}}` | What is most like a file you hand over, its `data` in Base64. Or like a `text`. Neither is kept |
 | `GET /v1/item/12/picture?most=360` | Its picture, in this size at most |
 | `POST /v1/item/12/opened` with `{"words": "qui"}` | The user picked it for these words. The next time it comes first |
 | `POST /v1/look` with the bytes of a picture | Gives back `{"picture": "…"}`. Put that in a search, and it finds what looks like it |

@@ -91,6 +91,9 @@ struct Reads {
     rules: Arc<Rules>,
 }
 type Here = Vec<Reads>;
+/// What was found out of the folders of files that were asked for one after the other.
+#[derive(Default)]
+pub struct Asked(Mutex<HashMap<PathBuf, Here>>);
 /// Files with many scanned pages, which are read after all others.
 type Scans = Mutex<VecDeque<Seen>>;
 
@@ -480,6 +483,28 @@ impl FilesReader {
         let dir = real(dir).unwrap_or(dir.into());
         let here = self.into(&dir, &mut HashMap::new());
         self.areas.iter().enumerate().any(|(n, a)| a.roots.iter().any(|r| dir.starts_with(&r.at)) && here.iter().all(|r| r.area as usize != n))
+    }
+
+    /// Whether the user leaves out this folder or one that it lies in, by name or by the whole path. What is hidden, and
+    /// what a .gitignore says, does not count.
+    pub fn skips(&self, dir: &Path) -> bool {
+        let whole = |s: &String| Some(config::expand(s.trim())).filter(|at| at.is_absolute()).is_some_and(|at| dir.starts_with(real(&at).unwrap_or(at)));
+        let by_name = |r: &Root| dir.starts_with(&r.at) && r.left_out.here.matched_path_or_any_parents(dir, true).is_ignore();
+        self.areas.iter().any(|a| a.cfg.skip.iter().any(whole) || a.roots.iter().any(by_name))
+    }
+
+    /// The folders that are read, without those that lie in another.
+    pub fn folders(&self) -> &[PathBuf] {
+        &self.roots
+    }
+    /// Whether a file is read for everything or for a collection, and for none of the collections `closed`. That goes by
+    /// where it is and how it is called, not by what is in the index.
+    pub fn reads(&self, file: &Path, closed: &[String], asked: &Asked) -> bool {
+        let (Some(dir), Some(name), Ok(m)) = (file.parent(), file.file_name(), std::fs::symlink_metadata(file)) else { return false };
+        let name = name.to_string_lossy();
+        let here = self.inside(dir, &mut asked.0.lock());
+        let how = self.how(&self.wanted(&here, file, &name, &m, false), file, &name, false);
+        how.is_some_and(|h| !h.collections.iter().any(|c| closed.contains(c)))
     }
 
     /// Changes with the file, and with the settings that change what is read of it.

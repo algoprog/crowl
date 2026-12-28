@@ -5,6 +5,7 @@
 //! not taken for something that Crowler or the user says.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,9 +23,12 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
+use crate::alike::Given;
 use crate::collections;
 use crate::connect::{self, Command, Homes};
 use crate::engine::{Engine, Place};
+use crate::lines::{self, Output};
+use crate::open::{Open, short};
 
 /// A search waits this long for the model, which may have to be loaded.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -33,6 +37,8 @@ const ROOM: usize = 6000;
 /// Characters of a text read at once, when the assistant does not say.
 const READ: usize = 10_000;
 const MOST: usize = 40_000;
+/// Letters of a line that a grep shows.
+const WIDE: u64 = 400;
 /// Longer pictures than this some assistants refuse, in bytes.
 const PICTURE: usize = 700_000;
 /// What stands before each line that is not Crowler's own.
@@ -76,6 +82,8 @@ pub struct Call {
     pub who: String,
     pub tool: String,
     pub with: Value,
+    /// The folder the assistant was started in.
+    pub here: Option<PathBuf>,
 }
 
 #[derive(Default, Deserialize)]
@@ -86,8 +94,9 @@ struct Search {
     kinds: Vec<Kind>,
     #[serde(deserialize_with = "names")]
     collections: Vec<String>,
-    #[serde(deserialize_with = "number")]
-    like: Option<u32>,
+    /// The number of a result, or the path of a file.
+    #[serde(deserialize_with = "text")]
+    like: String,
     #[serde(deserialize_with = "number")]
     limit: Option<u32>,
 }
@@ -122,9 +131,9 @@ struct Removed {
 }
 
 /// What is closed to assistants: tabs, and collections by id.
-struct Closed {
-    groups: Vec<Group>,
-    collections: Vec<String>,
+pub struct Closed {
+    pub groups: Vec<Group>,
+    pub collections: Vec<String>,
 }
 impl Closed {
     /// All else, or what is in these collections of it.
@@ -134,7 +143,7 @@ impl Closed {
 }
 
 /// Models write numbers as words now and then.
-fn number<'a, D: Deserializer<'a>>(d: D) -> std::result::Result<Option<u32>, D::Error> {
+pub fn number<'a, D: Deserializer<'a>>(d: D) -> std::result::Result<Option<u32>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Any {
@@ -148,6 +157,15 @@ fn number<'a, D: Deserializer<'a>>(d: D) -> std::result::Result<Option<u32>, D::
         Any::None(()) => Ok(None),
     }
 }
+/// A number stands for a text.
+fn text<'a, D: Deserializer<'a>>(d: D) -> std::result::Result<String, D::Error> {
+    match Value::deserialize(d)? {
+        Value::String(s) => Ok(s.trim().into()),
+        Value::Number(n) => Ok(n.to_string()),
+        Value::Null => Ok(String::new()),
+        _ => Err(serde::de::Error::custom("a text or a number is wanted")),
+    }
+}
 /// One thing stands for a list of it.
 fn list<'a, D: Deserializer<'a>>(d: D) -> std::result::Result<Vec<Value>, D::Error> {
     Ok(match Value::deserialize(d)? {
@@ -156,7 +174,7 @@ fn list<'a, D: Deserializer<'a>>(d: D) -> std::result::Result<Vec<Value>, D::Err
         v => vec![v],
     })
 }
-fn names<'a, D: Deserializer<'a>>(d: D) -> std::result::Result<Vec<String>, D::Error> {
+pub fn names<'a, D: Deserializer<'a>>(d: D) -> std::result::Result<Vec<String>, D::Error> {
     list(d)?.into_iter().map(|v| if let Value::String(s) = v { Ok(s) } else { Err(serde::de::Error::custom("a list of names is wanted")) }).collect()
 }
 fn one_or_more<'a, D: Deserializer<'a>>(d: D) -> std::result::Result<Vec<Kind>, D::Error> {
@@ -215,14 +233,15 @@ fn told(e: &Arc<Engine>, c: &Call, closed: &Closed) -> Result<Told> {
         if v.is_null() { Ok(T::default()) } else { T::deserialize(v).map_err(|err| anyhow!("These arguments do not fit this tool: {err}.")) }
     }
     match c.tool.as_str() {
-        "search" => search(e, with(&c.with)?, closed),
+        "search" => search(e, with(&c.with)?, c.here.as_deref(), closed),
         "read" => read(e, with(&c.with)?, closed),
         "view" => view(e, with(&c.with)?, closed),
+        "grep" => grep(e, with(&c.with)?, c.here.as_deref(), closed),
         "sources" => with::<Nothing>(&c.with).and_then(|_| sources(e, closed)),
         "collections" => with::<Nothing>(&c.with).and_then(|_| all_collections(e, closed)),
         "set_collection" => set_collection(e, c.with.clone(), closed),
         "remove_collection" => remove_collection(e, with(&c.with)?, closed),
-        t => bail!("There is no tool “{t}”. There are search, read, view, sources, collections, set_collection and remove_collection."),
+        t => bail!("There is no tool “{t}”. There are search, read, view, grep, sources, collections, set_collection and remove_collection."),
     }
 }
 
@@ -275,19 +294,26 @@ fn about(out: &mut String, i: &Item) {
     }
 }
 
-fn search(e: &Engine, a: Search, closed: &Closed) -> Result<Told> {
+fn search(e: &Engine, a: Search, here: Option<&Path>, closed: &Closed) -> Result<Told> {
     let query = a.query.trim();
     let limit = a.limit.unwrap_or(10).clamp(1, 50) as usize;
     let filter = Filter { kinds: a.kinds, ..closed.filter(e.ix.called(&a.collections, &closed.collections)?) };
-    ensure!(a.like.is_none() || query.is_empty(), "Give either `query` or `like`, not both.");
+    ensure!(a.like.is_empty() || query.is_empty(), "Give either `query` or `like`, not both.");
     let mut notes: Vec<String> = vec![];
-    let (hits, all, what) = match a.like {
-        Some(id) => {
+    let (hits, all, what) = match (a.like.as_str(), a.like.parse()) {
+        (_, Ok(id)) => {
             let i = item(e, Some(id), closed)?;
             let hits = e.ix.similar(id, &filter, limit)?;
             (hits.clone(), hits.len(), format!("like “{}”", in_one_line(&i.title)))
         }
-        None => {
+        (path, _) if !path.is_empty() => {
+            let open = Open::to(e, here, closed);
+            let at = open.place(path)?;
+            ensure!(at.is_dir() || open.may(&at), "{} is left out of what Crowler reads, or closed to assistants.", short(&at));
+            let hits = e.like(&Place::User(e), Given::File(at.clone()), &filter, limit)?;
+            (hits.clone(), hits.len(), format!("like “{}”", in_one_line(&at.file_name().unwrap_or_default().to_string_lossy())))
+        }
+        _ => {
             ensure!(!query.is_empty() || !filter.kinds.is_empty() || !filter.collections.is_empty(), "Say in `query` what to look for.");
             let kinds = filter.kinds.iter().map(|k| k.id()).chain(filter.collections.iter().map(String::as_str)).collect::<Vec<_>>().join(", ");
             let r = Request { text: query.into(), filter, limit, ..Default::default() };
@@ -485,6 +511,46 @@ fn view(e: &Engine, a: View, closed: &Closed) -> Result<Told> {
     Ok(Told { content: vec![picture, json!({"type": "text", "text": out})], what: in_one_line(&i.title), found: None })
 }
 
+fn grep(e: &Engine, a: lines::Want, here: Option<&Path>, closed: &Closed) -> Result<Told> {
+    ensure!(!a.hidden && !a.ignored, "Hidden files and those that git ignores are not open to assistants.");
+    let open = Open::to(e, here, closed);
+    let at = open.place(&a.path)?;
+    let found = a.find(e, &at, Some(&|f| open.may(f)), Some(WIDE), MOST)?;
+    let where_ = short(&at);
+    let n = if a.output == Output::Lines { found.files.iter().map(|f| f.lines.len()).sum() } else { found.files.len() };
+    let mut out = String::new();
+    if n == 0 {
+        out.push_str(&match (a.skip.is_some_and(|s| s > 0), found.looked_through) {
+            (true, _) => format!("There is nothing more in {where_}.\n"),
+            (_, 0) => format!("There are no such files in {where_}. Hidden files and those that git ignores do not count.\n"),
+            _ => format!("Nothing matches in {where_}. Hidden files, those that git ignores and what the user leaves out were not looked at.\n"),
+        });
+        out.push_str(&closed_collections(closed));
+    } else {
+        let what = if a.output == Output::Lines { format!("{n} lines in {} files", found.files.len()) } else { format!("{n} files") };
+        let more = if found.more { format!(" There are more: ask again with `skip` {}, or for something rarer.", a.skip.unwrap_or(0) as usize + n) } else { String::new() };
+        out.push_str(&format!("{what} in {where_}.{more} {MARK}\n"));
+    }
+    if found.in_cloud > 0 {
+        out.push_str(&format!("{} files are only in the cloud, and were not looked at.\n", found.in_cloud));
+    }
+    // (they name files, which are the user's things)
+    found.wrong.iter().take(3).for_each(|w| quote(&mut out, w));
+    for f in &found.files {
+        let path = f.path.strip_prefix(&at).ok().filter(|p| !p.as_os_str().is_empty()).unwrap_or(&f.path).to_string_lossy().into_owned();
+        match a.output {
+            Output::Files => quote(&mut out, &path),
+            Output::Count => quote(&mut out, &format!("{path}: {}", f.count.unwrap_or(0))),
+            Output::Lines => {
+                out.push('\n');
+                quote(&mut out, &path);
+                f.lines.iter().for_each(|l| quote(&mut out, &format!("{}{}{}", l.line, if l.matches { ':' } else { '-' }, l.text)));
+            }
+        }
+    }
+    Ok(Told::text(out, a.pattern, Some(n)))
+}
+
 fn sources(e: &Engine, closed: &Closed) -> Result<Told> {
     let mut kinds: BTreeMap<String, Vec<(Kind, u32)>> = BTreeMap::new();
     for (source, kind, n) in e.ix.store.counts()? {
@@ -637,7 +703,9 @@ mod tests {
     #[test]
     fn arguments_are_taken_as_models_write_them() {
         let s: Search = serde_json::from_value(json!({"query": "tides", "kinds": "document", "limit": "5"})).unwrap();
-        assert_eq!((s.kinds, s.limit, s.like), (vec![Kind::Document], Some(5), None));
+        assert_eq!((s.kinds, s.limit, s.like.as_str()), (vec![Kind::Document], Some(5), ""));
+        let like = |v: Value| Search::deserialize(&json!({"like": v})).map(|s| s.like).ok();
+        assert_eq!([like(json!(12)), like(json!("12")), like(json!(" ~/tides.md")), like(Value::Null), like(json!([12]))], [Some("12".into()), Some("12".into()), Some("~/tides.md".into()), Some(String::new()), None]);
         let r: Read = serde_json::from_value(json!({"id": "12", "from": null})).unwrap();
         assert_eq!((r.id, r.from), (Some(12), None));
         let wrong = |v: Value| Search::deserialize(&v).err().unwrap().to_string();

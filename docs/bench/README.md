@@ -10,7 +10,10 @@ On a Mac with an M2 Pro (10 cores, 16 GB), 24 to 28 December 2026, while other p
 | `passages.txt` | How long the passages should be that long documents are cut into |
 | `scale.txt` | How searching, memory and room grow from ten thousand to ten million things, what that rests on, and what a billion would take |
 | `speed.txt` | One comparison with very many vectors |
+| `room.txt` | How much room the index takes, and what was tried to make it smaller |
 | `folder.txt` | A folder of text files, from the first look to the search |
+| `like.txt` | How well things are found that are like another |
+| `grep.txt` | How long it takes to find lines in files, beside ripgrep and grep |
 | `idle.txt` | What Crowler uses while it waits |
 | `words-only.txt` | What becomes of code and logs, which are only found by their words, beside what is learned |
 | `films.txt` | How long it takes to find the key moments of films, and how finely these are looked at |
@@ -49,6 +52,7 @@ twice as much to read. Both sets are long documents and were only asked for the 
 cargo run --release -p crowler-embed --example corpus -- MODEL.gguf SET VECTORS [VISION.gguf]   # first: a set's vectors
 cargo run --release -p crowler-core --example hybrid -- SET VECTORS
 cargo run --release -p crowler-core --example bits -- SET VECTORS
+cargo run --release -p crowler-core --example like -- SET VECTORS 1000
 cargo run --release -p crowler-core --example speed -- ROWS BITS
 python3 tools/bench/large_set.py NQ SET 1000000                      # the million passages of Wikipedia, then:
 cargo run --release -p crowler-core --example scale -- fill SET INDEX 1000000   # more than a million are put together from two each
@@ -61,5 +65,6 @@ cargo run --release -p crowler-files --example worth -- FOLDER       # how much 
 cargo run --release -p crowler-embed --example memory -- MODEL.gguf cpu 2048 32
 # after: cargo build --release -p crowler-engine
 node tools/bench/folder.mts 35000 SCIFACT/corpus.jsonl NFCORPUS/corpus.jsonl
+RG=/path/to/rg GREP=1 node tools/bench/grep.mts FOLDER
 DOCS=150 MODELS=FOLDER node tools/bench/passages.mts QMSUM 1400      # the folder with the three files of the model
 ```

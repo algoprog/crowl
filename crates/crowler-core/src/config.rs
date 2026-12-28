@@ -47,6 +47,7 @@ settings! {
         labels: Labels = Labels::default(),
         ask: Ask = Ask::default(),
         assistants: Assistants = Assistants::default(),
+        grep: Grep = Grep::default(),
         /// Own entries for the menu of a result, and own searches.
         actions: Vec<Action> = vec![],
         web_searches: Vec<WebSearch> = vec![],
@@ -380,6 +381,17 @@ settings! {
         /// They may also make, change and remove collections, and so have Crowler read more folders in your home folder,
         /// and websites.
         collections: bool = false,
+    }
+
+    /// Finding lines in files, for `crowler grep` and AI assistants.
+    Grep {
+        /// Remembers which folders have which files, and in a few bytes for each file what it cannot hold, so that the next
+        /// search opens only files that changed or may have what is looked for.
+        remember: bool = true,
+        /// The most that this may take on the disk, in MB. What was not needed for a month goes anyway.
+        most_mb: u64 = 300,
+        /// Minutes after the last search of an AI assistant after which it leaves the memory.
+        rest_minutes: u32 = 10,
     }
 
     Action {

@@ -39,14 +39,34 @@ The command is there as soon as assistants are switched on in Settings, and stay
 
 | Tool | What it gives |
 |---|---|
-| `search` | The best results for a description, a question or words: what each is, where it is, and the passage that fits. Or what is most like a result |
+| `search` | The best results for a description, a question or words: what each is, where it is, and the passage that fits. Or what is most like a result, or like a file in a folder that Crowler reads or the assistant works in |
 | `read` | The text of a result, in parts, or only the passages about one thing |
 | `view` | A photo, a page of a PDF or of a scan, a picture in a document, or a moment of a video, as a picture |
+| `grep` | Lines in code and other plain text that fit a pattern, as `rg` finds them, but [many times faster](#grep-for-coding-agents) in large folders |
 | `sources` | What Crowler has read, and what you keep closed |
 | `collections` | Your [collections](collections.md), and what is in each |
 | `set_collection`, `remove_collection` | Makes a collection, changes or removes one. [Only once you allow it](#collections) |
 
 Answers are short, so that they take little of the room an assistant has.
+
+## Grep for coding agents
+
+Agents that write code look through folders with `grep` or [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) all the time. Nearly all of that time goes into opening files that do not have what is looked for. Crowler remembers of each file, in a few bytes, what it cannot hold. The next time it only asks each file whether it has changed, and opens those that did and those that may have it. So it finds the same lines as ripgrep, and always what the files hold at that moment. The first look into a folder takes as long as with ripgrep, all later ones [a fraction of that](bench/grep.txt).
+
+There are three ways to it:
+
+- **The tool `grep`.** Every connected assistant has it. It looks in the folders that Crowler reads, and in the one the assistant works in if that lies somewhere below your home folder. Hidden files, those that git ignores, and what you leave out or keep closed are not looked at.
+- **The command `crowler grep`**, in any folder, with the options of ripgrep: `crowler grep -n 'fn \w+_poll' src`. Crowler need not run for it. Tell your agent in its instructions (`AGENTS.md`, `CLAUDE.md`): *“To search in files, use `crowler grep`. It takes the options of ripgrep.”* Where the command is, [the page for scripts](scripts.md#the-command-line) says.
+- **In the place of `rg`.** Under this name the command does as ripgrep does, and what it does not know, such as `--pcre2`, it hands on to the real one, if there is one further on in your `PATH`:
+
+  ```sh
+  ln -s "$HOME/Library/Application Support/Crowler/bin/crowler" ~/.local/bin/rg    # macOS
+  ln -s ~/.config/Crowler/bin/crowler ~/.local/bin/rg                              # Linux
+  ```
+
+  The folder with the link has to come first in the `PATH`. This is for agents that call the `rg` they find there, as Codex does. Claude Code and Gemini CLI bring one of their own: for them there are the tool and the command.
+
+What Crowler remembers of files lies in `grep.db`, in its folder: which files a folder has, and those few bytes about each, but none of their text. It takes at most 300 MB, and what was not needed for a month goes. To have nothing remembered, switch off `grep.remember` in Settings, All settings.
 
 ## Collections
 

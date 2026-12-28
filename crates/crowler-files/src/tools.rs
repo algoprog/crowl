@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -26,18 +27,20 @@ pub struct Limits {
     pub names: usize,
     /// Pages of one document, also of a scanned one.
     pub pages: u32,
+    /// Pages of one document that are read from their picture.
+    pub scans: u32,
     /// Parts of the processor that read words in one picture at the same time, when somebody waits for it.
     pub threads: u32,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { seconds: 60, text: 6_000_000, unpacked: 400 << 20, memory_mb: 1500, nested: 3, names: 5000, pages: 5000, threads: std::thread::available_parallelism().map_or(2, |n| n.get() as u32 / 2).clamp(1, 4) }
+        Limits { seconds: 60, text: 6_000_000, unpacked: 400 << 20, memory_mb: 1500, nested: 3, names: 5000, pages: 5000, scans: 5000, threads: std::thread::available_parallelism().map_or(2, |n| n.get() as u32 / 2).clamp(1, 4) }
     }
 }
 
 /// What reading needs from outside this crate. One for the whole app, shared.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Tools {
     /// The pdfium library (`libpdfium.dylib`, `pdfium.dll`, `libpdfium.so`). Without it PDFs are found by name only.
     pub pdfium: Option<PathBuf>,
@@ -49,7 +52,7 @@ pub struct Tools {
     /// The ffmpeg program, for films the system cannot open.
     pub ffmpeg: Option<PathBuf>,
     pub limits: Limits,
-    pub(crate) pool: Pool,
+    pub(crate) pool: Arc<Pool>,
 }
 
 impl Tools {

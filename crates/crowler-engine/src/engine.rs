@@ -14,12 +14,14 @@ use crowler_core::index::{Answer, Index, Request};
 use crowler_core::source::{Access, Reader};
 use crowler_core::{Kind, Media, Millis, now, said};
 use crowler_crawl::Crawler;
+use crowler_grep::Greps;
 use parking_lot::{Condvar, Mutex, RwLock};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::broadcast;
 
+use crate::alike::Gists;
 use crate::assistants::Asks;
 use crate::connect;
 use crate::guests::{Guest, Guests, Model};
@@ -135,12 +137,16 @@ pub struct Engine {
     watch: Mutex<Option<Watch>>,
     meaning: RwLock<Option<Arc<Meaning>>>,
     recent: Mutex<Recent>,
+    pub gists: Mutex<Gists>,
     /// Other apps that search with Crowler.
     pub guests: Guests,
     /// What AI assistants asked for.
     pub assistants: Asks,
+    /// What was learned of files in which lines were looked for.
+    greps: RwLock<Arc<Greps>>,
     pub around: Mutex<Around>,
-    asked_at: AtomicI64,
+    /// When somebody searched last.
+    pub(crate) asked_at: AtomicI64,
     paused_until: AtomicI64,
     /// The user has not chosen yet what may be read.
     untold: AtomicBool,
@@ -179,6 +185,15 @@ pub struct SourceInfo {
     pub shown: Shown,
 }
 
+/// Finds lines in files. What was learned before goes when the user does not want it kept.
+fn greps(dir: &Path, c: &Config) -> Arc<Greps> {
+    let file = dir.join(crate::grep::FILE);
+    if !c.grep.remember {
+        _ = std::fs::remove_file(&file);
+    }
+    Arc::new(Greps::new(c.grep.remember.then_some(&*file), c.grep.most_mb << 20))
+}
+
 impl Engine {
     /// Opens what is kept in `dir` and starts working.
     pub fn start(dir: &Path, on: Handle, how: Start) -> Result<Arc<Engine>> {
@@ -203,6 +218,8 @@ impl Engine {
         }
         let beside = own.parent().map(Path::to_path_buf).unwrap_or_default();
         let tools = Arc::new(crowler_files::Tools::find(&[&dir.join("tools"), &beside, &beside.join("tools")]));
+        crate::alike::clear(dir);
+        let greps = greps(dir, &config);
         let e = Arc::new(Engine {
             dir: dir.to_path_buf(),
             settings_seen: Mutex::new(std::fs::read(&settings).ok()),
@@ -222,8 +239,10 @@ impl Engine {
             watch: Mutex::default(),
             meaning: RwLock::default(),
             recent: Mutex::default(),
+            gists: Mutex::default(),
             guests: Guests::new(dir.join("apps"), config),
             assistants: Asks::default(),
+            greps: RwLock::new(greps),
             around: Mutex::default(),
             asked_at: AtomicI64::new(0),
             paused_until: AtomicI64::new(if how.waiting { Millis::MAX } else { 0 }),
@@ -277,6 +296,10 @@ impl Engine {
         Ok(e)
     }
 
+    pub fn greps(&self) -> Arc<Greps> {
+        self.greps.read().clone()
+    }
+
     pub fn crawler(&self) -> Result<&Crawler> {
         self.crawler.get().context("Crowler is still starting.")
     }
@@ -322,6 +345,9 @@ impl Engine {
         }
         if new.assistants.on && !old.assistants.on {
             connect::keep(&self.dir, true);
+        }
+        if new.grep != old.grep {
+            *self.greps.write() = greps(&self.dir, &new);
         }
         self.forget_collections();
         self.plan();
@@ -384,6 +410,7 @@ impl Engine {
         _ = self.guests.set_model(None);
         *self.meaning.write() = new.map(Arc::new);
         *self.recent.lock() = Recent::default();
+        *self.gists.lock() = Gists::default();
         let Some(m) = self.meaning() else { return };
         let name = Meaning::name(&c.meaning, &self.models());
         let key = format!("dims:{name}");

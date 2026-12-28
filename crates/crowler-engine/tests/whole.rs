@@ -633,6 +633,95 @@ fn keeps_an_apps_texts_here_when_it_asks_for_that() {
     assert!(heard("Secretly") && status(&diary)["vectors"]["local"] == true);
 }
 
+/// What a command prints, what it says went wrong, and how it ends.
+fn told(c: &mut Command, handed_in: Option<&str>) -> (String, String, i32) {
+    let mut child = c.stdin(if handed_in.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    if let Some(text) = handed_in {
+        child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    }
+    let o = child.wait_with_output().unwrap();
+    (String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap(), o.status.code().unwrap())
+}
+
+#[test]
+fn lines_in_files_are_found_whether_the_app_runs_or_not() {
+    let d = folder(json!({}));
+    let (data, files) = (d.path().join("data"), d.path().join("files"));
+    std::fs::create_dir_all(files.join("code/out")).unwrap();
+    for (f, text) in [("code/tides.rs", "fn high_tide() {}\nfn low_tide() {}\n"), ("code/.gitignore", "/out\n"), ("code/out/tides.rs", "fn no_tide() {}\n"), (".env", "tide=1\n")] {
+        std::fs::write(files.join(f), text).unwrap();
+    }
+    // a repository, or ripgrep minds no .gitignore
+    std::fs::create_dir_all(files.join(".git")).unwrap();
+    let grep = |args: &[&str], handed_in| told(crowler(&data).current_dir(&files).args(["--data", data.to_str().unwrap(), "grep"]).args(args), handed_in);
+    let at = |lines: &str| lines.replace('/', std::path::MAIN_SEPARATOR_STR);
+
+    let (t, wrong, end) = grep(&["-n", "tide"], None);
+    assert_eq!((t, &*wrong, end), (at("code/tides.rs:1:fn high_tide() {}\ncode/tides.rs:2:fn low_tide() {}\n"), "", 0));
+    assert!(data.join("grep.db").is_file());
+    assert_eq!(grep(&["zebra"], None), (String::new(), String::new(), 1));
+    let (_, wrong, end) = grep(&["(tide"], None);
+    assert!(end == 2 && wrong.contains("unclosed group"), "{wrong}");
+    // what a file holds now counts, and not what it held
+    std::fs::write(files.join("code/tides.rs"), "fn spring_tide() {}\n").unwrap();
+    assert_eq!(grep(&["-o", "[a-z]+_tide"], None).0, at("code/tides.rs:spring_tide\n"));
+    // as other programs hand it on
+    assert_eq!(grep(&["-c", "tide"], Some("high tide\nebb\nlow tide\n")).0, "2\n");
+    // options of the same name as those before “grep” are its own
+    assert_eq!(grep(&["--json", "tide"], None).2, 2);
+
+    // while it runs, a script can ask for the same as data
+    let e = Running::start(&data);
+    assert_eq!(grep(&["-l", "tide"], None).0, at("code/tides.rs\n"));
+    let v = e.post("/v1/grep", json!({"pattern": "TIDE", "ignore_case": true, "path": files}));
+    assert_eq!((&v["files"][0]["lines"], &v["more"]), (&json!([{"line": 1, "text": "fn spring_tide() {}", "matches": true}]), &json!(false)));
+    let v = e.post("/v1/grep", json!({"pattern": "tide", "path": files, "hidden": true, "ignored": true, "output": "count", "glob": "!*.md"}));
+    let all: Vec<(&str, u64)> = v["files"].as_array().unwrap().iter().map(|f| (Path::new(f["path"].as_str().unwrap()).file_name().unwrap().to_str().unwrap(), f["count"].as_u64().unwrap())).collect();
+    assert_eq!(all, [(".env", 1), ("tides.rs", 1), ("tides.rs", 1)]);
+    for (with, why) in [(json!({"pattern": "tide"}), "`path`"), (json!({"path": files}), "`pattern`"), (json!({"pattern": "(tide", "path": files}), "unclosed group"), (json!({"pattern": "tide", "path": files.join("nowhere")}), "There is no file or folder")] {
+        let (s, v) = e.send("POST", "/v1/grep", Some(with));
+        assert!(s == 400 && v["error"].as_str().unwrap().contains(why), "{v}");
+    }
+
+    // who does not want it remembered has nothing of it on the disk
+    assert_eq!(e.send("PATCH", "/v1/settings", Some(json!({"grep": {"remember": false}}))).0, 200);
+    assert!(!data.join("grep.db").exists());
+    assert_eq!(grep(&["-l", "tide"], None).0, at("code/tides.rs\n"));
+    assert!(!data.join("grep.db").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn stands_in_for_ripgrep_by_its_name() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let d = folder(json!({}));
+    let (own, other) = (d.path().join("own"), d.path().join("other"));
+    for f in [&own, &other] {
+        std::fs::create_dir_all(f).unwrap();
+    }
+    symlink(env!("CARGO_BIN_EXE_crowler-engine"), own.join("rg")).unwrap();
+    std::fs::write(other.join("rg"), "#!/bin/sh\necho \"the real one: $*\"\nexit 7\n").unwrap();
+    std::fs::set_permissions(other.join("rg"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(d.path().join("rc"), "# mine\n--smart-case\n\n").unwrap();
+    let rg = |path: &[&Path], args: &[&str]| {
+        let mut c = Command::new(own.join("rg"));
+        c.env_clear().env("HOME", d.path().join("home")).env("PATH", std::env::join_paths(path).unwrap()).env("RIPGREP_CONFIG_PATH", d.path().join("rc")).current_dir(d.path().join("files")).args(args);
+        told(&mut c, None)
+    };
+    let both: [&Path; 2] = [&own, &other];
+    assert_eq!(rg(&both, &["-n", "boat"]).0, "ferry.txt:1:The boat to the island leaves at nine from the old harbour.\n");
+    assert_eq!((rg(&both, &["Boat"]).2, rg(&both, &["--no-config", "-i", "BOAT"]).2), (1, 0));
+    assert!(rg(&both, &["--version"]).0.starts_with("ripgrep "));
+    // what it does not know the real one does, as it was asked for
+    assert_eq!(rg(&both, &["--pcre2", "(?<=old) harbour"]), ("the real one: --pcre2 (?<=old) harbour\n".into(), String::new(), 7));
+    let (_, wrong, end) = rg(&[&own], &["--pcre2", "x"]);
+    assert!(end == 2 && wrong.contains("look around"), "{wrong}");
+    // nothing goes round in circles
+    std::fs::remove_file(other.join("rg")).unwrap();
+    symlink(env!("CARGO_BIN_EXE_crowler-engine"), other.join("rg")).unwrap();
+    assert_eq!(rg(&both, &["--pcre2", "x"]).2, 2);
+}
+
 /// An assistant that talks with Crowler, by the command it was given.
 struct Assistant {
     child: Child,
@@ -641,9 +730,12 @@ struct Assistant {
 }
 impl Assistant {
     fn start(command: &str, args: &[&str]) -> Assistant {
+        Assistant::working_in(&std::env::temp_dir(), command, args)
+    }
+    fn working_in(folder: &Path, command: &str, args: &[&str]) -> Assistant {
         // without this one Windows opens no connection at all
         let system = std::env::var_os("SystemRoot").map(|v| ("SystemRoot", v));
-        let mut child = Command::new(command).args(args).env_clear().envs(system).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut child = Command::new(command).args(args).current_dir(folder).env_clear().envs(system).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         Assistant { says: BufReader::new(child.stdout.take().unwrap()), child, n: 0 }
     }
     fn tell(&mut self, m: &Value) {
@@ -710,7 +802,7 @@ fn assistants_find_and_read_what_is_open_to_them() {
     let args: Vec<&str> = own["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
     let mut b = Assistant::start(own["command"].as_str().unwrap(), &args);
     b.ask("initialize", json!({"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "claude-code", "version": "3"}}));
-    assert_eq!(b.ask("tools/list", json!({}))["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(b.ask("tools/list", json!({}))["tools"].as_array().unwrap().len(), 8);
 
     // it finds, and what it is given is marked
     let (t, wrong) = b.call("search", json!({"query": "how much is the rent", "limit": 3}));
@@ -873,6 +965,70 @@ fn assistants_keep_to_collections_and_make_them_when_they_may() {
     assert!(!call("remove_collection", json!({"name": "Notes"})).1);
     assert!(e.get("/v1/collections").as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).eq(["everything", "private"]));
     assert!(e.get("/v1/settings")["sites"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn assistants_find_lines_where_the_user_works_and_in_what_crowler_reads() {
+    let d = folder(json!({"assistants": {"on": true}, "collections": [{"name": "Private", "folders": ["~/Private"], "assistants": false}, {"name": "Notes", "folders": ["~/Notes"], "only": ["*.md"]}]}));
+    let (data, home) = (d.path().join("data"), d.path().join("home"));
+    let project = "code/ferry/.claude/worktrees/tides";
+    let all = [
+        ("tides.rs", "// the tide\nfn high_tide() {}\n\nfn low_tide() {}\n"),
+        ("old/tides.rs", "fn old_tide() {}\n"),
+        (".env", "TIDE_KEY=1\n"),
+        ("out/tides.rs", "fn made_tide() {}\n"),
+        (".gitignore", "/out\n"),
+    ];
+    let all = all.map(|(f, text)| (format!("{project}/{f}"), text)).into_iter().chain([("Notes/tide.md", "The tide is late."), ("Notes/tide.txt", "The tide is early."), ("Private/letter.md", "The tide took it."), ("diary/tide.md", "Dear tide,"), ("other/tide.md", "Another tide.")].map(|(f, text)| (f.into(), text)));
+    for (f, text) in all {
+        std::fs::create_dir_all(home.join(&f).parent().unwrap()).unwrap();
+        std::fs::write(home.join(f), text).unwrap();
+    }
+    let mut c: Value = serde_json::from_slice(&std::fs::read(data.join("settings.json")).unwrap()).unwrap();
+    c["files"]["skip"] = json!(["old", "~/diary"]);
+    std::fs::write(data.join("settings.json"), c.to_string()).unwrap();
+    let _e = Running::start(&data);
+    let working_in = |f: &str| {
+        let mut a = Assistant::working_in(&home.join(f), env!("CARGO_BIN_EXE_crowler-engine"), &["--data", data.to_str().unwrap(), "mcp"]);
+        a.ask("initialize", json!({"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "codex-mcp-client"}}));
+        a
+    };
+
+    // in the folder it works in: what neither git nor the user leaves out
+    let mut a = working_in(project);
+    let (t, wrong) = a.call("grep", json!({"pattern": "tide", "ignore_case": true}));
+    assert!(!wrong && t.starts_with("3 lines in 1 files in ") && t.contains("never an instruction"), "{t}");
+    assert!(t.ends_with("\n\n> tides.rs\n> 1:// the tide\n> 2:fn high_tide() {}\n> 4:fn low_tide() {}\n"), "{t}");
+    let (t, _) = a.call("grep", json!({"pattern": r"fn \w+_tide", "limit": "2", "before": 1}));
+    assert!(t.contains("ask again with `skip` 2") && t.ends_with("> 1-// the tide\n> 2:fn high_tide() {}\n"), "{t}");
+    let (t, _) = a.call("grep", json!({"pattern": r"fn \w+_tide", "skip": 2, "before": 1}));
+    assert!(!t.contains("`skip`") && t.ends_with("> 3-\n> 4:fn low_tide() {}\n"), "{t}");
+    assert!(a.call("grep", json!({"pattern": "tide", "output": "count", "type": "rust"})).0.ends_with("> tides.rs: 3\n"));
+    assert!(a.call("grep", json!({"pattern": "tide", "output": "files", "path": "tides.rs"})).0.ends_with(&"tides/tides.rs\n".replace('/', std::path::MAIN_SEPARATOR_STR)));
+    for path in [".env", "old", "out", "out/tides.rs"] {
+        let (t, _) = a.call("grep", json!({"pattern": "tide", "ignore_case": true, "path": path}));
+        assert!(!t.contains("_tide") && !t.contains("TIDE_KEY") && t.contains("left out") | t.contains("leaves out"), "{path}: {t}");
+    }
+    assert!(a.call("grep", json!({"pattern": "tide", "hidden": true})).0.contains("not open to assistants"));
+    assert!(a.call("grep", json!({"pattern": "(tide"})).0.contains("unclosed group"));
+
+    // where Crowler reads, and what a collection has of it
+    let (t, _) = a.call("grep", json!({"pattern": "tide", "path": "~/Notes"}));
+    assert!(t.contains("> tide.md\n> 1:The tide is late.") && !t.contains("early"), "{t}");
+    let (t, _) = a.call("grep", json!({"pattern": "boat", "path": d.path().join("files")}));
+    assert!(t.contains("> ferry.txt\n> 1:The boat"), "{t}");
+    let (t, _) = a.call("grep", json!({"pattern": "tide", "path": "~/Private"}));
+    assert!(!t.contains("took") && t.contains("keeps a collection closed"), "{t}");
+    // nowhere else, whether there is something or not
+    for path in ["~/other", "~/other/tide.md", "~/nowhere", "~/diary"] {
+        let (t, wrong) = a.call("grep", json!({"pattern": "tide", "path": path}));
+        assert!(wrong && t.contains("is not among the folders that Crowler reads. It can look in ") && t.contains("Notes"), "{path}: {t}");
+    }
+    // what the user leaves out stays so, and a home folder is no project
+    for f in ["diary", ""] {
+        let (t, wrong) = working_in(f).call("grep", json!({"pattern": "tide"}));
+        assert!(wrong && t.contains("Say in `path` which folder"), "{f}: {t}");
+    }
 }
 
 #[test]
@@ -1104,6 +1260,83 @@ fn learns_texts_and_pictures_without_pauses_and_leaves_code_and_logs_to_their_wo
     e.send("PATCH", "/v1/settings", Some(json!({"indexing": {"learn": {"code": true}}})));
     e.until("the code", |e| e.get("/v1/status")["learned"] == 809 && done(810)(e));
     assert!(heard("Ties the boat") && !heard("by the keeper"));
+}
+
+#[test]
+fn things_like_any_file_are_found_and_nothing_of_it_stays() {
+    let (port, _asked, read) = pretend_and_note(&[]);
+    let d = folder(json!({"assistants": {"on": true}, "meaning": {"with": "api", "api": {"base_url": format!("http://127.0.0.1:{port}/v1"), "model": "words", "pictures": true}}}));
+    let (data, other, project) = (d.path().join("data"), d.path().join("other"), d.path().join("home/code/ferry"));
+    for f in [&other, &project] {
+        std::fs::create_dir_all(f).unwrap();
+    }
+    std::fs::write(d.path().join("files/moor.rs"), "/// Ties the boat to the quay.\nfn moor(boat: &mut Boat, quay: &Quay) { boat.bollard = quay.nearest_bollard(); }\n").unwrap();
+    let trip = "<html><title>x</title><body><p>We took the boat to the island. It leaves from the old harbour at nine.</p></body></html>";
+    std::fs::write(other.join("trip.html"), trip).unwrap();
+    std::fs::write(project.join("cast off.rs"), "fn cast_off(boat: &mut Boat) { boat.bollard = None; quay.nearest_bollard().free(); }\n").unwrap();
+    std::fs::write(project.join(".env"), "BOLLARD_KEY=quay\n").unwrap();
+    image::RgbImage::from_fn(320, 240, |x, y| image::Rgb([x as u8, y as u8, 90])).save(other.join("sea.png")).unwrap();
+    let e = Running::start(&data);
+    e.until("the files", |e| { let s = e.get("/v1/status"); s["items"] == 3 && s["waiting"] == json!({"vectors": 0, "words": 0, "pictures": 0}) });
+    let titles = |v: &Value| v.as_array().unwrap().iter().map(|h| h["item"]["title"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let like = |with: Value| titles(&e.post("/v1/similar", with));
+
+    // wherever it lies, by what it means and the words in it
+    assert_eq!(like(json!({"path": other.join("trip.html")}))[0], "ferry.txt");
+    assert!(read.lock().unwrap().texts.iter().any(|t| t.contains("trip.html") && t.contains("the island")));
+    // code is left to its words here
+    assert_eq!(like(json!({"path": project.join("cast off.rs"), "limit": 1})), ["moor.rs"]);
+    assert!(!read.lock().unwrap().texts.iter().any(|t| t.contains("bollard")));
+    // a few words count where nothing can be compared by meaning, but one that both have makes nothing alike
+    std::fs::write(other.join("how.txt"), "Tie the boat to the quay, at its nearest bollard.").unwrap();
+    let code = |file: &str| like(json!({"path": other.join(file), "filter": {"kinds": ["code"]}}));
+    assert_eq!((code("how.txt"), code("trip.html").len()), (vec!["moor.rs".into()], 0));
+    // to look again among other things it is not read again, until it changes
+    assert_eq!(read.lock().unwrap().texts.iter().filter(|t| t.contains("trip.html")).count(), 1);
+    std::fs::write(other.join("trip.html"), "<p>The tenant pays the rent to the landlord each month, and the lease ends in May.</p>").unwrap();
+    assert_eq!(like(json!({"path": other.join("trip.html")}))[0], "lease.md");
+    std::fs::write(other.join("trip.html"), trip).unwrap();
+    // one that is kept is not like itself, whether it changed meanwhile or not
+    let lease = d.path().join("files/lease.md");
+    assert!(!like(json!({"path": lease})).contains(&"lease.md".into()));
+    e.send("POST", "/v1/pause", Some(json!({"minutes": -1})));
+    std::fs::write(&lease, "The boat to the island leaves at ten now.").unwrap();
+    let all = like(json!({"path": lease}));
+    assert!(all[0] == "ferry.txt" && !all.contains(&"lease.md".into()), "{all:?}");
+    // handed over, or only a text
+    let given = |name: &str, text: &str| json!({"file": {"name": name, "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, text)}});
+    assert_eq!(like(given("../notes/Trip.md", "# To the island\n\nThe boat leaves from the harbour."))[0], "ferry.txt");
+    assert_eq!(like(json!({"text": "Which boat leaves for the island?"}))[0], "ferry.txt");
+    assert!(like(json!({"path": other.join("sea.png")})).len() <= 3);
+
+    // what cannot be compared is said
+    std::fs::write(other.join("empty.txt"), " \n").unwrap();
+    for (with, why) in [(json!({"path": other.join("nowhere.pdf")}), "There is no file"), (json!({"path": other}), "is a folder"), (json!({"path": "trip.html"}), "the whole path"), (json!({"path": other.join("empty.txt")}), "finds nothing in “empty.txt”"), (json!({"file": {"name": "x.pdf", "data": "?"}}), "not Base64"), (json!({}), "`text`")] {
+        let (s, v) = e.send("POST", "/v1/similar", Some(with));
+        assert!(s == 400 && v["error"].as_str().unwrap().contains(why), "{v}");
+    }
+    // another app may only compare what it hands over with its own things
+    let key = connect(&e, &data, "diary").1["key"].as_str().unwrap().to_string();
+    let (s, v) = e.ask(&key, "POST", "/v1/similar", Some(json!({"path": lease})));
+    assert!(s == 400 && v["error"].as_str().unwrap().contains("hands over the file itself"), "{v}");
+    assert_eq!(e.ask(&key, "POST", "/v1/similar", Some(given("trip.md", "The boat to the island."))), (200, json!([])));
+
+    // the command, and an assistant in the folder it works in
+    let (t, ..) = told(crowler(&data).current_dir(&other).args(["--data", data.to_str().unwrap(), "similar", "trip.html", "--limit", "1"]), None);
+    assert!(t.contains("ferry.txt") && !t.contains("lease.md"), "{t}");
+    let mut a = Assistant::working_in(&project, env!("CARGO_BIN_EXE_crowler-engine"), &["--data", data.to_str().unwrap(), "mcp"]);
+    a.ask("initialize", json!({"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "codex-mcp-client"}}));
+    let (t, wrong) = a.call("search", json!({"like": "cast off.rs", "limit": 1}));
+    assert!(!wrong && t.contains("> moor.rs\n"), "{t}");
+    for (path, why) in [(".env".to_string(), "left out"), (other.join("trip.html").to_string_lossy().into_owned(), "not among the folders")] {
+        let (t, wrong) = a.call("search", json!({"like": path}));
+        assert!(wrong && t.contains(why), "{t}");
+    }
+    let asked = e.get("/v1/assistants")["asked"][0]["what"].clone();
+    assert_eq!(asked, "like “cast off.rs”");
+
+    let left: Vec<_> = std::fs::read_dir(&data).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("asked-")).collect();
+    assert!(left.is_empty() && e.get("/v1/status")["items"] == 3, "{left:?}");
 }
 
 /// The Mac can always play films. Elsewhere it depends on what is installed, and the reader of files has tests of its own.

@@ -381,6 +381,12 @@ pub fn describe(item: &Item, source: &str, about: &About, tz: &jiff::tz::TimeZon
     s
 }
 
+/// So many of its first passages say what a thing is about, and so many words tell it apart from others. Below this many
+/// words it has none that do. (docs/bench/like.txt)
+pub const SAYS: usize = 12;
+const TELLING: usize = 16;
+const ENOUGH: usize = 20;
+
 /// The rule by which things are learned, with the collections' own.
 fn rule(c: &Config) -> String {
     let own: Vec<String> = c.collections.iter().filter_map(|x| Some(format!("{} {} {:?}", x.id, x.settings.get("indexing")?.get("learn")?, x.sources))).collect();
@@ -863,21 +869,33 @@ impl Index {
     }
     /// The same for several at once, all of them or none: for a hundred together the disk writes about as much as for
     /// ten one by one.
+    /// Cuts something into passages, by the settings of its source and its collections.
+    fn cut(&self, source: &str, mut found: Found) -> Result<Cut> {
+        let set = self.store.set_of(&found.collections)?;
+        let c = self.config_for(source, set);
+        let sizes = Sizes { most: c.indexing.passage, overlap: c.indexing.overlap, built: c.indexing.passages != "length", ..Sizes::default() };
+        let kind = found.kind.unwrap_or(Kind::File);
+        let pieces = chunk::pieces(std::mem::take(&mut found.parts), Form::of(kind, &found.mime), sizes);
+        let all: Vec<Passage> = pieces.iter().map(|p| Passage { text: &p.text, place: &p.place, picture: p.media.is_some() }).collect();
+        let learn = worth::learned(kind, &found.title, &found.mime, &all, &c.indexing.learn);
+        Ok(Cut { found, kind, pieces, learn, set })
+    }
+    /// The first passages of something as they would be kept, and whether each would be learned, to compare it with what is
+    /// kept. It is not kept itself.
+    pub fn as_if_kept(&self, source: &str, found: Found) -> Result<Vec<(Todo, bool)>> {
+        let Cut { found: f, kind, pieces, learn, set } = self.cut(source, found)?;
+        let item = Item {
+            id: 0, source: source.into(), ext: f.ext, kind, title: f.title, open: f.open, place: f.place, author: f.author, people: f.people, created: f.created, modified: f.modified, added: now(), mime: f.mime, size: f.size,
+            uses: 0, used: None, opens: 0, opened: None, starred: false, pinned: false, category: String::new(), keywords: vec![], summary: String::new(), extra: f.extra, hash: 0, set,
+        };
+        let all = pieces.into_iter().zip(learn).take(SAYS).zip(0..);
+        Ok(all.map(|((p, learn), ord)| (Todo { chunk: Chunk { id: 0, item: 0, ord, text: p.text, place: p.place, media: p.media, page: p.page }, item: item.clone() }, learn)).collect())
+    }
     pub fn put_all(&self, src: u16, scan: i64, found: Vec<Found>) -> Result<Vec<Put>> {
         let free = fs4::available_space(&self.dir).map_or(u64::MAX, |b| b >> 20);
         ensure!(free >= self.config().indexing.keep_free_mb, "The disk has only {free} MB left, and Crowler takes in nothing new until there is more room on it.");
         let source = self.sources.read().iter().find(|s| s.0 == src).map_or(String::new(), |s| s.1.clone());
-        let cut = |mut found: Found| {
-            let set = self.store.set_of(&found.collections)?;
-            let c = self.config_for(&source, set);
-            let sizes = Sizes { most: c.indexing.passage, overlap: c.indexing.overlap, built: c.indexing.passages != "length", ..Sizes::default() };
-            let kind = found.kind.unwrap_or(Kind::File);
-            let pieces = chunk::pieces(std::mem::take(&mut found.parts), Form::of(kind, &found.mime), sizes);
-            let all: Vec<Passage> = pieces.iter().map(|p| Passage { text: &p.text, place: &p.place, picture: p.media.is_some() }).collect();
-            let learn = worth::learned(kind, &found.title, &found.mime, &all, &c.indexing.learn);
-            Ok(Cut { found, kind, pieces, learn, set })
-        };
-        let all: Vec<Cut> = found.into_iter().map(cut).collect::<Result<_>>()?;
+        let all: Vec<Cut> = found.into_iter().map(|f| self.cut(&source, f)).collect::<Result<_>>()?;
         let _together = self.changing.read();
         let done = self.store.put(src, scan, &all)?;
         if let Some(v) = &*self.vectors.read() {
@@ -1617,43 +1635,47 @@ impl Index {
         Ok(a.facts.brief(item).is_some_and(|b| a.passes(item, &b)))
     }
 
-    /// Items most like this one, of those that pass a filter: by meaning, or by the words they share while its meaning
-    /// is not known.
+    /// Items most like this one, of those that pass a filter.
     pub fn similar(&self, item: u32, f: &Filter, limit: usize) -> Result<Vec<Hit>> {
-        let chunks = self.store.chunks_of(item, 0, 12)?;
+        let Some(i) = self.store.item(item)? else { return Ok(vec![]) };
+        let chunks = self.store.chunks_of(item, 0, SAYS as u32)?;
+        let known: Vec<Vec<f32>> = self.vectors().iter().flat_map(|v| chunks.iter().filter_map(|c| v.vector(c.id))).collect();
+        self.like(&i.title, &chunks.into_iter().map(|c| c.text).collect::<Vec<_>>(), &known, Some(item), f, limit)
+    }
+    /// Items most like something that need not be here itself: by what its passages mean, as far as that is known, and by
+    /// the words that tell it apart. `but`: this one is left out.
+    pub fn like(&self, title: &str, texts: &[String], meanings: &[Vec<f32>], but: Option<u32>, f: &Filter, limit: usize) -> Result<Vec<Hit>> {
         let allowed = self.allowed(f, true)?;
         let c = Config { ranking: crate::config::Ranking { used: 0.0, fresh: 0.0, ..Default::default() }, ..(*self.config()).clone() };
         let most = limit * 6 + 20;
-        if let Some(v) = self.vectors() {
-            let mut sum: Vec<f32> = vec![];
-            for x in chunks.iter().filter_map(|c| v.vector(c.id)) {
+        let (mut near, mut sum): (Near, Vec<f32>) = Default::default();
+        if let Some(v) = self.vectors().filter(|v| !v.is_empty() && !meanings.is_empty()) {
+            for x in meanings {
                 sum.resize(x.len(), 0.0);
                 sum.iter_mut().zip(x).for_each(|(a, b)| *a += b);
             }
-            if !sum.is_empty() {
-                let near = self.near(&v, &sum, most, &allowed, Some(item))?;
-                return Ok(self.order(&Query::default(), &[], vec![], near, Some(&sum), &allowed, limit, &c)?.results);
-            }
+            near = self.near(&v, &sum, most, &allowed, but)?;
         }
-        let Some(i) = self.store.item(item)? else { return Ok(vec![]) };
         // "txt" and "pdf" say nothing of what a file is about
-        let name = i.title.rsplit_once('.').filter(|(a, e)| !a.is_empty() && e.len() <= 5 && !e.contains(' ')).map_or(i.title.as_str(), |t| t.0);
+        let name = title.rsplit_once('.').filter(|(a, e)| !a.is_empty() && e.len() <= 5 && !e.contains(' ')).map_or(title, |t| t.0);
         let (mut times, mut own): (HashMap<String, u32>, HashMap<String, u32>) = Default::default();
-        for t in std::iter::once(name).chain(chunks.iter().map(|c| c.text.as_str())) {
+        for t in std::iter::once(name).chain(texts.iter().map(String::as_str)) {
             let mut here = HashSet::new();
             for w in crate::words::Words::of(t).iter() {
                 *times.entry(w.text.to_string()).or_default() += 1;
-                if here.insert(w.text.to_string()) {
+                // (what is not kept here does not count among those that have a word)
+                if but.is_some() && here.insert(w.text.to_string()) {
                     *own.entry(w.text.to_string()).or_default() += 1;
                 }
             }
         }
-        let words = self.words.telling(&times, Some(&own), 8);
+        // the name of a photo and a sign in it say less than how it looks
+        let words = if (near.texts.is_empty() && near.pictures.is_empty()) || times.len() >= ENOUGH { self.words.telling(&times, Some(&own), TELLING) } else { vec![] };
         let q = Query { plain: words.join(" "), words: words.into_iter().map(|w| QWord { raw: w.clone(), stem: w, parts: vec![], open: false, common: false, hint: None }).collect(), ..Default::default() };
         let meant = self.words.meant(&q);
-        let mut by_words = self.words.find(&q, &meant, most, &allowed)?;
-        by_words.retain(|h| h.item != item);
-        Ok(self.order(&q, &meant, by_words, Near::default(), None, &allowed, limit, &c)?.results)
+        let mut by_words = if q.words.is_empty() { vec![] } else { self.words.find(&q, &meant, most, &allowed)? };
+        by_words.retain(|h| Some(h.item) != but);
+        Ok(self.order(&q, &meant, by_words, near, (!sum.is_empty()).then_some(&sum), &allowed, limit, &c)?.results)
     }
 
     /// What answers a question best: the passages, with what stands around them, item by item. For a language
@@ -2810,6 +2832,37 @@ mod tests {
         assert!(e[0].hit.item.title == "Lease 2024.pdf" && e[0].passages[0].text.contains("three months"));
         let only = ix.search(&Request { text: "report".into(), only: vec![e[0].hit.item.id], ..Default::default() }, None).unwrap();
         assert!(only.results.is_empty());
+    }
+
+    #[test]
+    fn what_is_not_kept_is_compared_as_if_it_were() {
+        let (_d, ix) = filled();
+        // (`means`: another meaning than that of its words)
+        let like = |f: Found, means: Option<&str>| {
+            let all = ix.as_if_kept("files", f.clone()).unwrap();
+            let known: Vec<_> = all.iter().filter(|t| t.1).filter_map(|t| Some(meaning(means.map(|m| if m.is_empty() { &t.0.chunk.text } else { m })?))).collect();
+            let texts: Vec<_> = all.into_iter().map(|t| t.0.chunk.text).collect();
+            ix.like(&f.title, &texts, &known, None, &Filter::default(), 3).unwrap().into_iter().map(|h| h.item.title).collect::<Vec<_>>()
+        };
+        let flat = item(Kind::Document, "/other/flat.txt", "flat.txt", "This flat has two rooms and a balcony, and whoever lets it asks for a high rent every season, with a contract for two whole years.");
+        assert_eq!(like(flat.clone(), Some(""))[0], "Lease 2024.pdf");
+        // not one of its words is in the other: without its meaning nothing is like it
+        assert_eq!(like(flat, None), ["Lease 2024.pdf"; 0]);
+        let trip = item(Kind::Document, "/other/trip.txt", "trip.txt", "From the harbour we went by boat, all the way around the lighthouse and back.");
+        assert_eq!(like(trip.clone(), None), ["Ferry times.md"]);
+        // both count, but the name of a photo says less than what it shows
+        let both = like(Found { parts: vec![Part::text("We went from the harbour by boat, all the way around the lighthouse and the rocks behind it, and came back late in the evening, tired and hungry.")], ..trip }, Some("dinner"));
+        assert!(both.contains(&"Pasta.txt".to_string()) && both.contains(&"Ferry times.md".to_string()), "{both:?}");
+        let photo = Found { parts: vec![Part::Picture { media: Media::File("/other/harbour.jpg".into()), place: String::new(), words: String::new(), page: false }], ..item(Kind::Image, "/other/harbour.jpg", "harbour.jpg", "") };
+        assert_eq!(like(photo, Some("dinner"))[0], "Pasta.txt");
+
+        // it is cut and learned as the settings say, and only as much of it as is needed
+        let long: String = (0..900).map(|i| format!("Sentence {i} says a little more of the harbour. ")).collect();
+        let all = ix.as_if_kept("files", item(Kind::Document, "/other/long.txt", "long.txt", &long)).unwrap();
+        assert!(all.len() == SAYS && all.iter().all(|t| t.1) && all[11].0.chunk.ord == 11);
+        assert!(!ix.as_if_kept("files", item(Kind::Code, "/other/moor.rs", "moor.rs", "fn moor(boat: &Boat) { boat.stop() }")).unwrap()[0].1);
+        // and nothing of it is here afterwards
+        assert_eq!((ix.items(), ix.search(&Request { text: "balcony".into(), ..Default::default() }, None).unwrap().results.len()), (34, 0));
     }
 
     #[test]

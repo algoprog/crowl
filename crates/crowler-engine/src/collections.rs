@@ -2,11 +2,12 @@
 //! user lets them. What a collection is, `crowler_core::collections` says.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
 use crowler_core::collections::EVERYTHING;
-use crowler_core::config::{self, Collection, Config, Site};
+use crowler_core::config::{self, Collection, Config, Site, real};
 use crowler_core::index::Folder;
 use crowler_core::query::Filter;
 use crowler_core::{Group, said};
@@ -167,18 +168,23 @@ impl Engine {
     }
 }
 
+/// Folders in the home folder where a system keeps its own things and those of programs.
+pub const SYSTEM: [&str; 2] = ["Library", "AppData"];
+/// The names of the folders that lead from the home folder to this one; none when it does not lie below it.
+pub fn below_home(at: &Path) -> Vec<String> {
+    let home = config::home();
+    let below = real(&home).and_then(|h| at.strip_prefix(h).ok()).or_else(|| at.strip_prefix(&home).ok());
+    below.into_iter().flat_map(Path::components).map(|c| c.as_os_str().to_string_lossy().into_owned()).collect()
+}
 /// What an assistant may not do, when it may make and change collections: reach what no assistant should have, or take
 /// back what the user has decided.
 pub fn check_for_assistant(v: &Value) -> Result<()> {
     let no = |why: String| Err(Unfit(why).into());
-    let home = config::home();
-    let home = home.canonicalize().unwrap_or(home);
     for f in v["folders"].as_array().into_iter().flatten().filter_map(Value::as_str) {
         let at = config::expand(f.trim());
-        let Some(at) = at.canonicalize().ok().filter(|at| at.is_dir()) else { return no(format!("There is no folder {f}. Say its whole path, or one that begins with ~.")) };
-        let below: Vec<String> = at.strip_prefix(&home).map(|r| r.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect()).unwrap_or_default();
-        let system = below.first().is_some_and(|f| ["Library", "AppData"].contains(&f.as_str()));
-        if below.is_empty() || system || below.iter().any(|f| f.starts_with('.')) {
+        let Some(at) = real(&at).filter(|at| at.is_dir()) else { return no(format!("There is no folder {f}. Say its whole path, or one that begins with ~.")) };
+        let below = below_home(&at);
+        if below.first().is_none_or(|f| SYSTEM.contains(&&**f)) || below.iter().any(|f| f.starts_with('.')) {
             return no(format!("The folder {f} can only be added by the user, in Crowler's settings, under Collections. An assistant may add folders below the home folder that are not hidden and not a system's own."));
         }
     }

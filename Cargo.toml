@@ -19,6 +19,7 @@ memmap2 = "0.9"
 tracing = "0.1"
 crowler-core = { path = "crates/crowler-core" }
 crowler-embed = { path = "crates/crowler-embed" }
+crowler-grep = { path = "crates/crowler-grep" }
 crowler-page = { path = "crates/crowler-page" }
 
 # hints of `cargo clippy` that would make the code longer, not clearer

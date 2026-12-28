@@ -1,0 +1,52 @@
+How much room the index takes, and what was tried to make it smaller. Mac with an M2 Pro, 28 December 2026.
+
+1. The same 35,000 text files with 0.3.0 and now (35,385 things with their folders, 82,092 passages, 71.0 MB of text), once
+tidied, in MB
+
+                                                   0.3.0      now
+texts, and what is known of each thing             40.35    33.42
+  the texts of the passages                        19.78    19.84
+  one row for each thing: path, title, dates       13.59     6.51
+dates, kinds and collections, to filter by          0.78     0.93
+words                                              16.12    15.11
+together                                           57.25    49.46    -14 %
+with vectors, 217 bytes for each passage            75.1     67.3    -10 %
+
+What made the difference:
+- A folder is written once, and each thing in it only says which folder and what it is called there. Before, its name stood in
+  its row three times: in its path, as its title, and with the folder as its place.
+- Of a word the index keeps whether it stands in a passage once or more often, and no longer how often. See 2.
+What is found is the same, and as quickly.
+
+2. How often a word stands in a passage: what is lost when less of it is kept. By words alone, a million passages of Wikipedia
+and 3,452 questions: cargo run --release -p crowler-core --example hybrid -- SET VECTORS
+
+                                             nDCG@10   recall@10   words, KB
+each number                                   0.3678      55.3 %     112,172
+once, or more often, which counts as 2        0.3667      55.2 %     102,075
+once, or more often, which counts as 2.5      0.3672      55.3 %     102,075    what Crowler does
+only that it is there                         0.3622      54.3 %      95,881
+
+SciFact and NFCorpus stay the same by words (0.6734 and 0.3160) in each of these. By words and meaning together, SciFact stays
+at 0.7592, and NFCorpus goes from 0.3815 to 0.3817.
+
+3. Vectors: 768 numbers in 2 bits each, 192 bytes. This was so before. Fewer bytes for each lose more than they save:
+nDCG@10 by meaning alone, and how many of the ten nearest by the whole vectors are still among the ten nearest.
+
+                                                  SciFact             NFCorpus
+                                      bytes   nDCG@10   same 10   nDCG@10   same 10
+whole numbers                         3,072    0.7494         1    0.3867         1
+2 bits each, as Crowler does            192    0.7490     0.879    0.3875     0.871
+1 bit each                               96    0.7346     0.778    0.3760     0.754
+turned, then 4 2 2 1 1 0 bits           160    0.7374     0.888    0.3857     0.875
+turned, then 4 2 2 1 0 0 bits           144    0.7378     0.882    0.3835     0.865
+turned, then 5 4 3 2 2 1 1 1 1 0 0 0    160    0.7395     0.891    0.3815     0.886
+turned, then 5 3 2 2 2 1 1 1 1 0 0 0    144    0.7433     0.874    0.3861     0.868
+
+"Turned": the numbers are first turned so that the first of them say most, as was learned from the passages of the other set.
+Then each stretch of 128 (or 64) numbers gets so many bits, and the last ones none. With 144 bytes, a quarter less, the same are
+found nearly as well. But this takes a table of 1 MB that holds for one model alone, was not tried on pictures, and would save
+6 % of the index. It was not done.
+
+4. What else would save little: passages packed several at a time instead of one by one, which each search would have to unpack;
+and the 160 letters that a passage shares with the one before, which would have to be put together again to show it.

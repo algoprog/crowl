@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { model } from './model'
@@ -139,7 +139,7 @@ test('a result can be looked at, copied, dragged and compared', async () => {
   // without search by meaning: by the words they share
   await act('find similar')
   await c.search.until('/^Like crane plan\\.md/.test(document.querySelector(".field .chip")?.innerText)')
-  await c.search.until('document.querySelectorAll(".left .row").length > 0')
+  await c.search.until('document.querySelector(".left .row b")?.textContent === "tide table.txt"')
   assert.deepEqual(await c.rows(), ['tide table.txt'])
   await c.search.key('Escape')
   await c.search.until('!document.querySelector(".field .chip")')
@@ -201,4 +201,60 @@ test('a pasted picture is a question, when pictures can be compared', async () =
   await c.search.until('/Searching with a picture is switched off/.test(document.querySelector(".foot").innerText)')
   await wait(100)
   await c.search.run('document.querySelector(".foot .bad").click()')
+})
+
+test('any file that is dropped or pasted is a question, and a folder says where to look', async () => {
+  const away = join(c.at, 'elsewhere')
+  mkdirSync(away)
+  for (const [name, text] of [['pier.md', 'Marta wants forty bolts for the west pier, before it floods in spring.\n'], ['empty.txt', '\n'], ['stock.txt', 'Do not boil the miso, warm it in the stock.\n']] as const) writeFileSync(join(away, name), text)
+  const hold = (type: string, file: string) => c.search.send('Input.dispatchDragEvent', { type, x: 300, y: 40, data: { items: [], files: [file], dragOperationsMask: 1 } })
+  const drop = async (file: string) => {
+    await hold('dragEnter', file)
+    await hold('dragOver', file)
+    await c.search.until('/Drop a file to find things like it/.test(document.querySelector(".dropping")?.innerText)')
+    await hold('drop', file)
+    await c.search.until('!document.querySelector(".dropping")')
+  }
+  const says = (what: string, t: string) => c.search.until(`document.querySelector(${JSON.stringify(what)})?.innerText.replace(/\\s+/g, " ").includes(${JSON.stringify(t)})`)
+  const rows = (...all: string[]) => c.search.until(`[...document.querySelectorAll(".left .row b")].map(b => b.textContent).sort().join() === ${JSON.stringify(all.sort().join())}`)
+
+  await c.type('bread')
+  // (the last thing that was held here was a result, on its way out)
+  await c.search.run('dispatchEvent(new PointerEvent("pointerdown"))')
+  await drop(join(away, 'pier.md'))
+  await says('.field .chip', 'Like pier.md')
+  await rows('crane plan.md', 'tide table.txt')
+  assert.equal((await c.find('Marta wants')).length, 1, 'it is not kept')
+  // what is alike can be narrowed, like what a search finds
+  await c.search.run('[...document.querySelectorAll(".tabs [role=tab]")].find(b => b.innerText === "Files").click()')
+  await rows('crane plan.md', 'tide table.txt')
+  await drop(join(c.at, 'files/Kitchen'))
+  await says('.within > button', 'Kitchen')
+  assert.equal(await c.search.run('document.querySelector(".field .chip")'), null)
+  await c.search.run('[...document.querySelectorAll(".tabs [role=tab]")][0].click()')
+  await rows('bread.txt', 'miso soup.txt')
+  await drop(join(away, 'stock.txt'))
+  await rows('miso soup.txt')
+  await drop(join(away, 'pier.md'))
+  await says('.blank', 'Nothing is like “pier.md”')
+  // where nothing is read from, and what has nothing in it
+  await drop(away)
+  await says('.blank', 'Nothing from “elsewhere” is here')
+  await press(c.search, 'Look everywhere')
+  await drop(join(away, 'empty.txt'))
+  await says('.blank', '“empty.txt” cannot be compared Crowler finds nothing in “empty.txt” that it could compare.')
+  await press(c.search, 'Back to the search')
+  await c.search.until('!document.querySelector(".field .chip") && document.querySelectorAll(".left .row").length > 0')
+
+  // from where it has no path, it is handed over
+  const paste = (more: string) => c.search.run(`(() => { const d = new DataTransfer(); ${more}; dispatchEvent(new ClipboardEvent('paste', { clipboardData: d })) })()`)
+  await paste('d.items.add(new File(["Salt and flour, and a night of rest."], "dough.txt", { type: "text/plain" }))')
+  await says('.field .chip', 'Like dough.txt')
+  await rows('bread.txt')
+  await c.search.key('Escape')
+  await c.search.until('!document.querySelector(".field .chip")')
+  // words that bring a picture of themselves along stay words
+  await paste('d.setData("text/plain", "a table"); d.items.add(new File([new Uint8Array(9)], "image.png", { type: "image/png" }))')
+  await wait(150)
+  assert.deepEqual([await c.search.run('document.querySelector(".field .chip, .foot .bad")'), await c.search.run('document.querySelector(".foot .note")')], [null, null])
 })

@@ -16,7 +16,7 @@ use serde_json::{Map, Value};
 
 use crate::kinds::{self, Form};
 use crate::picture::{Of, Seen};
-use crate::tools::Tools;
+use crate::tools::{Limits, Tools};
 use crate::{Res, layout, picture};
 
 /// A file, read.
@@ -217,6 +217,14 @@ impl Ctx<'_> {
 /// with what could be read and a `warning`.
 pub fn read_file(path: &Path, tools: &Tools, ix: &Indexing) -> Res<Read> {
     read_going(path, tools, ix, &Going::default())
+}
+
+/// The beginning of a file that is only to be compared with others: the first pages say what it is about, and somebody
+/// waits.
+pub fn read_beginning(path: &Path, tools: &Tools, ix: &Indexing) -> Res<Read> {
+    let few = Limits { seconds: 20, text: 200_000, pages: 40, scans: SOON as u32, ..tools.limits.clone() };
+    let ix = Indexing { speed: "fast".into(), page_pictures: ix.page_pictures.min(3), ..ix.clone() };
+    read_file(path, &tools.clone().limited(few), &ix)
 }
 
 pub(crate) fn read_going(path: &Path, tools: &Tools, ix: &Indexing, going: &Going) -> Res<Read> {
@@ -468,6 +476,7 @@ fn words_of_pictures(src: &Src, r: &mut Read, cx: &Ctx, going: &Going) {
     // pages that have nothing but their picture come first
     let mut scans = std::mem::take(&mut r.scans);
     scans.sort_by_key(|s| !s.1.is_empty());
+    scans.truncate(cx.tools.limits.scans as usize);
     let (mut pages, mut others, mut letters) = (vec![], vec![], 0);
     let (mut done, mut next) = (0, SO_FAR);
     while done < scans.len() && letters < cx.tools.limits.text && !(going.stop)() {

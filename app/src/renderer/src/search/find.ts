@@ -19,7 +19,10 @@ export function times(now = new Date()): Time[] {
   ]
 }
 
-export interface Look { text: string; tab: Group | null; time: Time | null; source: string | null; /** Collections by id, and folders by path. None: everything. */ within: string[]; picture: string | null; only: number[]; looks: boolean; limit: number }
+/** What others are compared with: something kept here, or a file that was dropped or pasted, by its path if it has one. */
+export type Given = { id: number } | { path: string } | { file: File }
+
+export interface Look { text: string; tab: Group | null; time: Time | null; source: string | null; /** Collections by id, and folders by path. None: everything. */ within: string[]; picture: string | null; /** Instead of words: what is like this. */ like: Given | null; only: number[]; looks: boolean; limit: number }
 
 export interface Found {
   answer: Answer | null
@@ -29,14 +32,33 @@ export interface Found {
   /** Only words were compared so far: search by meaning is still starting. */
   half: boolean
   error: string
+  /** This is still the answer to the question before. */
+  late: boolean
+}
+
+/** A file without a path, as the engine takes it. */
+async function handed(f: File) {
+  if (f.size > 100 << 20) throw new Error('It is too large to be handed over like this. Save it in a folder, and drop it from there.')
+  const data = await new Promise<string>((go, no) => { const r = new FileReader(); r.onload = () => go(String(r.result).split(',')[1] ?? ''); r.onerror = () => no(new Error('It cannot be read.')); r.readAsDataURL(f) })
+  return { file: { name: f.name, data } }
+}
+/** Things like the one given, as an answer to a search. */
+async function alike(given: Given, filter: Filter, limit: number, signal: AbortSignal): Promise<Answer> {
+  const results = await post<Hit[]>('/v1/similar', { ...('file' in given ? await handed(given.file) : given), filter, limit: Math.min(limit, 100) }, signal)
+  const n = new Map<Group, number>()
+  for (const h of results) n.set(h.group, (n.get(h.group) ?? 0) + 1)
+  return { results, groups: [...n], sources: [], understood: { filter: {}, remarks: [], guessed: [], asks: false }, took: [0, 0, 0] }
 }
 
 /** Searches while the user types. What was found stays until there is something new. */
 export function useFind(l: Look, on: boolean): Found {
-  const [found, setFound] = useState<Found>({ answer: null, groups: [], took: 0, half: false, error: '' })
+  const [found, setFound] = useState<Omit<Found, 'late'> & { of: string }>({ answer: null, groups: [], took: 0, half: false, error: '', of: '' })
   const [round, setRound] = useState(0)
   const last = useRef(0), pause = useRef(0), before = useRef(''), due = useRef<ReturnType<typeof setTimeout>>(undefined)
-  const key = JSON.stringify([l.text, l.tab, l.time?.id, l.source, l.within, l.picture, l.only, l.looks, l.limit])
+  const given = l.like && ('file' in l.like ? [l.like.file.name, l.like.file.size, l.like.file.lastModified] : l.like)
+  const key = JSON.stringify([l.text, l.tab, l.time?.id, l.source, l.within, l.picture, given, l.only, l.looks, l.limit])
+  // a file that was given is not read again and again while something else is taken in
+  const turn = l.like && !('id' in l.like) ? 0 : round
   useEffect(() => {
     if (!on) return
     const again = before.current === key
@@ -48,24 +70,31 @@ export function useFind(l: Look, on: boolean): Found {
     const go = async (tries: number) => {
       const t = performance.now()
       try {
+        if (l.like) {
+          const answer = await alike(l.like, l.tab ? { ...rest, groups: [l.tab] } : rest, l.limit, stop.signal)
+          setFound(f => ({ answer, groups: l.tab ? f.groups : answer.groups, took: performance.now() - t, half: false, error: '', of: key }))
+          last.current = Date.now()
+          return
+        }
         const [answer, all] = await Promise.all([
           post<Answer>('/v1/search', l.tab ? { ...r, filter: { ...rest, groups: [l.tab] } } : r, stop.signal),
           // the other tabs keep their counts while one is picked
           l.tab ? post<Answer>('/v1/search', { ...r, limit: 1 }, stop.signal) : null,
         ])
         const half = answer.took[1] < 0
-        setFound({ answer, groups: (all ?? answer).groups, took: answer.took.reduce((a, b) => a + Math.max(0, b), 0) || performance.now() - t, half, error: '' })
+        setFound({ answer, groups: (all ?? answer).groups, took: answer.took.reduce((a, b) => a + Math.max(0, b), 0) || performance.now() - t, half, error: '', of: key })
         last.current = Date.now()
         pause.current = answer.results.length < 5 ? 400 : 2500
         if (half && tries < 60) timer = setTimeout(() => void go(tries + 1), 350)
       } catch (e) {
-        if (!stop.signal.aborted) setFound(f => ({ ...f, error: wrong(e) }))
+        // (what was shown before is no answer to what cannot be compared)
+        if (!stop.signal.aborted) setFound(f => ({ ...f, ...(l.like ? { answer: null } : {}), error: wrong(e), of: key }))
       }
     }
     void go(0)
     return () => { stop.abort(); clearTimeout(timer) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, on, round])
+  }, [key, on, turn])
   // what was just indexed joins: a short list soon, a long one now and then, so that it is not restless. While the
   // window is put away it waits.
   const stale = useRef(false)
@@ -80,7 +109,7 @@ export function useFind(l: Look, on: boolean): Found {
     }, Math.max(0, last.current + pause.current - Date.now()))
   }, []))
   useEffect(() => () => clearTimeout(due.current), [])
-  return found
+  return { ...found, late: found.of !== key }
 }
 
 export const count = (f: Found, tab: Group | null) => (tab ? f.groups.find(g => g[0] === tab)?.[1] ?? 0 : total(f.groups))

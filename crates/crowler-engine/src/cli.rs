@@ -17,6 +17,8 @@ const HELP: &str = "Crowler finds what is on this computer and in your accounts.
 
   crowler search WORDS...     find things (add --json, --limit N, --kind mail,document, --source slack, and to look only
                               in some: --collection work, --collection ~/Code/ferry, --collection . for this folder)
+  crowler similar FILE        things like a file, wherever it lies, or like a result by its number (the same can be added)
+  crowler grep PATTERN        lines in files, as ripgrep finds them, but sooner (`crowler grep --help`)
   crowler ask QUESTION...     answer a question from your own things
   crowler show NUMBER         the text of a result
   crowler status              what is kept, and what is being read
@@ -129,9 +131,20 @@ pub fn run(dir: &Path, mut a: Vec<String>) -> Result<()> {
     let ask = Crowler::here(dir, web()?)?;
     rt.block_on(async {
         match what.as_str() {
-            "search" | "find" => {
+            "search" | "find" | "similar" => {
                 let list = |s: &Option<String>| s.as_deref().unwrap_or("").split(',').filter(|x| !x.is_empty()).map(String::from).collect::<Vec<_>>();
-                let v = ask.post("/v1/search", json!({"text": words, "limit": limit.and_then(|l| l.parse::<usize>().ok()).unwrap_or(10), "filter": {"kinds": list(&kind), "sources": list(&source), "collections": within}})).await?;
+                let mut with = json!({"limit": limit.and_then(|l| l.parse::<usize>().ok()).unwrap_or(10), "filter": {"kinds": list(&kind), "sources": list(&source), "collections": within}});
+                let v = if what == "similar" {
+                    // a number is that of a result, unless a file here is called so
+                    match words.parse::<u32>() {
+                        Ok(id) if !Path::new(&words).exists() => with["id"] = json!(id),
+                        _ => with["path"] = json!(whole(words)),
+                    }
+                    json!({"results": ask.post("/v1/similar", with).await?})
+                } else {
+                    with["text"] = json!(words);
+                    ask.post("/v1/search", with).await?
+                };
                 if raw { println!("{}", serde_json::to_string_pretty(&v)?) } else { results(&v) }
             }
             "ask" => answer(&ask, &words).await?,

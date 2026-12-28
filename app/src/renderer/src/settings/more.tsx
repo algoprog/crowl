@@ -98,7 +98,7 @@ export function Storage() {
 
 type Told = [name: string, type: string, about: string]
 interface Explained { groups: [string, string, Told[]][]; plain: Config }
-const PART: Record<string, string> = { look: 'Look and keys', ranking: 'Order of results', indexing: 'Reading', files: 'Files', browsers: 'Browsers', llm: 'Language model', labels: 'Categories and keywords', ask: 'Answers', assistants: 'AI assistants', updates: 'New versions' }
+const PART: Record<string, string> = { look: 'Look and keys', ranking: 'Order of results', indexing: 'Reading', files: 'Files', browsers: 'Browsers', llm: 'Language model', labels: 'Categories and keywords', ask: 'Answers', assistants: 'AI assistants', grep: 'Finding lines in files', updates: 'New versions' }
 const spoken = (s: string) => s.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase())
 const at = (o: unknown, path: string): unknown => path.split('.').reduce<unknown>((v, k) => (v as Record<string, unknown> | undefined)?.[k], o)
 const patch = (path: string, v: unknown) => path.split('.').reduceRight<unknown>((inner, k) => ({ [k]: inner }), v)

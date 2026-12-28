@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use anyhow::ensure;
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Extension, FromRequestParts, Json, Path, Query, Request as Asked, State};
 use axum::http::request::Parts;
@@ -22,19 +23,23 @@ use crowler_core::query::Filter;
 use crowler_core::source::Done;
 use crowler_core::{Group, Kind, Media, Millis, now, said};
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_stream::wrappers::{BroadcastStream, UnboundedReceiverStream};
 
+use crate::alike::Given;
 use crate::answer::{self, Ask};
 use crate::assistants::{self, Call};
-use crate::batch::{Batch, Unfit};
+use crate::batch::{Batch, Kept, Unfit};
 use crate::collections;
 use crate::engine::{Engine, Place, Whose};
 use crate::guests::{Guests, Unknown, Wishes};
 use crate::host::{Around, Listening};
 use crate::intake::Intake;
+use crate::lines::{self, Want};
+use crate::open::placed;
 use crate::llm::Message;
 use crate::same;
 
@@ -166,6 +171,7 @@ fn for_the_user() -> Router<Arc<Engine>> {
         .route("/v1/apps/{id}", patch(switch))
         .route("/v1/events", get(events))
         .route("/v1/ask", post(ask))
+        .route("/v1/grep", post(async |State(e): E, Json(w): Json<Want>| -> Got { Ok(Json(json!(apart(move || lines::find(&e, &w)).await?))) }))
         .route("/v1/item/{id}/label", post(label))
         .route("/v1/item/{id}/page/{n}", get(page))
         .route("/v1/item/{id}/page/{n}/marks", get(marks))
@@ -436,21 +442,36 @@ async fn item(a: Asks, Path(id): Path<u32>, Query(w): Query<Which>) -> Got {
     .ok_or_else(|| none("item"))
 }
 
-/// Things like one that Crowler has.
+/// Things like one that Crowler has, or like a file or a text that it need not have.
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Like {
     id: u32,
+    /// A file on this computer, by its path.
+    path: String,
+    /// A file that is handed over.
+    file: Option<Kept>,
+    text: String,
     filter: Filter,
     limit: usize,
 }
 async fn similar(who: Asks, Path(id): Path<u32>, Query(w): Query<ByAddress>) -> Got {
-    like(who, Json(Like { id, filter: by_address(&w), limit: w.limit })).await
+    like(who, Json(Like { id, filter: by_address(&w), limit: w.limit, ..Default::default() })).await
 }
 async fn like(a: Asks, Json(mut l): Json<Like>) -> Got {
-    let found = a.apart(move |_, p| {
+    let found = a.apart(move |e, p| {
         named(p, &mut l.filter)?;
-        p.ix().similar(l.id, &l.filter, if l.limit == 0 { 30 } else { l.limit.min(200) })
+        let limit = if l.limit == 0 { 30 } else { l.limit.min(200) };
+        let given = match (l.file, l.path.trim()) {
+            (Some(f), _) => Given::Handed(f.name, STANDARD.decode(f.data).map_err(|_| Unfit("The `data` of `file` is not Base64.".into()))?),
+            (_, path) if !path.is_empty() => {
+                ensure!(matches!(p, Place::User(_)), Unfit("An app hands over the file itself, in `file`: its `name`, and its `data` in Base64.".into()));
+                Given::File(placed(path, None).ok_or_else(|| Unfit("Say in `path` the whole path of a file, or one that begins with ~.".into()))?)
+            }
+            _ if l.id > 0 => return p.ix().similar(l.id, &l.filter, limit),
+            _ => Given::Text(l.text),
+        };
+        e.like(p, given, &l.filter, limit)
     });
     Ok(Json(json!(found.await?)))
 }

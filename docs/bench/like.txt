@@ -1,0 +1,24 @@
+How well things are found that are like another. Mac with an M2 Pro, 28 December 2026.
+cargo run --release -p crowler-core --example like -- SET VECTORS 1000
+
+Two texts that answer the same question are taken to be alike, of questions with at most 15 answers. Each is compared as the
+app does it: by its first 12 passages (here each text is one passage), and by the words that tell it apart from others.
+
+NFCorpus, 3,633 texts. 1,337 of them have others like them, 16 on average
+                                  nDCG@10   first right   of 10 found   ms
+by words and meaning, as now       0.3522        51.8 %           9.3   2.6
+by meaning alone, as in 0.3.0      0.3238        51.0 %           7.0   1.5
+by words alone                     0.2281        38.7 %           6.8   1.8
+
+SciFact, 5,183 texts. 154 of them have others like them, 2 on average
+by words and meaning, as now       0.6958        55.2 %           9.2   2.9
+by meaning alone, as in 0.3.0      0.6687        55.2 %           7.2   1.5
+by words alone                     0.5120        40.3 %           8.6   1.6
+
+"Of 10 found": what is far behind the best one is left out, so there may be fewer than ten.
+
+How many telling words (NFCorpus, nDCG@10):
+                                        5       8      12      16      20      24      30
+by words alone                     0.2186  0.2050  0.2228  0.2279  0.2292  0.2303  0.2313
+by both                            0.3532  0.3539  0.3529  0.3521  0.3528  0.3517  0.3512
+Between them there is no difference that counts. Crowler takes 16: enough to find something where no meaning is known.

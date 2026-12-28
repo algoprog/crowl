@@ -1,6 +1,7 @@
 //! The threads that keep the index whole: words at once, then vectors, then labels, each when nothing else needs
 //! the computer.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -156,20 +157,24 @@ fn read(m: &Meaning, ix: &Index, turn: u64, todo: Vec<Todo>) -> anyhow::Result<u
     Ok(made.len())
 }
 
+/// A picture that is to be learned, and into how many squares it is cut for that. None: it is gone, or cannot be opened.
+pub fn opened(e: &Engine, t: &Todo, kept: &Path) -> Option<(image::RgbImage, u32)> {
+    let c = e.ix.config();
+    let squares = match (t.chunk.page, &t.chunk.media) {
+        // a film has many, and they are found as well with a third of the detail (docs/bench/films.txt)
+        (_, Some(Media::Moment(..))) => c.indexing.photo_tokens / 3,
+        (true, _) => c.indexing.page_tokens,
+        _ => c.indexing.photo_tokens,
+    };
+    let p = crowler_files::look(t.chunk.media.as_ref()?, kept, if t.chunk.page { 1800 } else { 1100 }, &e.tools).ok()?;
+    Some((p, squares))
+}
+
 fn look(e: &Engine, m: &Meaning, ix: &Index, turn: u64, todo: Vec<Todo>) -> anyhow::Result<usize> {
-    let c = ix.config();
     let kept = ix.kept();
     let one = |t: &Todo, turn: &Mutex<()>| -> anyhow::Result<Option<Vec<f32>>> {
         in_background();
-        let squares = match (t.chunk.page, &t.chunk.media) {
-            // a film has many, and they are found as well with a third of the detail (docs/bench/films.txt)
-            (_, Some(Media::Moment(..))) => c.indexing.photo_tokens / 3,
-            (true, _) => c.indexing.page_tokens,
-            _ => c.indexing.photo_tokens,
-        };
-        let open = |media| crowler_files::look(media, &kept, if t.chunk.page { 1800 } else { 1100 }, &e.tools).ok();
-        // none: it is gone, or cannot be opened
-        let Some(p) = t.chunk.media.as_ref().and_then(open) else { return Ok(None) };
+        let Some((p, squares)) = opened(e, t, &kept) else { return Ok(None) };
         let (before, after) = ix.around(t);
         // the model here looks at one after the other, a server at several at the same time
         let _turn = (m.at_once() == 1).then(|| turn.lock());
@@ -352,6 +357,7 @@ pub fn minutes(e: Arc<Engine>) {
         if let Some(m) = e.meaning() {
             m.rest(e.ix.config().meaning.rest_minutes);
         }
+        e.greps().rest(Duration::from_secs(60 * e.ix.config().grep.rest_minutes as u64));
         if now() - last_lifts > 1_800_000 {
             last_lifts = now();
             e.ix.refresh_lifts();

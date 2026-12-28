@@ -1,6 +1,7 @@
 //! Crowler's engine: one program that keeps the index up to date and answers the window, the command line and other
 //! programs on this computer.
 
+mod alike;
 mod answer;
 mod api;
 mod assistants;
@@ -12,17 +13,20 @@ mod collections;
 mod connect;
 mod engine;
 mod frames;
+mod grep;
 mod guests;
 mod host;
 mod intake;
 mod jsonc;
 mod keys;
 mod labels;
+mod lines;
 mod llm;
 mod mail;
 mod mcp;
 mod meaning;
 mod models;
+mod open;
 mod pages;
 mod pictures;
 mod swap;
@@ -45,7 +49,16 @@ fn main() -> ExitCode {
         return if meaning::work().is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
     }
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_env("CROWLER_LOG").unwrap_or_else(|_| "warn".into())).with_writer(std::io::stderr).init();
-    let mut a: Vec<String> = std::env::args().skip(1).collect();
+    let mut a: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    // what stands behind “grep” is for it alone
+    let (as_rg, behind) = (grep::as_rg(), if a.first().is_some_and(|w| w == "--data") { 2 } else { 0 });
+    if as_rg {
+        return grep::run(&home(), a, true);
+    }
+    if a.get(behind).is_some_and(|w| w == "grep") {
+        let given = a.split_off(behind + 1);
+        return grep::run(&take(&mut a, "--data").map_or_else(home, |d| config::expand(&d)), given, false);
+    }
     let (dir, came) = match take(&mut a, "--data") {
         Some(d) => (config::expand(&d), Ok(())),
         None => (home(), before::take_over(&home())),

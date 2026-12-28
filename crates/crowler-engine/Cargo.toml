@@ -17,6 +17,7 @@ parking_lot.workspace = true
 tracing.workspace = true
 crowler-core.workspace = true
 crowler-embed.workspace = true
+crowler-grep.workspace = true
 crowler-files = { path = "../crowler-files" }
 crowler-apps = { path = "../crowler-apps" }
 crowler-crawl = { path = "../crowler-crawl" }
@@ -38,6 +39,9 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1"
 
 [features]
 vulkan = ["crowler-embed/vulkan"]

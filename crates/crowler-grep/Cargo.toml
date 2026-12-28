@@ -1,0 +1,32 @@
+[package]
+name = "crowler-grep"
+description = "Finds lines in files as ripgrep does, and remembers which files need not be looked at"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+parking_lot.workspace = true
+rayon.workspace = true
+crowler-core.workspace = true
+serde.workspace = true
+tracing.workspace = true
+grep-matcher = "0.1"
+grep-printer = { version = "0.3", default-features = false }
+grep-regex = "0.1"
+grep-searcher = "0.1"
+ignore = "0.4"
+memchr = "2"
+regex-syntax = "0.8"
+rusqlite = { version = "0.44", features = ["bundled"] }
+termcolor = "1"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+[dev-dependencies]
+rand = "0.9"
+regex = "1"
+tempfile = "3"
