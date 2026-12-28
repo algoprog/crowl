@@ -229,6 +229,8 @@ impl Ready {
             let file = s.fieldnorms_readers().get_inner_file();
             let of = |i: usize| file.open_read(fields[i]).map(|f| f.read_bytes()).transpose();
             let was = was.and_then(|w| w.parts.iter().find(|p| p.id == s.segment_id()));
+            // a column has a table in memory for every 512 passages, which takes a moment to read of a large part
+            let column = |name: &str, of: fn(&Part) -> &Column<u64>| was.map_or_else(|| s.fast_fields().u64(name), |p| Ok(of(p).clone()));
             let tops = was.and_then(|p| p.tops.clone()).or_else(|| Tops::read(&tops::file(dir, &s.segment_id()), s.max_doc()).map(Arc::new));
             parts.push(Part {
                 id: s.segment_id(),
@@ -236,8 +238,8 @@ impl Ready {
                 marks: s.inverted_index(marks)?,
                 files,
                 lengths: [of(0)?, of(1)?, of(2)?, of(3)?],
-                items: s.fast_fields().u64("item")?,
-                chunks: s.fast_fields().u64("chunk")?,
+                items: column("item", |p| &p.items)?,
+                chunks: column("chunk", |p| &p.chunks)?,
                 passages: s.max_doc(),
                 alive: s.alive_bitset().cloned(),
                 zones: was.map(|p| p.zones.clone()).or_else(|| tops.as_ref().map(|t| Arc::new(OnceLock::from(t.zones())))).unwrap_or_default(),
