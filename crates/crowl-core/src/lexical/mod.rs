@@ -7,6 +7,7 @@
 
 mod add;
 mod common;
+mod gone;
 mod grow;
 mod marks;
 mod tops;
@@ -29,6 +30,7 @@ use tantivy::{Index, IndexReader, IndexSettings, IndexWriter, ReloadPolicy, Sear
 pub use add::{Passing, Places};
 use add::{Asked, FIELDS, Ready, Way};
 use common::Common;
+use gone::OfItems;
 
 use crate::best::Hit;
 use crate::model::{Chunk, Item};
@@ -86,8 +88,14 @@ pub struct Lexical {
     /// The words in the names of what is used most, in their order, each with how many are used more.
     often: RwLock<Vec<(String, u32)>>,
     dir: PathBuf,
-    writer: Mutex<Option<IndexWriter>>,
+    writer: Mutex<Option<Writer>>,
     f: Fields,
+}
+struct Writer {
+    to: IndexWriter,
+    /// No item in the index has a higher number, nor any that was written since: of those above nothing has to be taken
+    /// out. When very many come in for the first time, that is all of them.
+    highest: u32,
 }
 
 /// The words of the index that a typed word stands for, and how well each does.
@@ -190,17 +198,23 @@ impl Lexical {
         self.ready().searcher.num_docs()
     }
 
-    fn writer<'a>(&self, w: &'a mut Option<IndexWriter>) -> Result<&'a mut IndexWriter> {
+    fn writer<'a>(&self, w: &'a mut Option<Writer>) -> Result<&'a mut Writer> {
         if w.is_none() {
+            // what is searched may be older than what is there, when something went wrong before it was made visible
+            if !self.ready().is_of(&self.index.searchable_segment_ids()?) {
+                self.reload()?;
+            }
+            let highest = self.ready().highest();
             let new: IndexWriter = self.index.writer_with_options(IndexWriterOptions::builder().num_worker_threads(2).memory_budget_per_thread(40_000_000).num_merge_threads(2).build()).context("cannot write the word index")?;
             new.set_merge_policy(Box::new(grow::Steps));
-            *w = Some(new);
+            *w = Some(Writer { to: new, highest });
         }
         w.as_mut().context("no writer")
     }
 
     /// Writes items again (or takes them out, when there is nothing with them) and makes the change visible once all of
-    /// them are in, which come some at a time. `about`: what is said of an item in words, beside its title and names.
+    /// them are in, which come some at a time, none twice among those. `about`: what is said of an item in words, beside
+    /// its title and names.
     pub fn write<T: AsRef<[Whole]>>(&self, items: impl Iterator<Item = Result<T>>, about: impl Fn(&Item) -> String) -> Result<()> {
         let mut items = items.peekable();
         if items.peek().is_none() {
@@ -212,18 +226,18 @@ impl Lexical {
         for some in items {
             self.take_in(w, some?.as_ref(), &about)?;
         }
-        w.commit()?;
+        w.to.commit()?;
         self.reload()?;
         self.make_tops()
     }
-    fn take_in(&self, w: &IndexWriter, items: &[Whole], about: &impl Fn(&Item) -> String) -> Result<()> {
+    fn take_in(&self, w: &mut Writer, items: &[Whole], about: &impl Fn(&Item) -> String) -> Result<()> {
+        let before: Vec<u32> = items.iter().map(|i| i.0).filter(|i| *i <= w.highest).collect();
+        if !before.is_empty() {
+            w.to.delete_query(Box::new(OfItems::new(self.f.item, before)))?;
+        }
+        w.highest = items.iter().map(|i| i.0).fold(w.highest, u32::max);
         for (id, there) in items {
-            // all of an item at once, so that its passages stay side by side
-            let mut all = vec![UserOperation::Delete(Term::from_field_u64(self.f.item, *id as u64))];
-            let Some((item, chunks)) = there else {
-                w.run(all)?;
-                continue;
-            };
+            let Some((item, chunks)) = there else { continue };
             let names = [&[item.place.as_str(), &item.author, &item.category][..], &item.people.iter().map(String::as_str).collect::<Vec<_>>(), &item.keywords.iter().map(String::as_str).collect::<Vec<_>>()].concat().join("\n");
             let about = about(item);
             let one = |chunk: Option<&Chunk>, head: bool| {
@@ -249,9 +263,10 @@ impl Lexical {
                 }
                 UserOperation::Add(d)
             };
-            all.push(one(chunks.first(), true));
+            // all of an item at once, so that its passages stay side by side
+            let mut all = vec![one(chunks.first(), true)];
             all.extend(chunks.iter().skip(1).map(|c| one(Some(c), false)));
-            w.run(all)?;
+            w.to.run(all)?;
         }
         Ok(())
     }
@@ -259,7 +274,7 @@ impl Lexical {
     /// Lets go of the writer's memory, when there is nothing more to write for now.
     pub fn rest(&self) {
         if let Some(w) = self.writer.lock().take() {
-            let _ = w.wait_merging_threads();
+            let _ = w.to.wait_merging_threads();
         }
     }
 
@@ -275,11 +290,11 @@ impl Lexical {
                 break;
             }
             // new things can be written meanwhile
-            let done = self.writer(&mut self.writer.lock())?.merge(&some);
+            let done = self.writer(&mut self.writer.lock())?.to.merge(&some);
             done.wait()?;
             // the old parts can only go once no search looks at them any more
             self.reload()?;
-            let gone = self.writer(&mut self.writer.lock())?.garbage_collect_files();
+            let gone = self.writer(&mut self.writer.lock())?.to.garbage_collect_files();
             gone.wait()?;
         }
         self.rest();
@@ -673,6 +688,28 @@ pub(crate) mod tests {
         drop(l);
         // and once more, as long as nobody said that all is to be written to it
         assert!(Lexical::open(d.path()).unwrap().1);
+    }
+
+    #[test]
+    fn nothing_is_in_it_twice() {
+        let (_d, l) = some();
+        let notes = |ids: std::ops::Range<u32>, says: &str| Ok(ids.map(|i| (i, Some((item(i, Kind::Note, "Entry"), chunks(i, &[says, "and more"]))))).collect::<Vec<Whole>>());
+        let put = |all: Vec<Result<Vec<Whole>>>| l.write(all.into_iter(), |_| String::new());
+        // what stopped half way comes once more
+        assert!(put(vec![notes(5..20, "plum"), Err(anyhow::anyhow!("cannot be read"))]).is_err());
+        put(vec![notes(5..12, "pear"), notes(12..30, "pear")]).unwrap();
+        assert_eq!((l.passages(), ids(&l, "plum ").len(), ids(&l, "pear ").len()), (6 + 50, 0, 10));
+        // what is searched is older than what is there
+        let old = l.ready();
+        put(vec![notes(30..40, "quince")]).unwrap();
+        l.rest();
+        *l.ready.write() = old;
+        put(vec![notes(25..40, "fig")]).unwrap();
+        assert_eq!((l.passages(), ids(&l, "quince ").len(), ids(&l, "fig ").len()), (6 + 70, 0, 10));
+        // several at once, some of which are not there, with all their passages
+        put(vec![Ok(vec![(7, None), (1, None), (50, None), (39, None)])]).unwrap();
+        l.tidy(&|| true).unwrap();
+        assert_eq!((l.passages(), ids(&l, "landlord ").len(), ids(&l, "azulejos ").len()), (6 + 70 - 7, 0, 1));
     }
 
     #[test]

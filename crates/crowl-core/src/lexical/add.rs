@@ -260,6 +260,14 @@ impl Ready {
     pub fn parts(&self) -> &[Part] {
         &self.parts
     }
+    /// It is made of just these.
+    pub fn is_of(&self, parts: &[SegmentId]) -> bool {
+        self.parts.len() == parts.len() && self.parts.iter().all(|p| parts.contains(&p.id))
+    }
+    /// The highest number that an item in it has. 0: it is empty.
+    pub fn highest(&self) -> u32 {
+        self.parts.iter().map(|p| p.items.max_value() as u32).max().unwrap_or(0)
+    }
 
     fn lists(&self, field: usize, word: &str) -> Result<Lists> {
         let of = (field, word.to_string());
