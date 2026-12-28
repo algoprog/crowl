@@ -91,6 +91,12 @@ pub fn folders(at: &str) -> impl Iterator<Item = &str> {
     let (from, sign) = (at.find("://").map_or(0, |n| n + 3), sign(at));
     at[from..].match_indices(sign).map(move |(i, _)| &at[..from + i + sign.len_utf8()])
 }
+/// The folder that something lies in, as the index names it, and what it is called there. None for what has no path on this
+/// computer.
+pub fn folder_of(at: &str) -> Option<(&str, &str)> {
+    let at = Some(at).filter(|at| is_folder(at) && !at.starts_with('~') && !at.contains("://"))?;
+    Some(at.split_at(at.rfind(sign(at))? + 1)).filter(|(_, name)| !name.is_empty())
+}
 /// A folder without the sign that ends its name, which only the outermost ones keep.
 pub fn bare(folder: &str) -> &str {
     let cut = folder.trim_end_matches(['/', '\\']);
@@ -471,6 +477,8 @@ mod tests {
         assert_eq!(folder(" /nowhere/at/all "), "/nowhere/at/all/");
         assert_eq!((folder("https://example.com/docs?x=1#y"), bare("/"), bare("/a/b/"), bare(r"C:\")), ("https://example.com/docs/".into(), "/", "/a/b", r"C:\"));
         assert_eq!(shown(&format!("{}{}", crate::config::home().join("Work").display(), std::path::MAIN_SEPARATOR)), format!("~{}Work", std::path::MAIN_SEPARATOR));
+        assert_eq!(["/a/b c/d.md", "/d.md", r"C:\a\d.md", r"\\nas\a\d.md"].map(folder_of), [("/a/b c/", "d.md"), ("/", "d.md"), (r"C:\a\", "d.md"), (r"\\nas\a\", "d.md")].map(Some));
+        assert_eq!(["https://a.example/b", "~/a", "a/b", "m1", "", "/a/"].map(folder_of), [None; 6]);
     }
 
     #[test]

@@ -121,7 +121,8 @@ fn a_version_that_changes_the_index_first_says_that_it_stays() {
     assert_eq!(up(), None, "the version before could come back to an index that it can read");
     let index = || rusqlite::Connection::open(data.join("index/crowler.db")).unwrap();
     // as the versions before this one kept it: nothing in it says what is in which collection
-    let before = "DROP TRIGGER item_came; DROP TRIGGER item_went; DROP TRIGGER item_changed; DROP TRIGGER item_other; DROP INDEX items_within; ALTER TABLE items DROP COLUMN within; DROP TABLE sets; DROP TABLE tally;
+    let before = "UPDATE items SET ext = f.path || ext, title = CASE title WHEN '' THEN ext ELSE title END FROM folders f WHERE f.id = folder; ALTER TABLE items DROP COLUMN folder; DROP TABLE folders;
+        DROP TRIGGER item_came; DROP TRIGGER item_went; DROP TRIGGER item_changed; DROP TRIGGER item_other; DROP INDEX items_within; ALTER TABLE items DROP COLUMN within; DROP TABLE sets; DROP TABLE tally;
         CREATE TABLE tally (src INTEGER NOT NULL, kind INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (src, kind)) WITHOUT ROWID; INSERT INTO tally SELECT src, kind, count(*) FROM items GROUP BY 1, 2; PRAGMA user_version = 2;";
     index().execute_batch(before).unwrap();
     start().until("the files of before", |e| e.titles("rent") == ["lease.md"]);

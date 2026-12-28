@@ -2,7 +2,8 @@
 //! again: whatever still has to go into them is marked here, so nothing is lost when Crowler stops half way.
 //!
 //! It is kept small: texts are packed with a learned dictionary, an item is found by a number made from its name
-//! instead of a second copy of the name, and an address that is also the name is kept once.
+//! instead of a second copy of the name, a folder is named once for all that lie in it, and what the name of a file says
+//! already (its address, title and place) is not said again.
 //!
 //! It may hold very much. So whatever is asked often is found by an index or counted as it changes, and what has to go
 //! through everything does so in steps, each of which counts.
@@ -15,10 +16,12 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use parking_lot::{Mutex, RwLock};
 use rayon::prelude::*;
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, params};
 use serde_json::{Map, Value};
 
 use crate::chunk::Piece;
+use crate::collections::{folder_of, shown};
 use crate::facts::{Brief, LOOKS, PINNED, STARRED, day};
 use crate::model::{Chunk, Found, Item, Kind, Media, Millis, hash64, now};
 use crate::pack::{Pack, Reader};
@@ -51,8 +54,10 @@ CREATE TABLE IF NOT EXISTS items (
   labelled INTEGER NOT NULL DEFAULT 0,
   extra TEXT NOT NULL,
   scan INTEGER NOT NULL DEFAULT 0,
-  within INTEGER NOT NULL DEFAULT 0
+  within INTEGER NOT NULL DEFAULT 0,
+  folder INTEGER
 );
+CREATE TABLE IF NOT EXISTS folders (id INTEGER PRIMARY KEY, key INTEGER NOT NULL UNIQUE, path TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS items_src ON items (src);
 CREATE INDEX IF NOT EXISTS items_within ON items (within) WHERE within > 0;
 CREATE INDEX IF NOT EXISTS items_to_label ON items (max(ifnull(used, 0), ifnull(opened, 0), added)) WHERE labelled = 0;
@@ -135,15 +140,18 @@ DELETE FROM tally;
 INSERT INTO tally SELECT src, kind, within, count(*) FROM items GROUP BY 1, 2, 3;
 INSERT OR REPLACE INTO totals SELECT 1, (SELECT count(*) FROM chunks), (SELECT count(*) FROM chunks WHERE state < 1), (SELECT count(*) FROM to_words);
 ";
-/// Items did not say which collections they are in before form 3: what has to go or to be added for that before the tables
-/// are looked over, and what was counted until then.
+/// Items did not say which collections they are in before form 3, and each named its whole path: what has to go or to be
+/// added for that before the tables are looked over, and what was counted until then.
 const NO_SETS: &str = "
 ALTER TABLE items ADD COLUMN within INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE items ADD COLUMN folder INTEGER;
 DROP TRIGGER IF EXISTS item_came; DROP TRIGGER IF EXISTS item_went; DROP TRIGGER IF EXISTS item_changed; DROP TRIGGER IF EXISTS item_other;
 DROP TRIGGER IF EXISTS passage_went;
 ";
 const TALLY_AWAY: &str = "ALTER TABLE tally RENAME TO tally_before;";
 const TALLY_BACK: &str = "INSERT INTO tally SELECT src, kind, 0, n FROM tally_before; DROP TABLE tally_before;";
+/// The names of files are put into folders bit by bit (`AGAIN`), and then the gaps are closed.
+const NAMES_AGAIN: &str = "INSERT OR REPLACE INTO kv VALUES ('folders again', '0'), ('names again', '0'); DELETE FROM kv WHERE k = 'packed';";
 
 /// Notes that the words of an item are to be written again. Each change counts, so that one which comes in while they
 /// are being written is not taken for written.
@@ -178,7 +186,9 @@ const EMBED_AGAIN: &str = concat!("UPDATE chunks SET state = ", turn!(), " WHERE
 const LARGE: u64 = 4 << 30;
 
 /// What sometimes has to be done to everything: the last there is, and what is done from one number to another.
-const AGAIN: [(&str, &str, &str); 3] = [
+const AGAIN: [(&str, &str, &str); 5] = [
+    ("folders again", LAST_ITEM, "INSERT OR IGNORE INTO folders (key, path) SELECT lean('key', ext, '', '') AS k, lean('folder', ext, '', '') FROM items WHERE id > ?1 AND id <= ?2 AND folder IS NULL AND k IS NOT NULL"),
+    ("names again", LAST_ITEM, "UPDATE items SET folder = f.id, ext = lean('name', ext, '', ''), title = lean('title', ext, title, ''), place = lean('place', ext, '', place) FROM folders f WHERE items.id > ?1 AND items.id <= ?2 AND items.folder IS NULL AND f.key = lean('key', items.ext, '', '')"),
     ("words again", LAST_ITEM, "INSERT INTO to_words (item) SELECT id FROM items WHERE id > ?1 AND id <= ?2 ON CONFLICT DO UPDATE SET n = n + 1"),
     ("label again", LAST_ITEM, "UPDATE items SET labelled = 0 WHERE labelled <> 3 AND id > ?1 AND id <= ?2"),
     ("embed again", "SELECT ifnull(max(id), 0) FROM chunks", EMBED_AGAIN),
@@ -282,9 +292,37 @@ fn split(s: &str) -> Vec<String> {
     s.lines().filter(|l| !l.is_empty()).map(String::from).collect()
 }
 
-const ITEM: &str = "i.id, s.name, i.ext, i.kind, i.title, i.open, i.place, i.author, i.people, i.created, i.modified, i.added, i.mime, i.size, i.uses, i.used, i.opens, i.opened, i.starred, i.pinned, i.category, i.keywords, i.summary, i.extra, i.hash, i.within";
-/// CROSS: the items are found first. Of the few sources SQLite would rather go through all that is in each.
-const ITEMS: &str = "items i CROSS JOIN sources s ON s.id = i.src";
+/// What a row says of the name, title and place of an item. A file is named by the number of its folder and its name there;
+/// then a title or place that these say already is left out, and a space says that there is none.
+struct Lean<'a> {
+    folder: Option<&'a str>,
+    name: &'a str,
+    title: &'a str,
+    place: &'a str,
+}
+impl<'a> Lean<'a> {
+    fn new(ext: &'a str, title: &'a str, place: &'a str) -> Lean<'a> {
+        let Some((folder, name)) = folder_of(ext) else { return Lean { folder: None, name: ext, title, place } };
+        let left_out = |said: &'a str, known: bool| if known { "" } else if said.is_empty() { " " } else { said };
+        Lean { folder: Some(folder), name, title: left_out(title, title == name), place: left_out(place, place == shown(folder)) }
+    }
+}
+/// The number a folder is found by.
+fn folder_key(path: &str) -> i64 {
+    hash64(&[path]) as i64
+}
+
+const ITEM: &str = "i.id, s.name, i.ext, i.kind, i.title, i.open, i.place, i.author, i.people, i.created, i.modified, i.added, i.mime, i.size, i.uses, i.used, i.opens, i.opened, i.starred, i.pinned, i.category, i.keywords, i.summary, i.extra, i.hash, i.within, f.path";
+/// What goes with an item. CROSS: the items are found first. Of the few sources SQLite would rather go through all that is
+/// in each.
+macro_rules! with_item {
+    () => {
+        "CROSS JOIN sources s ON s.id = i.src LEFT JOIN folders f ON f.id = i.folder"
+    };
+}
+const ITEMS: &str = concat!("items i ", with_item!());
+/// The whole name of an item `i` whose folder is `f`.
+const NAME: &str = "ifnull(f.path, '') || i.ext";
 fn item(r: &Row) -> rusqlite::Result<Item> {
     item_at(r, 0)
 }
@@ -354,12 +392,23 @@ impl Store {
         let form: i32 = write.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(form <= FORM, "This index was made by a newer Crowler. Update Crowler to go on with it.");
         let (before, after) = match form {
-            0 => ([""; 2], COUNT),
-            1 => ([NO_SETS, ""], COUNT),
-            2 => ([NO_SETS, TALLY_AWAY], TALLY_BACK),
-            _ => ([""; 2], ""),
+            0 => ([""; 2], [COUNT, ""]),
+            1 => ([NO_SETS, ""], [COUNT, NAMES_AGAIN]),
+            2 => ([NO_SETS, TALLY_AWAY], [TALLY_BACK, NAMES_AGAIN]),
+            _ => ([""; 2], [""; 2]),
         };
-        write.execute_batch(&format!("BEGIN; {} {SCHEMA} {after} PRAGMA user_version = {FORM}; COMMIT;", before.concat())).inspect_err(|_| _ = write.execute_batch("ROLLBACK;"))?;
+        write.create_scalar_function("lean", 4, FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC, |x| {
+            let [what, ext, title, place] = [0, 1, 2, 3].map(|i| x.get_raw(i).as_str());
+            let l = Lean::new(ext?, title?, place?);
+            Ok(match what? {
+                "key" => l.folder.map(|f| folder_key(f).into()),
+                "folder" => l.folder.map(|f| f.to_string().into()),
+                "name" => Some(rusqlite::types::Value::from(l.name.to_string())),
+                "title" => Some(l.title.to_string().into()),
+                _ => Some(l.place.to_string().into()),
+            })
+        })?;
+        write.execute_batch(&format!("BEGIN; {} {SCHEMA} {} PRAGMA user_version = {FORM}; COMMIT;", before.concat(), after.concat())).inspect_err(|_| _ = write.execute_batch("ROLLBACK;"))?;
         // as many as can look something up at once
         let read = (0..std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(4, 16))
             .map(|_| {
@@ -530,7 +579,9 @@ impl Store {
     /// whose names begin with one of `stays`.
     pub fn unseen(&self, src: u16, scan: i64, seen: &Seen, stays: &[String]) -> Result<Vec<u32>> {
         self.reading(|c| {
-            let mut handed_in = c.prepare_cached("SELECT scan = ?2, ext FROM items WHERE id = ?1")?;
+            // (the names are only looked at when some of them stay)
+            let sql = if stays.is_empty() { "SELECT scan = ?2, '' FROM items WHERE id = ?1".into() } else { format!("SELECT i.scan = ?2, {NAME} FROM {ITEMS} WHERE i.id = ?1") };
+            let mut handed_in = c.prepare_cached(&sql)?;
             let (mut q, mut gone) = (c.prepare_cached("SELECT id FROM items WHERE src = ?1")?, vec![]);
             let mut all = q.query([src])?;
             while let Some(r) = all.next()? {
@@ -562,13 +613,18 @@ impl Store {
             let same = marks(Kind::from_u8(r.get(1)?), r.get(2)?, r.get(3)?, added) == marks(kind, f.created, f.modified, added);
             Ok((r.get(0)?, same && r.get_ref(5)?.as_str()? == open && r.get::<_, bool>(6)? == f.starred && r.get_ref(7)?.as_str()? == m.extra))
         }).optional()?;
+        let l = Lean::new(&f.ext, &f.title, &f.place);
+        let folder = l.folder.map(|path| {
+            let there = t.prepare_cached("SELECT id FROM folders WHERE key = ?1")?.query_row([folder_key(path)], |r| r.get::<_, i64>(0)).optional()?;
+            there.map_or_else(|| t.prepare_cached("INSERT INTO folders (key, path) VALUES (?1, ?2)")?.insert(params![folder_key(path), path]), Ok)
+        }).transpose()?;
         let id = match old {
             Some((id, _)) => {
-                t.prepare_cached("UPDATE items SET kind = ?2, title = ?3, open = ?4, place = ?5, author = ?6, people = ?7, created = ?8, modified = ?9, version = ?10, hash = ?11, mime = ?12, size = ?13, uses = max(uses, ?14), used = max(ifnull(used, 0), ifnull(?15, 0)), starred = ?16, extra = ?17, scan = ?18, within = ?19 WHERE id = ?1")?.execute(params![id, kind as u8, f.title, open, f.place, f.author, m.people, f.created, f.modified, f.version, m.hash, f.mime, f.size as i64, f.uses, f.used, f.starred, m.extra, scan, n.set])?;
+                t.prepare_cached("UPDATE items SET kind = ?2, title = ?3, open = ?4, place = ?5, author = ?6, people = ?7, created = ?8, modified = ?9, version = ?10, hash = ?11, mime = ?12, size = ?13, uses = max(uses, ?14), used = max(ifnull(used, 0), ifnull(?15, 0)), starred = ?16, extra = ?17, scan = ?18, within = ?19, folder = ?20, ext = ?21 WHERE id = ?1")?.execute(params![id, kind as u8, l.title, open, l.place, f.author, m.people, f.created, f.modified, f.version, m.hash, f.mime, f.size as i64, f.uses, f.used, f.starred, m.extra, scan, n.set, folder, l.name])?;
                 id
             }
             None => {
-                t.prepare_cached("INSERT INTO items (key, src, ext, kind, title, open, place, author, people, created, modified, added, version, hash, mime, size, uses, used, starred, extra, scan, within) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)")?.execute(params![key(src, &f.ext), src, f.ext, kind as u8, f.title, open, f.place, f.author, m.people, f.created, f.modified, now(), f.version, m.hash, f.mime, f.size as i64, f.uses, f.used, f.starred, m.extra, scan, n.set])?;
+                t.prepare_cached("INSERT INTO items (key, src, ext, kind, title, open, place, author, people, created, modified, added, version, hash, mime, size, uses, used, starred, extra, scan, within, folder) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)")?.execute(params![key(src, &f.ext), src, l.name, kind as u8, l.title, open, l.place, f.author, m.people, f.created, f.modified, now(), f.version, m.hash, f.mime, f.size as i64, f.uses, f.used, f.starred, m.extra, scan, n.set, folder])?;
                 t.last_insert_rowid() as u32
             }
         };
@@ -634,7 +690,7 @@ impl Store {
     }
     /// The items of a source by name, and when each was last handed in.
     pub fn read_times(&self, src: u16) -> Result<std::collections::HashMap<String, Millis>> {
-        self.reading(|c| Ok(c.prepare("SELECT ext, scan FROM items WHERE src = ?1")?.query_map([src], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?))
+        self.reading(|c| Ok(c.prepare(&format!("SELECT {NAME}, i.scan FROM {ITEMS} WHERE i.src = ?1"))?.query_map([src], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?))
     }
     /// So many items of a source, by number, from behind this one on.
     pub fn items_of(&self, src: u16, after: u32, most: u32) -> Result<Vec<u32>> {
@@ -936,7 +992,7 @@ impl Store {
         let read = if pictures { "AND NOT EXISTS (SELECT 1 FROM to_read r WHERE r.chunk = c.id)" } else { "" };
         let next = format!("SELECT id FROM chunks c WHERE c.state < 1 AND (c.media IS NOT NULL) = {} {read} ORDER BY c.state DESC, c.id DESC LIMIT ?1", pictures as u8);
         let next: Vec<i64> = self.reading(|c| Ok(c.prepare_cached(&next)?.query_map([most], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?))?;
-        let one = format!("SELECT {CHUNK}, {ITEM} FROM chunks c CROSS JOIN items i ON i.id = c.item CROSS JOIN sources s ON s.id = i.src WHERE c.id = ?1");
+        let one = format!(concat!("SELECT {}, {} FROM chunks c CROSS JOIN items i ON i.id = c.item ", with_item!(), " WHERE c.id = ?1"), CHUNK, ITEM);
         self.each(&one, &next, |r, texts| Ok(Todo { chunk: chunk(r, texts)?, item: item_at(r, CHUNK_COLUMNS)? }))
     }
     /// These have their vector now, or cannot have one. Returns those that no longer wait: they are gone, or left out.
@@ -1092,9 +1148,25 @@ impl Store {
         Ok(self.write.lock().execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?)
     }
     pub fn compact(&self) -> Result<()> {
+        self.empty_folders()?;
         // so many pages at once at most: moving them takes a while
         self.write.lock().execute_batch("PRAGMA incremental_vacuum(50000); PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;")?;
         Ok(())
+    }
+
+    /// Folders that nothing lies in any more go, once there may be more of them than of the others.
+    fn empty_folders(&self) -> Result<()> {
+        const KEPT: &str = "folders kept";
+        let count = |c: &Connection| c.query_row("SELECT count(*) FROM folders", [], |r| r.get::<_, i64>(0));
+        let kept = self.get(KEPT)?.and_then(|n| n.parse().ok()).unwrap_or(0);
+        if self.reading(|c| Ok(count(c)?))? < 1000 + 2 * kept {
+            return Ok(());
+        }
+        let kept = self.writing(|t| {
+            t.execute("DELETE FROM folders WHERE id NOT IN (SELECT folder FROM items WHERE folder IS NOT NULL)", [])?;
+            Ok(count(t)?)
+        })?;
+        self.set(KEPT, &kept.to_string())
     }
 
     /// Learns a dictionary from the kept texts when that makes them clearly smaller. New ones are packed with it from
@@ -1216,6 +1288,16 @@ fn item_at(r: &Row, at: usize) -> rusqlite::Result<Item> {
         hash: r.get::<_, i64>(at + 24)?,
         set: r.get(at + 25)?,
     };
+    if let Some(folder) = r.get_ref(at + 26)?.as_str_or_null()? {
+        let said = |s: &mut String, known: &dyn Fn() -> String| match s.as_str() {
+            "" => *s = known(),
+            " " => s.clear(),
+            _ => {}
+        };
+        said(&mut i.title, &|| i.ext.clone());
+        said(&mut i.place, &|| shown(folder));
+        i.ext.insert_str(0, folder);
+    }
     match i.open.as_str() {
         "" => i.open = i.ext.clone(),
         " " => i.open.clear(),
@@ -1405,6 +1487,61 @@ mod tests {
         }
     }
 
+    /// The names of files as the forms before 3 kept them. Where a place was left out, it is lost.
+    const WHOLE_NAMES: &str = "UPDATE items SET ext = f.path || ext, title = CASE title WHEN '' THEN ext WHEN ' ' THEN '' ELSE title END, place = trim(place) FROM folders f WHERE f.id = folder; ALTER TABLE items DROP COLUMN folder; DROP TABLE folders;";
+
+    #[test]
+    fn a_folder_is_named_once_for_all_that_lie_in_it() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("a.db");
+        let s = Store::open(&file).unwrap();
+        let (files, web) = (s.source("files").unwrap(), s.source("web:docs").unwrap());
+        let ferry = crate::config::home().join("Code/ferry").to_string_lossy().into_owned();
+        let place = shown(&ferry);
+        let of = |ext: &str, title: &str, place: &str| Found { place: place.into(), open: ext.into(), ..doc(ext, title, &["Water it."]) };
+        let sign = std::path::MAIN_SEPARATOR;
+        let at = |name: &str| format!("{ferry}{sign}{name}");
+        let page = "https://docs.example.com/guide/a.md";
+        let all = [of(&at("a.md"), "a.md", &place), of(&at("b.pdf"), "The lease", &place), of(&at("c.md"), "", ""), of("m1", "Hello", ""), of(page, "a.md", "docs.example.com")];
+        let kept: Vec<u32> = all.iter().map(|f| put(&s, if f.ext == page { web } else { files }, f.clone()).id).collect();
+        let row = |s: &Store, id: u32| s.write.lock().query_row("SELECT ext, title, place, folder FROM items WHERE id = ?1", [id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<u32>>(3)?))).unwrap();
+        let rows = |s: &Store| kept.iter().map(|i| row(s, *i)).collect::<Vec<_>>();
+        let lean = [("a.md", "", "", Some(1)), ("b.pdf", "The lease", "", Some(1)), ("c.md", " ", " ", Some(1)), ("m1", "Hello", "", None), (page, "a.md", "docs.example.com", None)].map(|(a, b, c, f)| (a.to_string(), b.to_string(), c.to_string(), f));
+        assert_eq!(rows(&s), lean);
+        // read again, all is as it was handed in
+        let same = |s: &Store| s.items(&kept).unwrap().iter().zip(&all).for_each(|(i, f)| assert_eq!((&i.ext, &i.title, &i.place, &i.open), (&f.ext, &f.title, &f.place, &f.open)));
+        same(&s);
+        assert!(s.to_embed(9, None).unwrap().iter().any(|t| t.item.ext == at("b.pdf")));
+        assert_eq!(s.read_times(files).unwrap().into_keys().collect::<std::collections::BTreeSet<_>>(), all[..4].iter().map(|f| f.ext.clone()).collect());
+        assert_eq!(s.unseen(files, 2, &Seen::default(), &[at("")]).unwrap(), [kept[3]]);
+        // it is called something else, and then again as before
+        put(&s, files, of(&at("a.md"), "Ferns", "elsewhere"));
+        assert_eq!((row(&s, kept[0]).1.as_str(), row(&s, kept[0]).2.as_str()), ("Ferns", "elsewhere"));
+        put(&s, files, all[0].clone());
+        assert_eq!(rows(&s), lean);
+
+        // an index of before is made so bit by bit, and can be read all the time
+        s.write.lock().execute_batch(&format!("UPDATE items SET place = '{place}' WHERE place = '' AND folder = 1; {WHOLE_NAMES} DROP TRIGGER item_came; DROP TRIGGER item_went; DROP TRIGGER item_changed; DROP TRIGGER item_other; DROP INDEX items_within; ALTER TABLE items DROP COLUMN within; PRAGMA user_version = 1;")).unwrap();
+        drop(s);
+        let s = Store::open(&file).unwrap();
+        assert_eq!((row(&s, kept[0]).0, row(&s, kept[0]).3), (at("a.md"), None));
+        same(&s);
+        assert!(s.go_on(Duration::from_secs(60)).unwrap() > 0);
+        assert_eq!(rows(&s), lean);
+        same(&s);
+
+        // folders that are gone are cleared away when they are many
+        let named = |s: &Store| s.write.lock().query_row("SELECT count(*) FROM folders", [], |r| r.get::<_, u32>(0)).unwrap();
+        let many: Vec<u32> = (0..1200).map(|i| put(&s, files, of(&at(&format!("{i}{sign}x.md")), "x.md", "")).id).collect();
+        s.remove(&many[..1100]).unwrap();
+        s.compact().unwrap();
+        assert_eq!(named(&s), 101);
+        s.remove(&many).unwrap();
+        s.compact().unwrap();
+        assert_eq!(named(&s), 101, "too few to go through everything for");
+        same(&s);
+    }
+
     #[test]
     fn counts_and_notes_what_changes_by_itself() {
         let d = tempfile::tempdir().unwrap();
@@ -1443,13 +1580,13 @@ mod tests {
 
         // a file of before, which knew nothing of collections
         const NO_SETS_YET: &str = "DROP TRIGGER item_came; DROP TRIGGER item_went; DROP TRIGGER item_changed; DROP TRIGGER item_other; DROP INDEX items_within; ALTER TABLE items DROP COLUMN within; DROP TABLE sets; DROP TABLE tally;";
-        s.write.lock().execute_batch(&format!("{NO_SETS_YET} CREATE TABLE tally (src INTEGER NOT NULL, kind INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (src, kind)) WITHOUT ROWID; INSERT INTO tally SELECT src, kind, count(*) FROM items GROUP BY 1, 2; PRAGMA user_version = 2;")).unwrap();
+        s.write.lock().execute_batch(&format!("{NO_SETS_YET} {WHOLE_NAMES} CREATE TABLE tally (src INTEGER NOT NULL, kind INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (src, kind)) WITHOUT ROWID; INSERT INTO tally SELECT src, kind, count(*) FROM items GROUP BY 1, 2; PRAGMA user_version = 2;")).unwrap();
         drop(s);
         assert!(older(&file));
         let s = Store::open(&file).unwrap();
         assert_eq!((s.tally().unwrap(), s.waiting().unwrap().0, s.brief(a.id).unwrap().set), (vec![(src, Kind::Note as u8, 0, 1)], 2, 0));
         // and one of before that, which did not count
-        s.write.lock().execute_batch(&format!("{NO_SETS_YET} DROP TRIGGER passage_came; DROP TRIGGER passage_learned; DROP TABLE totals; PRAGMA user_version = 1;")).unwrap();
+        s.write.lock().execute_batch(&format!("{NO_SETS_YET} {WHOLE_NAMES} DROP TRIGGER passage_came; DROP TRIGGER passage_learned; DROP TABLE totals; PRAGMA user_version = 1;")).unwrap();
         s.write.lock().execute("INSERT INTO items (key, src, ext, kind, title, open, place, author, people, added, version, hash, mime, size, uses, starred, extra) SELECT 1, src, 'x', 3, title, open, place, author, people, added, version, hash, mime, size, uses, starred, extra FROM items", []).unwrap();
         s.write.lock().execute("UPDATE chunks SET state = 1 WHERE ord = 0", []).unwrap();
         drop(s);
