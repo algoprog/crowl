@@ -142,6 +142,8 @@ settings! {
         speed: String = "normal".into(),
         /// Heavy work waits while on battery.
         pause_on_battery: bool = true,
+        /// While the disk has less room than so many megabytes, nothing new is taken in.
+        keep_free_mb: u64 = 1024,
     }
 
     /// The model that turns text and pictures into meaning.
@@ -170,7 +172,9 @@ settings! {
         api: MeaningApi = MeaningApi::default(),
         /// What it is told about each item beside its text.
         about: About = About::default(),
-        /// "auto" compares with everything, and from `quick_from` passages on takes a quick first look; "exact"; "quick".
+        /// "auto" compares a question with every vector while there are fewer than `quick_from`. More are sorted, so that
+        /// near ones lie together, and a question reads only the nearest of them. "exact" compares with every one however
+        /// many there are, "quick" takes the short way from the start.
         search: String = "auto".into(),
         quick_from: usize = 100_000,
     }

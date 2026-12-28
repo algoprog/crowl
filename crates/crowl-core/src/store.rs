@@ -311,7 +311,7 @@ impl Store {
         // the system keeps in memory what is read often; a memory of its own each one needs only for the part of a very
         // large file that SQLite does not map
         let set = |c: &Connection, kb: u32| -> Result<()> {
-            c.execute_batch(&format!("PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA mmap_size = 2147418112; PRAGMA cache_size = -{kb}; PRAGMA busy_timeout = 8000; PRAGMA wal_autocheckpoint = 256;"))?;
+            c.execute_batch(&format!("PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA mmap_size = 2147418112; PRAGMA cache_size = -{kb}; PRAGMA busy_timeout = 8000; PRAGMA wal_autocheckpoint = 256; PRAGMA journal_size_limit = 8388608;"))?;
             c.set_prepared_statement_cache_capacity(64);
             Ok(())
         };
@@ -985,11 +985,12 @@ impl Store {
             at = last;
             self.set("packed", &format!("{now} {at}"))?;
         }
-        // made in a file of its own first: there may be more of it than there is memory. Nothing can be written meanwhile,
-        // so in a very large one the gaps stay until something new fills them
+        // made in a file of its own first, as there may be more of it than there is memory, and then in the journal. Nothing
+        // can be written meanwhile, so in a very large one the gaps stay until something new fills them
         let c = self.write.lock();
         let size: u64 = c.query_row("SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()", [], |r| r.get::<_, i64>(0))? as u64;
-        if size < LARGE {
+        let room = c.path().and_then(|p| Path::new(p).parent()).is_none_or(|dir| crate::fits(dir, size * 2));
+        if size < LARGE && room {
             if let Err(e) = c.execute_batch("PRAGMA temp_store = FILE; VACUUM;") {
                 tracing::warn!("the gaps in the store stay: {e}");
             }

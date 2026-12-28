@@ -13,13 +13,13 @@ mod part;
 mod sort;
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use parking_lot::{Mutex, RwLock, RwLockWriteGuard};
 use rayon::prelude::*;
 
@@ -351,11 +351,17 @@ impl Vectors {
             _ = if f.is_dir() { std::fs::remove_dir_all(f) } else { std::fs::remove_file(f) };
         }
         let (fresh, before) = Fresh::open(dir, stamp, shape, of)?;
-        let said: Vec<u32> = std::fs::read_to_string(dir.join(PARTS)).unwrap_or_default().lines().filter_map(|l| l.parse().ok()).collect();
+        let said = match std::fs::read_to_string(dir.join(PARTS)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
+            said => said.context("which vectors there are cannot be read")?,
+        };
+        let said: Vec<u32> = said.lines().filter_map(|l| l.parse().ok()).collect();
         let mut parts = vec![];
         for n in &said {
             match Part::open(dir, *n, stamp, shape) {
                 Ok(p) => parts.push(Arc::new(p)),
+                // it is there, and may be read the next time
+                Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() != ErrorKind::NotFound) => return Err(e),
                 Err(e) => tracing::warn!("a part of the vectors is lost, and is learned again: {e:#}"),
             }
         }
@@ -921,12 +927,13 @@ impl Vectors {
                 }
             }
             part.take_out(&part.find(&others));
+            // from here on they are found there, whatever comes of the room they had before
+            i.parts = Arc::new(parts);
             if i.fresh.of_chunk.is_empty() {
                 i.fresh.clear()?;
             } else {
                 i.fresh.tidy()?;
             }
-            i.parts = Arc::new(parts);
         }
         self.flush()?;
         std::fs::remove_file(self.dir.join(MOVING))?;
@@ -957,7 +964,8 @@ impl Vectors {
         self.room_for(old.iter().map(|p| p.len()).sum())?;
         let number = self.next.fetch_add(1, Ordering::Relaxed);
         let new = sort::sort(&self.dir, number, self.stamp, self.shape, &old.iter().map(|p| Source::Part(p)).collect::<Vec<_>>(), go_on)?.map(Arc::new);
-        if new.is_none() && !go_on() {
+        if new.is_none() && old.iter().any(|p| p.len() > 0) {
+            // it was told to stop: there is something to put together
             return Ok(false);
         }
         let mut take_out = || {

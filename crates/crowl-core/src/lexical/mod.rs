@@ -207,7 +207,9 @@ impl Lexical {
             }
             let highest = self.ready().highest();
             let new: IndexWriter = self.index.writer_with_options(IndexWriterOptions::builder().num_worker_threads(2).memory_budget_per_thread(40_000_000).num_merge_threads(2).build()).context("cannot write the word index")?;
-            new.set_merge_policy(Box::new(grow::Steps));
+            new.set_merge_policy(Box::new(grow::Steps(self.dir.clone())));
+            // what one before began and did not finish
+            new.garbage_collect_files().wait()?;
             *w = Some(Writer { to: new, highest });
         }
         w.as_mut().context("no writer")
@@ -223,11 +225,19 @@ impl Lexical {
         }
         // held until the end: whoever lets go of the writer meanwhile would lose what is not written down yet
         let mut w = self.writer.lock();
-        let w = self.writer(&mut w)?;
-        for some in items {
-            self.take_in(w, some?.as_ref(), &about)?;
+        let mut write = || {
+            let w = self.writer(&mut w)?;
+            for some in items.by_ref() {
+                self.take_in(w, some?.as_ref(), &about)?;
+            }
+            Ok(w.to.commit()?)
+        };
+        let written: Result<_> = write();
+        if written.is_err() {
+            // one that could not write, as on a full disk, never does again: the next time begins with another
+            *w = None;
         }
-        w.to.commit()?;
+        written.map_err(|e| crate::why(&self.dir, e))?;
         self.reload()?;
         self.make_tops()
     }
@@ -289,6 +299,9 @@ impl Lexical {
         for some in all {
             if !go_on() {
                 break;
+            }
+            if !grow::fits(&self.dir, &some) {
+                continue;
             }
             // new things can be written meanwhile
             let done = self.writer(&mut self.writer.lock())?.to.merge(&some);

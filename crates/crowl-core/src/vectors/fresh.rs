@@ -18,7 +18,8 @@ const MAGIC: u64 = 0x4352_4f57_4c56_3033; // "CROWLV03"
 const BEFORE: u64 = 0x4352_4f57_4c56_3032; // "CROWLV02"
 const ROWS_BEFORE: &str = "rows";
 const HEAD: usize = 4096;
-const GROW: usize = 1024;
+/// Room for so many rows more, at least, each time the files grow.
+const GROW: usize = 128;
 
 pub struct Fresh {
     /// Bytes of one layer, and of all but the first.
@@ -42,11 +43,20 @@ fn open(path: &Path) -> Result<File> {
     OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).with_context(|| format!("cannot open {}", path.display()))
 }
 
+/// For how many rows there is room in all three files.
+fn room(files: &[File; 3], wide: usize, more: usize) -> Result<usize> {
+    let mut room = usize::MAX;
+    for (f, one) in files.iter().zip([wide, more, ROW]).filter(|x| x.1 > 0) {
+        room = room.min(f.metadata()?.len() as usize / one);
+    }
+    Ok(room)
+}
+
 impl Fresh {
     /// `of`: the source and kind of an item, for rows of before that do not say. Says whether there were such.
     pub fn open(dir: &Path, stamp: u64, shape: Shape, of: &dyn Fn(u32) -> (u16, u8)) -> Result<(Fresh, bool)> {
         let head_file = open(&dir.join("head"))?;
-        head_file.set_len(HEAD as u64)?;
+        crate::longer(&head_file, HEAD as u64).context("no room on the disk for the vectors")?;
         let mut head = unsafe { MmapMut::map_mut(&head_file)? };
         let n = |h: &MmapMut, i: usize| u64::from_le_bytes(h[i * 8..i * 8 + 8].try_into().unwrap_or_default());
         let before = n(&head, 0) == BEFORE && n(&head, 1) == stamp;
@@ -69,9 +79,7 @@ impl Fresh {
         _ = std::fs::remove_file(dir.join(ROWS_BEFORE));
         let wide = shape.layer();
         let more = wide * (shape.bits - 1);
-        let len = |i: usize| -> Result<usize> { Ok(files[i].metadata()?.len() as usize) };
-        let mut room = (len(0)? / wide).min(len(2)? / ROW);
-        room = room.min(len(1)?.checked_div(more).unwrap_or(room));
+        let room = room(&files, wide, more)?;
         let rows = (n(&head, 2) as usize).min(room);
         let mut f = Fresh { wide, more, rows, room, head, first: None, rest: None, meta: None, files, of_chunk: HashMap::new(), count: [0; 2], free: vec![] };
         f.map()?;
@@ -191,11 +199,14 @@ impl Fresh {
     }
     fn size(&mut self, room: usize) -> Result<()> {
         (self.first, self.rest, self.meta) = (None, None, None);
-        for (f, one) in self.files.iter().zip([self.wide, self.more, ROW]) {
-            f.set_len((room * one) as u64).context("no room on the disk for the vectors")?;
-        }
-        self.room = room;
-        self.map()
+        let done = self.files.iter().zip([self.wide, self.more, ROW]).try_for_each(|(f, one)| {
+            let len = (room * one) as u64;
+            if f.metadata()?.len() < len { crate::longer(f, len) } else { f.set_len(len) }
+        });
+        // when that did not work, what there was before is still found
+        self.room = self::room(&self.files, self.wide, self.more)?;
+        self.map()?;
+        done.context("no room on the disk for the vectors")
     }
     fn note_rows(&mut self) {
         let rows = self.rows as u64;

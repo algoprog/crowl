@@ -164,7 +164,7 @@ const HEAD: usize = 64;
 const BRIEF: usize = std::mem::size_of::<Brief>();
 const WIDE: usize = std::mem::size_of::<Zone>();
 /// Room for so many zones more, at least, each time the files grow.
-const GROW: usize = 16;
+const GROW: usize = 1;
 
 /// A file of numbers that is read while it is written to. What is written counts at once for everybody who reads.
 struct Mapped(MmapRaw, Ahead);
@@ -278,9 +278,7 @@ fn mapped(dir: &Path, zones: usize) -> Result<([Arc<Mapped>; 2], usize)> {
     let room = zones.max(files[0].1).max(files[1].1).max(GROW);
     let map = |i: usize| -> Result<Arc<Mapped>> {
         let len = (HEAD + room * all[i].1) as u64;
-        if files[i].0.metadata()?.len() < len {
-            files[i].0.set_len(len).context("no room on the disk for what is known of the items")?;
-        }
+        crate::longer(&files[i].0, len).context("no room on the disk for what is known of the items")?;
         let map = MmapRaw::map_raw(&files[i].0)?;
         let ahead = Ahead::new(files[i].0.try_clone()?, map.as_ptr());
         Ok(Arc::new(Mapped(map, ahead)))

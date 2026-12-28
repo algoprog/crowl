@@ -2,6 +2,8 @@
 //! make one larger one, step by step, so that each passage is written again only a few times, however many there are. And
 //! no part becomes so large that writing it again takes very long or much room.
 
+use std::path::{Path, PathBuf};
+
 use tantivy::SegmentMeta;
 use tantivy::index::SegmentId;
 use tantivy::indexer::{LogMergePolicy, MergeCandidate, MergePolicy};
@@ -19,15 +21,24 @@ fn largest(parts: &[SegmentMeta]) -> u64 {
     (parts.iter().map(there).sum::<u64>() / SHARE).max(LARGE)
 }
 
-/// While much is written.
+/// Whether the disk has room for these parts once more, as one.
+pub fn fits(dir: &Path, parts: &[SegmentId]) -> bool {
+    let names: Vec<String> = parts.iter().map(SegmentId::uuid_string).collect();
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|f| f.file_name().to_str().is_some_and(|f| names.iter().any(|n| f.starts_with(n))));
+    crate::fits(dir, files.filter_map(|f| Some(f.metadata().ok()?.len())).sum())
+}
+
+/// While much is written into this folder.
 #[derive(Debug)]
-pub struct Steps;
+pub struct Steps(pub PathBuf);
 impl MergePolicy for Steps {
     fn compute_merge_candidates(&self, parts: &[SegmentMeta]) -> Vec<MergeCandidate> {
         let mut steps = LogMergePolicy::default();
         steps.set_min_num_segments(TOGETHER);
         steps.set_max_docs_before_merge(largest(parts) as usize / TOGETHER);
-        steps.compute_merge_candidates(parts)
+        let mut all = steps.compute_merge_candidates(parts);
+        all.retain(|c| fits(&self.0, &c.0));
+        all
     }
 }
 

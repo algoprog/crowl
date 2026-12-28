@@ -197,7 +197,7 @@ impl Part {
         let head = cast::<Head>(&file[..std::mem::size_of::<Head>()])[0];
         ensure!(head.magic == MAGIC && head.stamp == stamp && head.size == file.len() as u64, "{} is not whole", path.display());
         let of_gone = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&both[1])?;
-        of_gone.set_len(8 + head.rows.div_ceil(64) * 8)?;
+        crate::longer(&of_gone, 8 + head.rows.div_ceil(64) * 8).context("no room on the disk for the vectors")?;
         let gone = unsafe { MmapMut::map_mut(&of_gone)? };
         let wide = shape.layer();
         Ok(Part { number, head, wide, more: wide * (shape.bits - 1), file, ahead, gone_ahead: Ahead::new(of_gone, gone.as_ptr()), gone, files: Files { both, late: AtomicBool::new(false) } })

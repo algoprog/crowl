@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use jiff::Zoned;
 use parking_lot::{Mutex, RwLock};
 use rayon::prelude::*;
@@ -165,7 +165,9 @@ pub struct Index {
     changing: RwLock<()>,
     /// How much changed since then.
     changed_since: AtomicUsize,
-    /// What the kept pictures take, and when that was counted: there may be very many.
+    /// Something changed in the store and could not be noted in the files, as on a full disk.
+    behind: AtomicBool,
+    /// What the kept pictures take, and when that is to be counted again: there may be very many.
     kept_size: Mutex<Option<(Instant, u64)>>,
     /// Source numbers with their ids, and names for people.
     sources: RwLock<Vec<(u16, String)>>,
@@ -334,7 +336,7 @@ impl Index {
                 _ = std::fs::remove_file(mark);
                 return Ok(i);
             }
-            Err(e) if !damaged(&e) => return Err(e),
+            Err(e) if !damaged(&e) => return Err(crate::why(dir, e)),
             _ => {}
         }
         std::fs::remove_dir_all(dir)?;
@@ -359,6 +361,7 @@ impl Index {
             facts,
             changing: RwLock::new(()),
             changed_since: AtomicUsize::new(0),
+            behind: AtomicBool::new(false),
             kept_size: Mutex::new(None),
             config: RwLock::new(Arc::new(config)),
             store,
@@ -512,6 +515,9 @@ impl Index {
     pub fn written(&self) -> Result<()> {
         let _alone = self.changing.write();
         let v = self.vectors();
+        if self.behind.swap(false, Ordering::Relaxed) {
+            self.catch_up().inspect_err(|_| self.behind.store(true, Ordering::Relaxed))?;
+        }
         self.facts.flush()?;
         if let Some(v) = &v {
             v.flush()?;
@@ -535,7 +541,7 @@ impl Index {
     }
     fn note(&self, id: u32) -> Result<()> {
         self.changed_since.fetch_add(1, Ordering::Relaxed);
-        self.facts.note(id, || self.store.brief(id))
+        self.facts.note(id, || self.store.brief(id)).inspect_err(|_| self.behind.store(true, Ordering::Relaxed))
     }
     pub fn items(&self) -> usize {
         let of = self.searched(&[]);
@@ -552,6 +558,8 @@ impl Index {
     /// ten one by one.
     pub fn put_all(&self, src: u16, scan: i64, found: Vec<Found>) -> Result<Vec<Put>> {
         let c = self.config();
+        let free = fs4::available_space(&self.dir).map_or(u64::MAX, |b| b >> 20);
+        ensure!(free >= c.indexing.keep_free_mb, "The disk has only {free} MB left, and Crowl takes in nothing new until there is more room on it.");
         let sizes = Sizes { most: c.indexing.passage, overlap: c.indexing.overlap, built: c.indexing.passages != "length", ..Sizes::default() };
         let cut = |mut found: Found| {
             let kind = found.kind.unwrap_or(Kind::File);
@@ -820,9 +828,9 @@ impl Index {
         }
         self.written()?;
         self.words.tidy(go_on)?;
-        self.store.learn(400, 2)?;
-        self.store.repack(go_on)?;
-        self.store.compact()
+        let packed = self.store.learn(400, 2).and_then(|_| self.store.repack(go_on));
+        // also when that did not work: the journal it left is emptied
+        self.store.compact().and(packed)
     }
     /// Learns from the first texts while the many are still coming in, so that those are packed small at once.
     pub fn learn_soon(&self) -> Result<()> {
@@ -833,8 +841,10 @@ impl Index {
     pub fn size(&self) -> [u64; 4] {
         let store = ["crowl.db", "crowl.db-wal", "facts", "zones"].iter().map(|f| std::fs::metadata(self.dir.join(f)).map_or(0, takes)).sum();
         let mut kept = self.kept_size.lock();
-        if kept.is_none_or(|k| k.0.elapsed() > Duration::from_secs(20)) {
-            *kept = Some((Instant::now(), room(&self.kept())));
+        if kept.is_none_or(|k| k.0 < Instant::now()) {
+            // the longer it takes, the more seldom
+            let (began, size) = (Instant::now(), room(&self.kept()));
+            *kept = Some((Instant::now() + Duration::from_secs(20) + began.elapsed() * 50, size));
         }
         [store, room(&self.dir.join("words")), room(&self.dir.join("vectors")), kept.map_or(0, |k| k.1)]
     }
@@ -1624,6 +1634,24 @@ mod tests {
         want.sort_by(|a, b| b.0.total_cmp(&a.0));
         let least = a.results.iter().map(|h| worth(&all[h.item.id as usize - 1].1)).fold(f32::MAX, f32::min);
         assert!(least >= want[59].0 - 1e-3 && a.results.iter().any(|h| h.item.id == want[0].1), "{least} {:?}", &want[..60]);
+    }
+
+    #[test]
+    fn some_room_is_left_on_the_disk() {
+        let d = tempfile::tempdir().unwrap();
+        let ix = Index::open(d.path(), Config::default()).unwrap();
+        let src = ix.source("files", "Files").unwrap();
+        let note = |i: u32| item(Kind::Document, &format!("/n/{i}"), &format!("Note {i}.md"), "The ferry leaves at nine.");
+        ix.put(src, 1, note(1)).unwrap();
+        // no disk has as much as this
+        let mut c = Config::default();
+        c.indexing.keep_free_mb = 1 << 40;
+        ix.set_config(c).unwrap();
+        assert!(ix.put(src, 1, note(2)).unwrap_err().to_string().contains("nothing new"));
+        // what is there is found, and can go
+        ix.write_words(100).unwrap();
+        assert_eq!(titles(&ix, "ferry"), ["Note 1.md"]);
+        assert!(ix.remove_source("files").unwrap() == 1 && ix.items() == 0);
     }
 
     #[test]

@@ -84,6 +84,12 @@ adds your whole home folder. In the settings file (`files`):
 Links to other folders are not followed. If a folder cannot be opened, for example because its disk is not
 plugged in, what was found in it before stays.
 
+## Room on your disk
+
+While less than 1 GB is free on the disk, Crowl takes in nothing new. The settings say so beside what it was reading. What
+it has is searched as always, and it goes on by itself once there is room again. In the settings file,
+`indexing.keep_free_mb` is how much it leaves free, in megabytes.
+
 ## By words, and by what it is about
 
 Everything is found by its words as soon as it was read. Crowl also learns what a thing is about, or what a
