@@ -1212,7 +1212,8 @@ mod tests {
         let more = FilesReader::of(Config { collections: some, ..r.c.clone() }, r.tools.clone());
         let mut u = Full(Tray::new(), 1000, (0, 0));
         assert_eq!((more.read(&how, &mut u).unwrap(), u.0.items.len(), u.2), (Done::Whole, 450, (450, 450)));
-        assert_eq!(["f7/a.txt", "f7", "f9/b.txt"].map(|f| u.0.items[&*root.join(f).to_string_lossy()].collections.join(" ")), ["0 1", "0", "0"]);
+        let at = |f: &str| root.join(f.replace('/', std::path::MAIN_SEPARATOR_STR)).to_string_lossy().into_owned();
+        assert_eq!(["f7/a.txt", "f7", "f9/b.txt"].map(|f| u.0.items[&at(f)].collections.join(" ")), ["0 1", "0", "0"]);
         // told to stop, or nobody can keep them: it ends in the middle
         let mut t = Tray { most: Some(25), ..Default::default() };
         assert!(r.read(&how, &mut t).unwrap() == Done::Part && (25..60).contains(&t.items.len()));

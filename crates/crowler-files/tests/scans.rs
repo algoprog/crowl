@@ -38,7 +38,7 @@ fn pages(r: &Read) -> Vec<String> {
 
 fn on_disk(name: &str, b: &[u8]) -> (tempfile::TempDir, PathBuf) {
     let d = tempfile::Builder::new().prefix("crowler").tempdir().unwrap();
-    let f = d.path().canonicalize().unwrap().join(name);
+    let f = crowler_core::config::real(d.path()).unwrap().join(name);
     std::fs::write(&f, b).unwrap();
     (d, f)
 }

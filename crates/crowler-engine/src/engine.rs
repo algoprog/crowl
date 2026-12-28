@@ -303,6 +303,15 @@ impl Engine {
     pub fn greps(&self) -> Arc<Greps> {
         self.greps.read().clone()
     }
+    /// Lets go of what greps hold in memory once nobody needs it, and of what is on the disk when the user does not want
+    /// it there: a grep that was at work when they said so still had it open.
+    pub fn rest_greps(&self) {
+        let c = self.ix.config().grep.clone();
+        self.greps().rest(Duration::from_secs(60 * c.rest_minutes as u64));
+        if !c.remember {
+            _ = std::fs::remove_file(self.dir.join(crate::grep::FILE));
+        }
+    }
 
     pub fn crawler(&self) -> Result<&Crawler> {
         self.crawler.get().context("Crowler is still starting.")
@@ -351,7 +360,10 @@ impl Engine {
             connect::keep(&self.dir, true);
         }
         if new.grep != old.grep {
-            *self.greps.write() = greps(&self.dir, &new);
+            let mut now = self.greps.write();
+            // (those before let go of the file first: Windows takes none away that is open)
+            *now = Arc::new(Greps::new(None, 0));
+            *now = greps(&self.dir, &new);
         }
         self.forget_collections();
         self.plan();

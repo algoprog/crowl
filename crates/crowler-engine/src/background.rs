@@ -357,7 +357,7 @@ pub fn minutes(e: Arc<Engine>) {
         if let Some(m) = e.meaning() {
             m.rest(e.ix.config().meaning.rest_minutes);
         }
-        e.greps().rest(Duration::from_secs(60 * e.ix.config().grep.rest_minutes as u64));
+        e.rest_greps();
         if now() - last_lifts > 1_800_000 {
             last_lifts = now();
             e.ix.refresh_lifts();

@@ -528,12 +528,13 @@ pub(crate) fn merge(into: &mut Value, patch: &Value) {
     }
 }
 
-/// "~/x" as a full path.
+/// "~/x" as a full path. Windows takes "C:/x" too, but the index knows what lies there as "C:\x": so it is written here.
 pub fn expand(path: &str) -> PathBuf {
-    match path.strip_prefix('~') {
+    let at = match path.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => home().join(rest.trim_start_matches(['/', '\\'])),
         _ => PathBuf::from(path),
-    }
+    };
+    if cfg!(windows) { at.components().collect() } else { at }
 }
 
 pub fn home() -> PathBuf {
@@ -610,5 +611,6 @@ mod tests {
         let p = expand("~/Documents/a.pdf");
         assert!(p.is_absolute() && short(&p.to_string_lossy()).replace('\\', "/") == "~/Documents/a.pdf");
         assert_eq!(expand("/tmp/~x"), PathBuf::from("/tmp/~x"));
+        assert_eq!(expand("C:/Users/ada/Tax papers/").to_string_lossy(), if cfg!(windows) { r"C:\Users\ada\Tax papers" } else { "C:/Users/ada/Tax papers/" });
     }
 }

@@ -138,13 +138,16 @@ impl Kept {
         let db = file.and_then(|f| Some((f.into(), Mutex::new(open(f).inspect_err(|e| tracing::info!("what greps learn is not kept: {e:#}")).ok()?))));
         Kept { db, most, here: RwLock::default() }
     }
-    /// Does something with the file, if there is one. When it turns out to be damaged it is taken away, and made again the
-    /// next time.
+    /// Does something with the file, if there is one. When it turns out to be damaged it is made again.
     fn with<T>(&self, f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>) -> Result<Option<T>> {
         let Some((file, db)) = &self.db else { return Ok(None) };
-        let r = f(&mut db.lock());
+        let mut db = db.lock();
+        let r = f(&mut db);
         if r.as_ref().is_err_and(damaged) {
+            // (closed first: Windows takes no file away that is open)
+            *db = Connection::open_in_memory()?;
             _ = std::fs::remove_file(file);
+            *db = open(file)?;
         }
         Ok(Some(r?))
     }
@@ -386,6 +389,12 @@ mod tests {
         let again = Kept::new(Some(&file), MANY);
         assert_eq!((of(&again, 1, "a", 5), again.list(1)), (None, None));
         assert!(Marks::read(vec![1, 0, 0, 0, 9]).is_none() && Marks::read(vec![]).is_none() && Marks::read(vec![0; 4]).is_some());
+        // it happened while somebody had it open
+        again.put_list(1, b"a list").unwrap();
+        std::fs::write(&file, "a disk that lost it. ".repeat(900)).unwrap();
+        assert!(again.list(1).is_none());
+        again.put_list(1, b"a list").unwrap();
+        assert!(Kept::new(Some(&file), MANY).list(1).is_some());
     }
 
     #[cfg(unix)]

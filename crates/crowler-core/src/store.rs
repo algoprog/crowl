@@ -1496,7 +1496,7 @@ mod tests {
         let file = d.path().join("a.db");
         let s = Store::open(&file).unwrap();
         let (files, web) = (s.source("files").unwrap(), s.source("web:docs").unwrap());
-        let ferry = crate::config::home().join("Code/ferry").to_string_lossy().into_owned();
+        let ferry = crate::config::home().join("Code").join("ferry").to_string_lossy().into_owned();
         let place = shown(&ferry);
         let of = |ext: &str, title: &str, place: &str| Found { place: place.into(), open: ext.into(), ..doc(ext, title, &["Water it."]) };
         let sign = std::path::MAIN_SEPARATOR;

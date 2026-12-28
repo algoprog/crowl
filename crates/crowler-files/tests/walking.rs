@@ -336,7 +336,9 @@ fn a_folder_that_is_not_there_loses_nothing() {
     let (_d, root) = folder();
     put(&root, "a.txt", "one");
     let mut c = cfg(&root);
-    c.folders.push("/nowhere/at/all".into());
+    // (on Windows a disk that is not plugged in, as many write it by hand)
+    let (typed, away) = if cfg!(windows) { ("Q:/nowhere/at/all", r"Q:\nowhere\at\all\") } else { ("/nowhere/at/all", "/nowhere/at/all/") };
+    c.folders.push(typed.into());
     // twice the same, and one in the other
     c.folders.push(format!("{}/", root.to_string_lossy()));
     std::fs::create_dir(root.join("in")).unwrap();
@@ -345,8 +347,7 @@ fn a_folder_that_is_not_there_loses_nothing() {
     let mut t = Tray::new();
     // the rest was seen as a whole: what is gone from there can go
     assert_eq!(t.read(&r, &AppSource::default()).unwrap(), Done::Whole);
-    let below = |p: &std::path::Path| p.join("").to_string_lossy().into_owned();
-    assert_eq!((t.items.len(), t.warnings.len(), t.stays), (2, 1, vec![below("/nowhere/at/all".as_ref())]));
+    assert_eq!((t.items.len(), t.warnings.len(), t.stays), (2, 1, vec![away.to_string()]));
     assert_eq!((r.access(), r.watch()), (Access::Ready, vec![root.clone()]));
 
     // a link to a disk that is not plugged in now: what was there is known by its own path
@@ -357,7 +358,7 @@ fn a_folder_that_is_not_there_loses_nothing() {
         c.folders = vec![root.join("films").to_string_lossy().into()];
         let mut t = Tray::new();
         assert_eq!(t.read(&reader(c), &AppSource::default()).unwrap(), Done::Whole);
-        assert_eq!(t.stays, [below(&root.join("disk/films")), below(&root.join("films"))]);
+        assert_eq!(t.stays, [root.join("disk/films/"), root.join("films/")].map(|p| p.to_string_lossy().into_owned()));
     }
 }
 
