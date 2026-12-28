@@ -62,6 +62,8 @@ const FEW: usize = if cfg!(test) { 4 } else { 64 };
 /// As BM25 has them: how soon more of the same word stops to count, and how much a long text takes from it.
 const SOON: f32 = 1.2;
 const LONG: f32 = 0.75;
+/// A word that is in a passage more than once counts as if it were there so often: the index does not say how often it is.
+const MORE: f32 = 2.5;
 
 /// The word index as it is now.
 pub struct Ready {
@@ -717,7 +719,7 @@ impl List<'_> {
             match self.lengths {
                 Some((codes, takes)) => {
                     for (d, times) in here.iter().zip(&self.blocks.freqs()[self.at..until]) {
-                        let times = *times as f32;
+                        let times = if *times > 1 { MORE } else { 1.0 };
                         tell((d - from) as usize, self.worth * times / (times + takes[codes[*d as usize] as usize]));
                     }
                 }
@@ -921,7 +923,7 @@ mod tests {
                 let lengths = (w.field != ABOUT).then(|| s.get_fieldnorms_reader(r.fields[w.field]).unwrap());
                 let mut there = BTreeMap::new();
                 while l.doc() != TERMINATED {
-                    let (times, length) = lengths.as_ref().map_or((1.0, 1.0), |n| (l.term_freq() as f32, n.fieldnorm(l.doc()) as f32));
+                    let (times, length) = lengths.as_ref().map_or((1.0, 1.0), |n| (if l.term_freq() > 1 { MORE } else { 1.0 }, n.fieldnorm(l.doc()) as f32));
                     there.insert(l.doc(), worth * times / (times + 1.2 * (0.25 + 0.75 * length / usual[w.field])));
                     l.advance();
                 }

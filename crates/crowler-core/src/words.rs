@@ -4,12 +4,17 @@
 //! plural is its singular, names glued together are found whole and by their parts ("getUserName", "IMG_2041"),
 //! and Chinese, Japanese and Korean go in as pairs of characters.
 
+use std::collections::HashMap;
+
 use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
 /// Longer runs of letters and digits are keys, hashes and encoded data: nobody types them, and they would fill the index.
 const LONGEST: usize = 48;
+/// The index only says of a word whether it is in a passage once or more often. How often tells hardly more, and to write
+/// it down took a tenth of the room for all words.
+const TOLD: u8 = 2;
 
 /// What a plain sign is in a word. 0: it is in none.
 const IS: [u8; 256] = {
@@ -320,16 +325,19 @@ pub fn is_common(w: &str) -> bool {
     COMMON.contains(&w)
 }
 
-/// The same words for the text index.
+/// The same words for the text index, each at most twice.
 #[derive(Clone, Default)]
 pub struct CrowlerTokenizer {
     words: Words,
     token: Token,
+    /// How often each came up to now.
+    came: HashMap<u64, u8>,
 }
 
 pub struct CrowlerStream<'a> {
     words: &'a Words,
     token: &'a mut Token,
+    came: &'a mut HashMap<u64, u8>,
     next: usize,
 }
 
@@ -338,16 +346,25 @@ impl Tokenizer for CrowlerTokenizer {
     fn token_stream<'a>(&'a mut self, text: &'a str) -> CrowlerStream<'a> {
         self.words.read(text);
         self.token.reset();
-        CrowlerStream { words: &self.words, token: &mut self.token, next: 0 }
+        self.came.clear();
+        CrowlerStream { words: &self.words, token: &mut self.token, came: &mut self.came, next: 0 }
     }
 }
 
 impl TokenStream for CrowlerStream<'_> {
     fn advance(&mut self) -> bool {
-        if self.next >= self.words.len() {
-            return false;
-        }
-        let w = self.words.get(self.next);
+        let w = loop {
+            if self.next >= self.words.len() {
+                return false;
+            }
+            let w = self.words.get(self.next);
+            let came = self.came.entry(xxhash_rust::xxh3::xxh3_64(w.text.as_bytes())).or_default();
+            if *came < TOLD {
+                *came += 1;
+                break w;
+            }
+            self.next += 1;
+        };
         self.token.text.clear();
         self.token.text.push_str(w.text);
         self.token.offset_from = w.from;
@@ -401,6 +418,15 @@ mod tests {
         }
         let w = Words::of(s);
         assert_eq!(&s[w.get(1).from..w.get(1).to], "Naïveté");
+    }
+
+    #[test]
+    fn the_index_is_told_of_a_word_twice_at_most() {
+        let (mut t, mut told) = (CrowlerTokenizer::default(), vec![]);
+        for text in ["Tide tables: tides, tide by tide, by Tideman", "tide"] {
+            t.token_stream(text).process(&mut |t| told.push(format!("{}@{}", t.text, t.position)));
+        }
+        assert_eq!(told, ["tide@0", "table@1", "tide@2", "by@4", "by@6", "tideman@7", "tide@0"]);
     }
 
     #[test]
