@@ -27,7 +27,7 @@ export class Refused extends Error {
   constructor(status: number, host: string) { super(`${host} refused a request (error ${status}).`); this.status = status }
 }
 
-/** Larger than anything Crowl reads. */
+/** Larger than anything Crowler reads. */
 export class TooLarge extends Error {
   constructor() { super('This is too large.') }
 }
@@ -104,7 +104,7 @@ export class Web {
       if (full || a.status >= 500) {
         const back = Number(a.headers.get('x-ratelimit-reset')) * 1000 - Date.now()
         const ms = said > 0 ? said * 1000 : full && back > 0 ? back + 1000 : (full ? 8000 : 1500) * 2 ** tries
-        if (ms > PATIENCE || tries >= (full ? 5 : 2)) { if (full) throw new Later(`${host} asks for a longer pause. Crowl goes on later.`); throw new Refused(a.status, host) }
+        if (ms > PATIENCE || tries >= (full ? 5 : 2)) { if (full) throw new Later(`${host} asks for a longer pause. Crowler goes on later.`); throw new Refused(a.status, host) }
         await wait(ms, this.#stop)
         continue
       }
@@ -115,7 +115,7 @@ export class Web {
   async json<T>(url: string, r?: Req): Promise<T> {
     const a = await this.ask(url, r)
     if (!a.ok) return null as T
-    try { return await a.json() as T } catch { throw new Error(`${new URL(url).host} answered in a form Crowl does not know.`) }
+    try { return await a.json() as T } catch { throw new Error(`${new URL(url).host} answered in a form Crowler does not know.`) }
   }
   async text(url: string, r?: Req): Promise<string> { return (await this.ask(url, { ...r, headers: { accept: '*/*', ...r?.headers } })).text() }
   async bytes(url: string, r?: Req): Promise<Buffer> { return Buffer.from(await (await this.ask(url, { ...r, headers: { accept: '*/*', ...r?.headers } })).arrayBuffer()) }

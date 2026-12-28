@@ -1,11 +1,11 @@
-How cleanly web pages become text: cargo run --release -p crowl-page --example pages -- FOLDER OUT
+How cleanly web pages become text: cargo run --release -p crowler-page --example pages -- FOLDER OUT
 WCXB (github.com/Murrough-Foley/web-content-extraction-benchmark, CC BY 4.0): pages of seven kinds with what is their
 main text. F1 of the words a page, the mean of all pages, as the test's own program counts it. 26 December 2026.
 
                     1,497 pages, looked at    511 pages, seen for the
                     while this was written    first time at the end
-Crowl                               0.863                      0.893
-Crowl 0.1.0                         0.796
+Crowler                             0.863                      0.893
+Crowler 0.1.0                       0.796
 rs-trafilatura                      0.859                      0.893
 MinerU-HTML                         0.827
 Trafilatura                         0.791                      0.833
@@ -24,10 +24,10 @@ By kind, of the 511        F1    pages
 
 On a Mac with an M2 Pro whose cores were all busy with other things: 5 ms a page of 90 KB, 8 ms a page of 270 KB, on one core.
 
-Pages that are empty until their own code has run, 26 December 2026: Crowl's hidden window beside Obscura 0.2.9
+Pages that are empty until their own code has run, 26 December 2026: Crowler's hidden window beside Obscura 0.2.9
 (github.com/h4ckf0r0day/obscura), a small browser made for programs. 35 public pages of the kind: Apple's and Swift's
 documentation, crates.io, Bluesky, Kaggle, Grafana, Swagger, Redoc, docsify, playgrounds and others. Four at a time, a new
-Obscura for each page, and the text that Crowl makes of what came out. Two rounds on the same Mac.
+Obscura for each page, and the text that Crowler makes of what came out. Two rounds on the same Mac.
 
                                               Hidden window          Obscura
 A page, the middle one                       2.3 and 4.1 s      5.2 and 4.9 s
@@ -39,14 +39,14 @@ With a picture of each, 16 ordinary pages            1.6 s              9.4 s
   pictures that came                                    16                 15
 
 Waiting until the network is quiet helped Obscura little: 24 of 34 pages instead of 23, and 6.7 s a page. From crates.io,
-Bluesky, Grafana and docsify it brought nothing. So Crowl uses its window, and no longer offers Obscura as version 0.2.0 did.
+Bluesky, Grafana and docsify it brought nothing. So Crowler uses its window, and no longer offers Obscura as version 0.2.0 did.
 
 That offer came from pages made up for the purpose, light ones on this computer that answer after 20 ms. On those Obscura is
 the quicker one, in ms a page (the middle one of six rounds of 12 pages for windows, of nine of 40 for Obscura):
 
                                        build themselves               have their text
                                     one by one   several at once   one by one   several at once
-Hidden window, Crowl 0.1.0                 850     430 (two)              712     359 (two)
+Hidden window, Crowler 0.1.0               850     430 (two)              712     359 (two)
 Hidden window, since 0.2.0                 455     227 (two)              335     175 (two)
 Obscura 0.2.9, a new one for each page     130      33 (four)              45      12 (four)
 

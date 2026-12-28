@@ -8,5 +8,5 @@ import { reddit } from './reddit'
 import { slack } from './slack'
 import { teamsHome, teamsWork } from './teams'
 
-/** Services signed in to on their own page, in a window of Crowl. In the order they are shown. */
+/** Services signed in to on their own page, in a window of Crowler. In the order they are shown. */
 export const windows: Reader[] = [slack, teamsWork, teamsHome, outlookWork, outlookHome, notionWindow, chatgpt, claude, perplexity, reddit]

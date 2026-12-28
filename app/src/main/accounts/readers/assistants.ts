@@ -34,7 +34,7 @@ export async function conversations<E extends Entry>(w: Work<never>, service: st
       if (!all && !fresh.length) break
     }
   }
-  if (all && !met.size) w.warn(`${service} showed no conversations. If there are some, it may have changed: a newer version of Crowl may help.`)
+  if (all && !met.size) w.warn(`${service} showed no conversations. If there are some, it may have changed: a newer version of Crowler may help.`)
 
   // one that is missing from the list is only gone when the service says so itself
   const missing = all ? Object.keys(c.chats).filter(id => !met.has(id)).slice(0, 200) : []

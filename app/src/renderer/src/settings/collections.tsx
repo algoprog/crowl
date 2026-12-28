@@ -42,7 +42,7 @@ export function Collections({ go }: { go: (part: string) => void }) {
   }
   return (
     <>
-      <Group title="Make a collection" hint="Folders, apps and websites that belong together: the papers for your taxes, the code of a project, the handbook of a machine. You can then search in it alone. Something may be in several of them: Crowl still reads and keeps it only once.">
+      <Group title="Make a collection" hint="Folders, apps and websites that belong together: the papers for your taxes, the code of a project, the handbook of a machine. You can then search in it alone. Something may be in several of them: Crowler still reads and keeps it only once.">
         <form className="add" onSubmit={add}>
           <input className="txt wide" aria-label="Name of a new collection" placeholder="Tax papers" value={name} onChange={e => setName(e.target.value)} spellCheck={false} />
           <button type="submit" className="btn p" disabled={!name.trim()}>Make it</button>
@@ -52,7 +52,7 @@ export function Collections({ go }: { go: (part: string) => void }) {
         {rest && (
           <button type="button" className="set go" onClick={() => go('sources')}>
             <Drawn of="search" />
-            <span className="what"><b>{rest.name}</b><small>{many(rest.items, 'item')}: all that Crowl keeps{apart.length > 0 && `, but for ${list(apart.map(x => x.name))}, kept apart`}. This is what you search in when you choose nothing else</small></span>
+            <span className="what"><b>{rest.name}</b><small>{many(rest.items, 'item')}: all that Crowler keeps{apart.length > 0 && `, but for ${list(apart.map(x => x.name))}, kept apart`}. This is what you search in when you choose nothing else</small></span>
             <Glyph of="right" size={16} />
           </button>
         )}
@@ -114,7 +114,7 @@ function One({ c, fresh }: { c: Collected; fresh: boolean }) {
           <div className="does">
             <Sure ask={`Remove “${c.name}”?`} run={() => void api('DELETE', `/v1/collections/${encodeURIComponent(c.id)}`).then(look, trouble)}>Remove the collection</Sure>
           </div>
-          <p className="about">Removing it takes only the collection away. What is in it stays in Crowl, but for files in folders that you chose for nothing else.</p>
+          <p className="about">Removing it takes only the collection away. What is in it stays in Crowler, but for files in folders that you chose for nothing else.</p>
         </>
       )}
     >

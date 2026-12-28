@@ -1,3 +1,6 @@
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdtempSync, realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BrowserWindow, Menu, Tray, app, clipboard, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, powerMonitor, screen, shell } from 'electron'
 import type { Bridge, Config, Status, Told, Update } from '@shared/types'
@@ -15,17 +18,31 @@ import { Search, openSettings, settingsWindow } from './windows'
 const mac = process.platform === 'darwin'
 // an error nobody thought of is written down: Electron's box would hold everything up until somebody clicks it away
 process.on('uncaughtException', e => console.error('unexpected:', e))
-app.setName('Crowl')
-if (process.env.CROWL_DATA) app.setPath('userData', process.env.CROWL_DATA)
+app.setName('Crowler')
+if (process.env.CROWLER_DATA) app.setPath('userData', process.env.CROWLER_DATA)
+const held = process.env.CROWLER_DATA ? '' : fromCrowl()
+// what is said about it needs a folder too, and Crowler's own has to stay empty until all has come along
+if (held) app.setPath('userData', mkdtempSync(join(tmpdir(), 'crowler-')))
 // the window draws nothing that needs more than one process for its pages
 app.commandLine.appendSwitch('disable-features', 'SpareRendererForSitePerProcess')
 
 if (!app.requestSingleInstanceLock()) app.quit()
-else void app.whenReady().then(start)
+else void app.whenReady().then(held ? later : start)
+
+/** Until version 0.3.0 Crowler was called Crowl. What that one kept comes along, once. Gives back why it cannot yet. */
+function fromCrowl(): string {
+  const now = app.getPath('userData'), old = join(app.getPath('appData'), 'Crowl')
+  if (!existsSync(old) || existsSync(now) && realpathSync(old) === realpathSync(now)) return ''
+  try { execFileSync(Engine.path(), ['take-over'], { stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8', windowsHide: true }); return '' } catch (e) { return (e as { stderr?: string }).stderr?.trim() || String(e) }
+}
+function later(): void {
+  if (dialog.showMessageBoxSync({ type: 'info', message: 'Crowler cannot start yet', detail: held, buttons: ['Try again', 'Quit'], defaultId: 0, cancelId: 1 }) === 0) app.relaunch({ execPath: program() })
+  app.exit(0)
+}
 
 let engine: Engine, accounts: Accounts, search: Search, tray: Tray, config: Config, status: Status | null = null, update: Update | null = null
-/** A test or a trial, on data of its own: it leaves alone what belongs to the user's Crowl. */
-const trial = !app.isPackaged || !!process.env.CROWL_QUIET || !!process.env.CROWL_DATA
+/** A test or a trial, on data of its own: it leaves alone what belongs to the user's Crowler. */
+const trial = !app.isPackaged || !!process.env.CROWLER_QUIET || !!process.env.CROWLER_DATA
 
 function tell(t: Told): void {
   for (const w of [search?.win, settingsWindow()]) {
@@ -45,7 +62,7 @@ async function start(): Promise<void> {
   engine = new Engine(app.getPath('userData'), (ready, error) => {
     tell({ what: 'engine', value: { ready, error } })
     if (!ready && !search) void stuck(error)
-  }, () => !state.kept.welcomed && !process.env.CROWL_QUIET)
+  }, () => !state.kept.welcomed && !process.env.CROWLER_QUIET)
   engine.start()
   accounts = new Accounts(engine, () => config)
   serve(engine, accounts)
@@ -53,7 +70,7 @@ async function start(): Promise<void> {
   await accounts.tidy()
   search = new Search(config.look, tell)
   tray = new Tray(trayIcon())
-  tray.setToolTip('Crowl')
+  tray.setToolTip('Crowler')
   if (!mac) tray.on('click', () => search.toggle())
   answer()
   obey(config, null)
@@ -77,14 +94,14 @@ async function start(): Promise<void> {
  */
 async function moved(): Promise<boolean> {
   if (!mac || trial || state.kept.stays || !byHand(app) || !/^\/Volumes\/|\/AppTranslocation\/|\/Downloads\//.test(process.execPath)) return false
-  const { response } = await dialog.showMessageBox({ message: 'Move Crowl to your Applications folder?', detail: 'That is where your Mac expects it, and from there it can keep itself up to date.', buttons: ['Move it', 'Leave it here'], defaultId: 0, cancelId: 1 })
+  const { response } = await dialog.showMessageBox({ message: 'Move Crowler to your Applications folder?', detail: 'That is where your Mac expects it, and from there it can keep itself up to date.', buttons: ['Move it', 'Leave it here'], defaultId: 0, cancelId: 1 })
   if (response === 1) { state.keep({ stays: true }); return false }
   // it opens again from there by itself
   try { return app.moveToApplicationsFolder() } catch { return false }
 }
 
 let leaving = false
-/** Ends Crowl and has the new version take its place. `quiet`: nobody is there, and nobody shall notice. */
+/** Ends Crowler and has the new version take its place. `quiet`: nobody is there, and nobody shall notice. */
 async function renew(quiet: boolean): Promise<void> {
   if (leaving) return
   leaving = true
@@ -92,7 +109,7 @@ async function renew(quiet: boolean): Promise<void> {
   app.quit()
 }
 let failed = ''
-/** Puts a new version in place without being asked, when no window of Crowl is open and nobody is at the computer. */
+/** Puts a new version in place without being asked, when no window of Crowler is open and nobody is at the computer. */
 function renewAlone(): void {
   const v = update?.new?.version
   if (!v || !update?.alone || v === failed || BrowserWindow.getAllWindows().some(w => w.isVisible())) return
@@ -112,7 +129,7 @@ function login(asked: boolean): void {
   if (last !== state.kept.login) state.keep({ login: last })
   if (on === want) return
   if (!asked) void engine.ask('PATCH', '/v1/settings', { look: { start_at_login: false } }).catch(() => {})
-  else if (mac) tell({ what: 'trouble', value: 'Your Mac keeps Crowl from starting when you log in. Allow it in System Settings, under General, Login Items.' })
+  else if (mac) tell({ what: 'trouble', value: 'Your Mac keeps Crowler from starting when you log in. Allow it in System Settings, under General, Login Items.' })
 }
 
 /** What is seen first: the first steps, the settings where the user left them, or the search. Nothing after a login. */
@@ -121,7 +138,7 @@ function begin(): void {
   if (at) state.keep({ at: undefined })
   if (version !== now) state.keep({ version: now, news: version !== undefined })
   login(false)
-  if (process.env.CROWL_QUIET) return
+  if (process.env.CROWLER_QUIET) return
   if (!welcomed) openSettings(at?.startsWith('welcome') ? at : 'welcome')
   else if (byHand(app)) {
     if (at) openSettings(at)
@@ -132,20 +149,20 @@ function begin(): void {
 let falls = 0, said = ''
 /** The engine does not come up, and there is no window yet to say why. It goes on trying meanwhile. */
 async function stuck(why: string): Promise<void> {
-  // the first time may be chance, such as an earlier Crowl that is just ending
+  // the first time may be chance, such as an earlier Crowler that is just ending
   if (++falls < 2 || why === said) return
   said = why
-  const { response } = await dialog.showMessageBox({ type: 'error', message: 'Crowl could not start', detail: why, buttons: ['Try again', 'Show its folder', 'Quit'], defaultId: 0, cancelId: 2 })
+  const { response } = await dialog.showMessageBox({ type: 'error', message: 'Crowler could not start', detail: why, buttons: ['Try again', 'Show its folder', 'Quit'], defaultId: 0, cancelId: 2 })
   if (response === 2) { app.quit(); return }
   if (response === 1) { void shell.openPath(app.getPath('userData')); return }
   said = ''
   engine.now()
 }
 
-/** Crowl was started again while it runs. */
+/** Crowler was started again while it runs. */
 function called(): void {
   if (!search) { said = ''; engine?.now(); return }
-  if (state.kept.welcomed || process.env.CROWL_QUIET) search.show()
+  if (state.kept.welcomed || process.env.CROWLER_QUIET) search.show()
   else (settingsWindow() ?? openSettings('welcome')).show()
 }
 
@@ -198,7 +215,7 @@ function paint(): void {
     { type: 'separator' },
     update?.ready ? { label: `${update.asks ? 'Install' : 'Restart into'} version ${update.new?.version}`, click: () => { void renew(false).catch(e => { openSettings('about'); tell({ what: 'trouble', value: e instanceof Error ? e.message : String(e) }) }) } } : { label: 'Look for a new version', click: lookForNew },
     { label: 'Settings…', click: () => { openSettings('look') } },
-    { label: 'Quit Crowl', click: () => app.quit() },
+    { label: 'Quit Crowler', click: () => app.quit() },
   ]))
 }
 
@@ -218,7 +235,7 @@ async function choose(how: Electron.OpenDialogOptions): Promise<string[]> {
 
 /** What the windows may ask. */
 function answer(): void {
-  const mine = (e: Electron.IpcMainInvokeEvent) => e.senderFrame?.url.startsWith('crowl://app/') === true
+  const mine = (e: Electron.IpcMainInvokeEvent) => e.senderFrame?.url.startsWith('crowler://app/') === true
   const does: { [K in keyof Bridge]: (...a: Parameters<Bridge[K]>) => ReturnType<Bridge[K]> | Promise<ReturnType<Bridge[K]>> } = {
     hide: () => search.hide(),
     size: as => search.size(as),
@@ -287,6 +304,6 @@ app.on('before-quit', e => {
   if (w) state.keep({ at: new URL(w.webContents.getURL()).hash.slice(1) })
   globalShortcut.unregisterAll()
   for (const w of BrowserWindow.getAllWindows()) w.hide()
-  // the windows are not asked to close: one whose page is gone, or does not want to be left, would keep Crowl alive
+  // the windows are not asked to close: one whose page is gone, or does not want to be left, would keep Crowler alive
   void engine.stop().finally(() => app.exit(0))
 })

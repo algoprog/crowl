@@ -27,5 +27,5 @@ import { todoist } from './todoist'
 import { trello } from './trello'
 import { zulip } from './zulip'
 
-/** Services read with a key the user makes for Crowl. In the order they are shown. */
+/** Services read with a key the user makes for Crowler. In the order they are shown. */
 export const keys: Reader[] = [notion, github, gitlab, linear, atlassian, todoist, trello, asana, readwise, raindrop, mattermost, zulip, mastodon, bluesky, gitea, figma, clickup, airtable, outline, coda, paperless, immich, karakeep, linkding, miniflux, bookstack, nextcloud]

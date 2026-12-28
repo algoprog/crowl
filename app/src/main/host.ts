@@ -16,8 +16,8 @@ type Call = { call: number } & (
 /** How many pages are opened at once. */
 const AT_ONCE = 2
 
-/** The browser Crowl's windows say they are: the one they are, without the app's own name in it. */
-export const agent = () => session.defaultSession.getUserAgent().replace(/ (Crowl|crowl|Electron)\/\S+/g, '')
+/** The browser Crowler's windows say they are: the one they are, without the app's own name in it. */
+export const agent = () => session.defaultSession.getUserAgent().replace(/ (Crowler|crowler|Electron)\/\S+/g, '')
 
 /** What a page opened for the engine still waits for. */
 interface Opening { home: boolean; asked: Set<number>; quiet: number }
@@ -47,7 +47,7 @@ function follow(s: Session): void {
 const ready = new Set<Session>()
 /** Where a sign-in lives, apart from everything else. Without a name: a visitor nobody knows, forgotten at the end. */
 export const profile = (name: string) => made(name ? `persist:${name}` : 'visitor')
-/** For what Crowl asks by itself and without a sign-in, apart from the pages a visitor opens. */
+/** For what Crowler asks by itself and without a sign-in, apart from the pages a visitor opens. */
 export const bare = () => made('bare')
 function made(place: string): Session {
   const s = session.fromPartition(place)

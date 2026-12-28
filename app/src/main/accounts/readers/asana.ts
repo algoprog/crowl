@@ -43,7 +43,7 @@ export const asana = reader<Cursor>({
   // 150 questions a minute in the free version, 1500 in the paid ones
   id: 'asana', name: 'Asana', about: 'Tasks and subtasks with comments and files, and projects', home: 'https://app.asana.com', colour: '#f06a6a', version: 1, pause: 450,
   key: {
-    steps: ['Open the page below and sign in. It is Asana’s page for developers.', 'Under “Personal access tokens” press “Create new token”, name it Crowl, agree to the terms, and press “Create token”.', 'Copy the token and paste it here. Asana shows it only once.'],
+    steps: ['Open the page below and sign in. It is Asana’s page for developers.', 'Under “Personal access tokens” press “Create new token”, name it Crowler, agree to the terms, and press “Create token”.', 'Copy the token and paste it here. Asana shows it only once.'],
     link: 'https://app.asana.com/0/my-apps', label: 'Personal access token',
   },
   async who(web, key) {

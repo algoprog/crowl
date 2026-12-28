@@ -1,15 +1,15 @@
 # Collections
 
-A collection is a part of what Crowl keeps: folders, apps, accounts and websites that belong together, such as your tax papers, the code of a project, or the handbook of a machine. You can search in it alone, and it can have settings of its own.
+A collection is a part of what Crowler keeps: folders, apps, accounts and websites that belong together, such as your tax papers, the code of a project, or the handbook of a machine. You can search in it alone, and it can have settings of its own.
 
 There is always one, **Everything**. It is what you search in when you choose nothing else.
 
 ## Nothing is kept twice
 
-A file, a page or a mail may be in as many collections as you like. Crowl reads it once, keeps it once and learns it once, and only notes beside it which collections it is in. So a second collection with the same folder takes no more room and no more time, and a folder inside another is not read twice either.
+A file, a page or a mail may be in as many collections as you like. Crowler reads it once, keeps it once and learns it once, and only notes beside it which collections it is in. So a second collection with the same folder takes no more room and no more time, and a folder inside another is not read twice either.
 
-- **What is in a collection** is said by its folders, by its sources (a whole app, browser, account or website), or by the program that [hands a thing in](scripts.md#hand-crowl-things-to-find).
-- **Taking something out of a collection,** or removing the collection, changes that note. What nobody else has a use for is then taken out of Crowl: files in folders that you chose for this collection alone. Websites and accounts stay, under their own pages in Settings.
+- **What is in a collection** is said by its folders, by its sources (a whole app, browser, account or website), or by the program that [hands a thing in](scripts.md#hand-crowler-things-to-find).
+- **Taking something out of a collection,** or removing the collection, changes that note. What nobody else has a use for is then taken out of Crowler: files in folders that you chose for this collection alone. Websites and accounts stay, under their own pages in Settings.
 - **Your files are never touched.**
 
 ## Make one
@@ -52,20 +52,20 @@ A collection can have any of these set otherwise than the rest. In `settings.jso
 
 Here code is also found by what it does, not only by its words. A thing that is in several collections is still read in one way: of each setting, the first collection in the list that has it says how.
 
-The `id` never changes, also when you rename the collection. Without one, Crowl makes it from the name.
+The `id` never changes, also when you rename the collection. Without one, Crowler makes it from the name.
 
 ## From the command line
 
 ```sh
-crowl collections                                       # all of them, and how much is in each
-crowl collection "Tax papers" --folder ~/Taxes --only '*.pdf'
-crowl collection tax-papers --website https://tax.example/guide --about "Letters and rules"
-crowl collection tax-papers --set settings.indexing.read_pictures=true
-crowl collection tax-papers --remove
-crowl search "travel costs" --collection tax-papers
+crowler collections                                     # all of them, and how much is in each
+crowler collection "Tax papers" --folder ~/Taxes --only '*.pdf'
+crowler collection tax-papers --website https://tax.example/guide --about "Letters and rules"
+crowler collection tax-papers --set settings.indexing.read_pictures=true
+crowler collection tax-papers --remove
+crowler search "travel costs" --collection tax-papers
 ```
 
-`crowl collection NAME` makes a collection when there is none of this name, and adds to it otherwise.
+`crowler collection NAME` makes a collection when there is none of this name, and adds to it otherwise.
 
 ## For other programs
 
@@ -75,7 +75,7 @@ With the port and the secret word from [`engine.json`](scripts.md#over-http):
 |---|---|
 | `GET /v1/collections` | All of them, each with how much is in it (`items`, `kinds`), whether some of it is being read (`reading`), and which of its folders are not there (`missing`) |
 | `POST /v1/collections` | Makes one: `name`, and any of `id`, `about`, `folders`, `only`, `skip`, `sources`, `websites`, `apart`, `assistants`, `settings` |
-| `GET`, `PATCH`, `DELETE /v1/collections/ID` | Shows, changes or removes one. Send only what should change; `null` puts a setting back. Lists take the place of those before, but for `websites`: these are addresses, which Crowl starts to read and adds to its `sources` |
+| `GET`, `PATCH`, `DELETE /v1/collections/ID` | Shows, changes or removes one. Send only what should change; `null` puts a setting back. Lists take the place of those before, but for `websites`: these are addresses, which Crowler starts to read and adds to its `sources` |
 | `POST /v1/search` with `"filter": {"collections": ["tax-papers", "ferry"]}` | Only what is in one of these. By id or by name. `"everything"` is a name too |
 
 Each result says under `collections` which ones it is in. Of `everything` you can change `folders`, `skip` and `settings`: they are those of the settings themselves.

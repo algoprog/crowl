@@ -32,7 +32,7 @@ export const trello = reader<Cursor>({
   id: 'trello', name: 'Trello', about: 'Boards and cards with lists to tick off, comments and files', home: 'https://trello.com', colour: '#0c66e4', version: 1, pause: 200,
   key: {
     steps: [
-      'Open the page below and press “New”. Choose that your app uses no Power-Up capabilities, name it Crowl, choose any workspace, and press “Create”.', 'Open “Trello Auth” and press “Generate a new API key”. Copy the key and paste it here.',
+      'Open the page below and press “New”. Choose that your app uses no Power-Up capabilities, name it Crowler, choose any workspace, and press “Create”.', 'Open “Trello Auth” and press “Generate a new API key”. Copy the key and paste it here.',
       'Beside the key, click the word “Token” and press “Allow”. Copy the long token too, and paste it below the key.',
     ],
     link: 'https://trello.com/apps/admin', label: 'Token', address: '32 letters and digits', called: 'API key',

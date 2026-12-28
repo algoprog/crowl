@@ -1,4 +1,4 @@
-"""Writes the large set that docs/bench/README.md names, for the example "scale" of crates/crowl-core: passages with
+"""Writes the large set that docs/bench/README.md names, for the example "scale" of crates/crowler-core: passages with
 their vectors, and the questions all of whose answers are among them.
 usage: large_set.py FOLDER_WITH_PARQUET_FILES SET_DIR ROWS      (needs numpy and pyarrow)
 The first folder holds corpus/*.parquet, queries/test.parquet and qrels/test.parquet."""

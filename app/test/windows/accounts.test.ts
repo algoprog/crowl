@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { acme, ago } from '../accounts/worlds/slack'
-import { Crowl, html, press, standIn, until, wait } from './kit'
+import { Crowler, html, press, standIn, until, wait } from './kit'
 
 test('an account signed in to in its window is read, found, and taken out again', async () => {
   const a = acme(), kept = JSON.stringify({ teams: a.teams })
@@ -15,7 +15,7 @@ test('an account signed in to in its window is read, found, and taken out again'
     if (!/\bd=xoxd-made-up\b/.test(q.headers.cookie ?? '')) { without++; return new Response('', { status: 403 }) }
     return a.answer(q)
   })
-  const c = await Crowl.start({ args: s.args })
+  const c = await Crowler.start({ args: s.args })
   try {
     const p = await c.settings('accounts')
     await p.until('document.querySelector(".tiles button")')
@@ -37,7 +37,7 @@ test('an account signed in to in its window is read, found, and taken out again'
     await p.until('document.querySelector(".set .more")')
     await press(p, 'More about Slack, Acme')
     await wait(200)
-    await press(p, 'Take out of Crowl')
+    await press(p, 'Take out of Crowler')
     await wait(200)
     await press(p, 'Take out it and')
     await until('it to be gone', async () => (await c.api<{ accounts: unknown[] }>('/v1/settings')).accounts.length === 0 && (await c.find('map of the harbour')).length === 0)

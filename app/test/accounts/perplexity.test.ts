@@ -53,7 +53,7 @@ test('asks only for what changed, and says when it is signed out or answered odd
   w.threads['what-is-tar-abc']!.push(entry('e4', 'Why?', 'Resin.'))
   assert.deepEqual([(await w.read()).filter(p => p.endsWith('abc')).length, s.put], [2, ['what-is-tar-abc']])
   w.odd = true
-  await assert.rejects(w.read(), /Perplexity answered in a form Crowl does not know \(the list of conversations\)/)
+  await assert.rejects(w.read(), /Perplexity answered in a form Crowler does not know \(the list of conversations\)/)
   w.user = null
   await assert.rejects(w.read(), /sign-in has ended/)
 })

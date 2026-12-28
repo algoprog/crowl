@@ -43,7 +43,7 @@ function Settings() {
     <div className="prefs">
       <nav>
         <div className="grab" />
-        <div className="brand"><Eyes size={30} /><b>Crowl</b></div>
+        <div className="brand"><Eyes size={30} /><b>Crowler</b></div>
         {PARTS.map(([id, glyph, name]) => <button type="button" key={id} aria-current={now[0] === id ? 'page' : undefined} className={GAPS.includes(id) ? 'gap' : ''} onClick={() => go(id)}><Glyph of={glyph} size={17} />{name}</button>)}
       </nav>
       <main>

@@ -115,7 +115,7 @@ class Shelf {
     for (const part of some(ids, 100)) {
       if (this.#w.stopped) break
       const a = await this.#ask('syncRecordValuesMain', { requests: part.map(id => ({ pointer: { table, id, spaceId: this.#s.id }, version: -1 })) })
-      if (!a?.recordMap && !this.#lost) { this.#lost = true; this.#w.warn(`Some pages of ${this.#s.name} are not whole: Notion answered in a form Crowl does not know (records).`) }
+      if (!a?.recordMap && !this.#lost) { this.#lost = true; this.#w.warn(`Some pages of ${this.#s.name} are not whole: Notion answered in a form Crowler does not know (records).`) }
       got.push(...records<T>(a?.recordMap, table))
     }
     return got

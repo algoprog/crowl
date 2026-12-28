@@ -1,6 +1,6 @@
 import type { Kind } from '@shared/types'
 
-/** Drawn for Crowl, on a 20 × 20 grid. */
+/** Drawn for Crowler, on a 20 × 20 grid. */
 const DRAWN = {
   file: 'M5.5 2.8h5.6l3.9 3.9v9.4a1.6 1.6 0 0 1-1.6 1.6H6.6A1.6 1.6 0 0 1 5 16.1V3.3zM11 3v3.9h3.9',
   document: 'M5.5 2.8h5.6l3.9 3.9v9.4a1.6 1.6 0 0 1-1.6 1.6H6.6A1.6 1.6 0 0 1 5 16.1V3.3zM11 3v3.9h3.9M7.6 10.4h4.8M7.6 13.2h4.8',
@@ -54,7 +54,7 @@ export const ofKind = (k: Kind): Glyph => k
 export function Eyes({ size = 34, look = 0 }: { size?: number; look?: number }) {
   const x = Math.max(-1, Math.min(1, look)) * 3
   return (
-    <svg className="eyes" width={size} height={size * 0.72} viewBox="0 0 50 36" aria-label="Crowl" role="img">
+    <svg className="eyes" width={size} height={size * 0.72} viewBox="0 0 50 36" aria-label="Crowler" role="img">
       <circle cx="13.5" cy="16" r="12.5" fill="var(--amber)" />
       <circle cx="36.5" cy="16" r="12.5" fill="var(--amber)" />
       <g className="pupils" style={{ transform: `translateX(${x}px)` }}>

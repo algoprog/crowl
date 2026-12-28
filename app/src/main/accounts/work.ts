@@ -79,7 +79,7 @@ export async function work(r: Reader, account: Account, key: string, cursor: str
     },
     get stopped() { return stop.aborted },
   }
-  // the engine wants to hear something now and then, also while a service lets Crowl wait
+  // the engine wants to hear something now and then, also while a service lets Crowler wait
   const beat = setInterval(() => { if (!items.length && !keep.length) void flush().catch(() => {}) }, 45_000)
   try {
     const done = await r.read(w as Work<never>)

@@ -26,7 +26,7 @@ async function* list<T>(w: W, what: string, body: object, allow?: number[]): Asy
 export const outline = reader<Cursor>({
   id: 'outline', name: 'Outline', about: 'The documents of your workspace with their pictures, files and comments', home: 'https://www.getoutline.com', colour: '#0366d6', version: 1, pause: 300,
   key: {
-    steps: ['In Outline open “Settings”, then “API & Apps”, and press “New API key”.', 'Name it Crowl. Under “Scopes” write read, so that Crowl can only read, and create the key.', 'Copy the key, which is shown only once, and paste it here. As the server give the address you open Outline with.'],
+    steps: ['In Outline open “Settings”, then “API & Apps”, and press “New API key”.', 'Name it Crowler. Under “Scopes” write read, so that Crowler can only read, and create the key.', 'Copy the key, which is shown only once, and paste it here. As the server give the address you open Outline with.'],
     label: 'API key', server: 'https://boats.getoutline.com',
   },
   async who(web, key, { server }) {

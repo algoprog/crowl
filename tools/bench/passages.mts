@@ -1,10 +1,10 @@
 // How well long documents are found when they are cut into passages of a given length, through the whole engine.
 //
-//   cargo build --release -p crowl-engine
+//   cargo build --release -p crowler-engine
 //   MODELS=folder node tools/bench/passages.mts SET 1400     SET holds corpus.jsonl, queries.jsonl and qrels.jsonl
 //
 // The sets are those of LongEmbed: each question belongs to one document. Every document becomes a text file with a name
-// that says nothing. The questions are asked three times: compared by words, by meaning, and by both as Crowl does.
+// that says nothing. The questions are asked three times: compared by words, by meaning, and by both as Crowler does.
 // The place of the right document gives each question its score (nDCG@10: 1 when it comes first, 0 below the tenth).
 // DOCS=20 takes only so many documents. KEEP=folder keeps the index there, or asks the one that is there already: for
 // trying another ENGINE on it. $HYDOR_RUN_DIR/scores.jsonl gets the score of each question.
@@ -14,14 +14,14 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 const [set = '', passage = '1400'] = process.argv.slice(2), models = process.env.MODELS ?? '', docs = Number(process.env.DOCS ?? 1e9)
-const engine = process.env.ENGINE ?? resolve(import.meta.dirname, '../../target/release', process.platform === 'win32' ? 'crowl-engine.exe' : 'crowl-engine')
+const engine = process.env.ENGINE ?? resolve(import.meta.dirname, '../../target/release', process.platform === 'win32' ? 'crowler-engine.exe' : 'crowler-engine')
 const wait = (ms: number) => new Promise(go => setTimeout(go, ms))
 const lines = <T,>(f: string) => readFileSync(join(set, f), 'utf8').trim().split('\n').map(l => JSON.parse(l) as T)
 const corpus = lines<{ doc_id: string; text: string }>('corpus.jsonl').slice(0, docs), name = new Map(corpus.map((d, i) => [d.doc_id, `d${i}.${/^\s*<(!doctype|html)/i.test(d.text) ? 'html' : 'txt'}`]))
 const right = new Map(lines<{ qid: string; doc_id: string }>('qrels.jsonl').map(r => [r.qid, name.get(r.doc_id)]))
 const questions = lines<{ qid: string; text: string }>('queries.jsonl').filter(q => right.get(q.qid))
 
-const keep = process.env.KEEP && resolve(process.env.KEEP), at = keep || mkdtempSync(join(tmpdir(), 'crowl-passages-')), data = join(at, 'data'), files = join(at, 'files')
+const keep = process.env.KEEP && resolve(process.env.KEEP), at = keep || mkdtempSync(join(tmpdir(), 'crowler-passages-')), data = join(at, 'data'), files = join(at, 'files')
 const clean = () => { if (!keep) rmSync(at, { recursive: true, force: true }) }
 if (!existsSync(join(data, 'settings.json'))) {
   mkdirSync(join(data, 'models'), { recursive: true })
@@ -38,7 +38,7 @@ if (!existsSync(join(data, 'settings.json'))) {
 rmSync(join(data, 'engine.json'), { force: true })
 
 interface Status { items: number; passages: number; reading: boolean; waiting: { words: number; vectors: number }; size: Record<string, number>; model: { state: string; error: string } }
-const p = spawn(engine, ['--data', data, 'serve'], { stdio: 'ignore', env: { ...process.env, CROWL_KEYS: 'here' } })
+const p = spawn(engine, ['--data', data, 'serve'], { stdio: 'ignore', env: { ...process.env, CROWLER_KEYS: 'here' } })
 const ended = new Promise<unknown>(go => p.once('exit', go))
 for (const s of ['SIGINT', 'SIGTERM'] as const) process.once(s, () => { p.kill('SIGTERM'); clean(); process.exit(1) })
 try {

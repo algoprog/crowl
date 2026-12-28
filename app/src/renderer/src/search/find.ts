@@ -85,7 +85,7 @@ export function useFind(l: Look, on: boolean): Found {
 
 export const count = (f: Found, tab: Group | null) => (tab ? f.groups.find(g => g[0] === tab)?.[1] ?? 0 : total(f.groups))
 
-/** The tabs that have something, in the user's order or Crowl's. */
+/** The tabs that have something, in the user's order or Crowler's. */
 export function tabsOf(f: Found): Group[] {
   const own = (config.now?.look.tabs ?? []) as Group[]
   const order: Group[] = own.length ? own : ['files', 'messages', 'mail', 'web', 'pictures', 'notes', 'sessions', 'people', 'apps']

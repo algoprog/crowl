@@ -1,10 +1,10 @@
 # The desktop apps, built on GitHub's own computers and published on the repository's Releases page when a version tag
 # (v1.2.3) is pushed:
-#   macOS    Apple chips and Intel: Crowl-<version>-mac-<arch>.dmg, and .zip
-#   Windows  x64: Crowl-<version>-win-x64.exe, an installer for one's own account
-#   Linux    x64 and ARM: Crowl-<version>-linux-<arch>.AppImage and .deb
+#   macOS    Apple chips and Intel: Crowler-<version>-mac-<arch>.dmg, and .zip
+#   Windows  x64: Crowler-<version>-win-x64.exe, an installer for one's own account
+#   Linux    x64 and ARM: Crowler-<version>-linux-<arch>.AppImage and .deb
 # Each release also has copies under names without the version, for links to the newest (releases/latest/download/…), and
-# crowl.json, from which an installed Crowl learns of it (docs/releasing.md).
+# crowler.json, from which an installed Crowler learns of it (docs/releasing.md).
 # What is written about it is the first part of CHANGELOG.md.
 #
 # Run it by hand (Actions → Desktop apps → Run workflow) to build without publishing, for all systems or for some: the
@@ -57,11 +57,11 @@ jobs:
         run: |
           these=$(jq -c --arg wanted "$WANTED" 'map(select($wanted == "all" or (.name | startswith($wanted))))' <<'END'
           [
-            { "name": "linux-x64", "runner": "ubuntu-22.04", "program": "linux-unpacked/crowl" },
-            { "name": "linux-arm64", "runner": "ubuntu-22.04-arm", "program": "linux-arm64-unpacked/crowl" },
-            { "name": "windows-x64", "runner": "windows-2025", "program": "win-unpacked/Crowl.exe" },
-            { "name": "mac-arm64", "runner": "macos-15", "program": "mac-arm64/Crowl.app/Contents/MacOS/Crowl" },
-            { "name": "mac-x64", "runner": "macos-15-intel", "program": "mac/Crowl.app/Contents/MacOS/Crowl" }
+            { "name": "linux-x64", "runner": "ubuntu-22.04", "program": "linux-unpacked/crowler" },
+            { "name": "linux-arm64", "runner": "ubuntu-22.04-arm", "program": "linux-arm64-unpacked/crowler" },
+            { "name": "windows-x64", "runner": "windows-2025", "program": "win-unpacked/Crowler.exe" },
+            { "name": "mac-arm64", "runner": "macos-15", "program": "mac-arm64/Crowler.app/Contents/MacOS/Crowler" },
+            { "name": "mac-x64", "runner": "macos-15-intel", "program": "mac/Crowler.app/Contents/MacOS/Crowler" }
           ]
           END
           )
@@ -116,7 +116,7 @@ jobs:
         env:
           SIGNED: ${{ secrets.MAC_CERTIFICATE != '' }}
         run: |
-          app="$(echo release/mac*/Crowl.app)" want=arm64 bad=0
+          app="$(echo release/mac*/Crowler.app)" want=arm64 bad=0
           [ "${{ matrix.name }}" = mac-x64 ] && want=x86_64
           while IFS= read -r -d '' f; do
             case "$(file -b "$f")" in *Mach-O*) ;; *) continue ;; esac
@@ -131,7 +131,7 @@ jobs:
           exit $bad
       - name: The app opens and finds things
         env:
-          CROWL_APP: ${{ github.workspace }}/app/release/${{ matrix.program }}
+          CROWLER_APP: ${{ github.workspace }}/app/release/${{ matrix.program }}
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} npm run test:packed
       # what puts it in place is the same on both kinds of Mac, and the one for Intel takes long
       - name: A made-up next version, to try an update with
@@ -142,55 +142,55 @@ jobs:
         run: |
           [ -n "$CSC_LINK" ] || unset CSC_LINK CSC_KEY_PASSWORD
           npm run next -- ${{ runner.os == 'macOS' && '--mac zip' || '' }}
-          echo "CROWL_NEXT=$(node -p 'process.cwd()')/release-next" >> "$GITHUB_ENV"
+          echo "CROWLER_NEXT=$(node -p 'process.cwd()')/release-next" >> "$GITHUB_ENV"
       - name: The Mac app updates itself
         if: matrix.name == 'mac-arm64'
         timeout-minutes: 12
         env:
-          CROWL_APP: ${{ github.workspace }}/app/release/${{ matrix.program }}
+          CROWLER_APP: ${{ github.workspace }}/app/release/${{ matrix.program }}
         run: npm run test:update
       - name: The AppImage does all this, and so does what the .deb installs; then it is removed
         if: runner.os == 'Linux'
         timeout-minutes: 20
         run: |
-          export CROWL_APP="$(echo "$PWD"/release/*.AppImage)"
+          export CROWLER_APP="$(echo "$PWD"/release/*.AppImage)"
           xvfb-run -a npm run test:packed
           xvfb-run -a npm run test:update
           sudo apt-get install -y -qq ./release/*.deb
-          export CROWL_APP="$(command -v crowl)"
+          export CROWLER_APP="$(command -v crowler)"
           xvfb-run -a npm run test:packed
           # it asks for a password before it installs something, which nobody could give here
           mkdir "$RUNNER_TEMP/bin"
           printf '#!/bin/sh\nexec sudo "$@"\n' > "$RUNNER_TEMP/bin/pkexec"
           chmod +x "$RUNNER_TEMP/bin/pkexec"
           PATH="$RUNNER_TEMP/bin:$PATH" xvfb-run -a npm run test:update
-          sudo apt-get remove -y -qq crowl
-          ! command -v crowl
+          sudo apt-get remove -y -qq crowler
+          ! command -v crowler
       - name: So does the app once installed with its installer, also after an update; then it is removed
         if: runner.os == 'Windows'
         timeout-minutes: 20
         shell: pwsh
         run: |
-          $setup = Get-ChildItem release/Crowl-*.exe | Select-Object -First 1
+          $setup = Get-ChildItem release/Crowler-*.exe | Select-Object -First 1
           Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait
-          $installed = Join-Path $env:LOCALAPPDATA 'Programs\Crowl'
+          $installed = Join-Path $env:LOCALAPPDATA 'Programs\Crowler'
           Get-ChildItem $installed | Select-Object -First 12 | Format-Table Name, Length
-          Get-Process Crowl -ErrorAction SilentlyContinue | Stop-Process -Force
-          $env:CROWL_APP = Join-Path $installed 'Crowl.exe'
+          Get-Process Crowler -ErrorAction SilentlyContinue | Stop-Process -Force
+          $env:CROWLER_APP = Join-Path $installed 'Crowler.exe'
           npm run test:packed
           if ($LASTEXITCODE -ne 0) { exit 1 }
           # what starts at login stays through an update, and goes with the app
           $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-          Set-ItemProperty $run -Name Crowl -Value "`"$env:CROWL_APP`" --quiet"
+          Set-ItemProperty $run -Name Crowler -Value "`"$env:CROWLER_APP`" --quiet"
           npm run test:update
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          if (-not (Get-ItemProperty $run).Crowl) { Write-Error 'The update keeps Crowl from starting at login'; exit 1 }
+          if (-not (Get-ItemProperty $run).Crowler) { Write-Error 'The update keeps Crowler from starting at login'; exit 1 }
           # the uninstaller hands over to a copy of itself: it is done when the app's file is gone
-          Start-Process -FilePath (Join-Path $installed 'Uninstall Crowl.exe') -ArgumentList '/S' -Wait
-          for ($i = 0; $i -lt 60 -and (Test-Path $env:CROWL_APP); $i++) { Start-Sleep -Seconds 1 }
-          if (Test-Path $env:CROWL_APP) { Write-Error 'The uninstaller left the app'; exit 1 }
-          for ($i = 0; $i -lt 20 -and (Get-ItemProperty $run).Crowl; $i++) { Start-Sleep -Seconds 1 }
-          if ((Get-ItemProperty $run).Crowl) { Write-Error 'The uninstaller left Crowl among what starts at login'; exit 1 }
+          Start-Process -FilePath (Join-Path $installed 'Uninstall Crowler.exe') -ArgumentList '/S' -Wait
+          for ($i = 0; $i -lt 60 -and (Test-Path $env:CROWLER_APP); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path $env:CROWLER_APP) { Write-Error 'The uninstaller left the app'; exit 1 }
+          for ($i = 0; $i -lt 20 -and (Get-ItemProperty $run).Crowler; $i++) { Start-Sleep -Seconds 1 }
+          if ((Get-ItemProperty $run).Crowler) { Write-Error 'The uninstaller left Crowler among what starts at login'; exit 1 }
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
@@ -225,9 +225,12 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - name: The list by which an installed Crowl finds it
+      - name: The list by which an installed Crowler finds it
         run: node app/list.ts made "${GITHUB_REF_NAME#v}" notes.md
+      # until version 0.3.0 it was called Crowl, and is another app to the system since: it cannot put this one in its place
+      - name: The list by which a Crowl hears of it, without files
+        run: jq '.files = []' made/crowler.json > made/crowl.json
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" made/* --title "Crowl ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag
+        run: gh release create "$GITHUB_REF_NAME" made/* --title "Crowler ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag

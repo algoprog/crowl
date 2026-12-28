@@ -21,13 +21,13 @@ export const airtable = reader<Cursor>({
   // five questions a second for each base. In the free plan also a thousand a month for each workspace, so changes are read once a day
   id: 'airtable', name: 'Airtable', about: 'The rows of your tables with their files and comments', home: 'https://airtable.com', colour: '#fcb400', version: 1, pause: 300,
   key: {
-    steps: ['Open the page below and press “Create new token”. Name it Crowl.', 'Under “Scopes” add data.records:read, data.recordComments:read and schema.bases:read. They only let Crowl read.', 'Under “Access” add the bases Crowl may read, or all of them. Press “Create token”, copy it and paste it here.'],
+    steps: ['Open the page below and press “Create new token”. Name it Crowler.', 'Under “Scopes” add data.records:read, data.recordComments:read and schema.bases:read. They only let Crowler read.', 'Under “Access” add the bases Crowler may read, or all of them. Press “Create token”, copy it and paste it here.'],
     link: 'https://airtable.com/create/tokens', label: 'Personal access token',
   },
   async who(web, key) {
     signIn(web, key)
     const me = await web.json<{ id: string; email?: string }>(`${API}/meta/whoami`)
-    if (!await web.json(`${API}/meta/bases`, { allow: [403] })) throw new Error('This token may not see your bases. In Airtable, add the scope schema.bases:read to it, and the bases Crowl may read.')
+    if (!await web.json(`${API}/meta/bases`, { allow: [403] })) throw new Error('This token may not see your bases. In Airtable, add the scope schema.bases:read to it, and the bases Crowler may read.')
     return { name: me.email ? `${me.email} on Airtable` : 'Airtable', me: me.id }
   },
 

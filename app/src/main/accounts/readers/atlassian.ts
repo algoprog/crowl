@@ -40,7 +40,7 @@ const signIn = (web: Web, server: string, address: string, key: string) => {
 export const atlassian = reader<Cursor>({
   id: 'atlassian', name: 'Jira and Confluence', about: 'Issues with comments, pages, blog posts, pictures and documents', home: 'https://www.atlassian.com', colour: '#1868db', version: 1, pause: 400,
   key: {
-    steps: ['Open the page below and sign in with the mail address you use for Jira or Confluence.', 'Press “Create API token”, name it Crowl, choose how long it should work (a year at most), and press “Create”.', 'Copy the key and paste it here, with your mail address and the address of your site, as it stands in the browser when you use Jira.'],
+    steps: ['Open the page below and sign in with the mail address you use for Jira or Confluence.', 'Press “Create API token”, name it Crowler, choose how long it should work (a year at most), and press “Create”.', 'Copy the key and paste it here, with your mail address and the address of your site, as it stands in the browser when you use Jira.'],
     link: 'https://id.atlassian.com/manage-profile/security/api-tokens', label: 'API token', server: 'yours.atlassian.net', address: 'ann@example.org',
   },
   async who(web, key, { server, address }) {

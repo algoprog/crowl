@@ -1,4 +1,4 @@
-// Writes crowl.json, which goes with the files of a release: from it an installed Crowl learns that there is a newer
+// Writes crowler.json, which goes with the files of a release: from it an installed Crowler learns that there is a newer
 // version, and what the file for its computer must be to be the published one.
 //   node list.ts FOLDER VERSION [what changed, a text file]
 import { createHash } from 'node:crypto'
@@ -24,6 +24,6 @@ if (import.meta.main) {
   const [folder, version, notes] = process.argv.slice(2)
   if (!folder || !version) throw new Error('node list.ts FOLDER VERSION [NOTES]')
   const l = await list(folder, version, notes && readFileSync(notes, 'utf8'))
-  writeFileSync(join(folder, 'crowl.json'), `${JSON.stringify(l, null, 2)}\n`)
+  writeFileSync(join(folder, 'crowler.json'), `${JSON.stringify(l, null, 2)}\n`)
   for (const f of l.files) console.log(`${f.sha256}  ${f.name}`)
 }

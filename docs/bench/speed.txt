@@ -1,4 +1,4 @@
-How long one comparison with many vectors takes: cargo run --release -p crowl-core --example speed -- ROWS BITS
+How long one comparison with many vectors takes: cargo run --release -p crowler-core --example speed -- ROWS BITS
 Mac with an M2 Pro (10 cores), 25 December 2026. Made-up vectors grouped around subjects, as passages are; 40 questions, the best 300 looked for.
 Other programs kept about 6 of the 10 cores busy meanwhile.
 
@@ -42,5 +42,5 @@ are among those; and comparisons a second with sixteen at once.
 
 Ten million take 2.1 GB, and the memory of this Mac was needed by other programs meanwhile, so that some of it had to be read
 from the disk again and again. Where a filter lets one in a thousand through, both ways take about as long up to a million, and
-at ten million the near ones a seventh, but then only two thirds of the truly nearest 300 are among them. Crowl itself compares
+at ten million the near ones a seventh, but then only two thirds of the truly nearest 300 are among them. Crowler itself compares
 all of so few.

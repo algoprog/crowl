@@ -6,7 +6,7 @@ import { patience } from './again'
 import { state } from './state'
 
 const mac = process.platform === 'darwin', windows = process.platform === 'win32'
-const HOME = 'crowl://app/'
+const HOME = 'crowler://app/'
 const BAR = 66
 
 /** Linux asks each window for its icon; elsewhere it is the app's own. */
@@ -45,7 +45,7 @@ export function giveBack(): void {
  * to the window before, on the same desktop: so a small one out of sight takes them over, to be closed.
  */
 function takeKeys(): BaseWindow {
-  const w = new BaseWindow({ x: -20000, y: -20000, width: 1, height: 1, show: false, frame: false, thickFrame: false, hasShadow: false, skipTaskbar: true, title: 'Crowl' })
+  const w = new BaseWindow({ x: -20000, y: -20000, width: 1, height: 1, show: false, frame: false, thickFrame: false, hasShadow: false, skipTaskbar: true, title: 'Crowler' })
   w.show()
   return w
 }
@@ -69,7 +69,7 @@ export class Search {
     const ground = mac ? { type: 'panel', vibrancy: 'popover' as const, visualEffectState: 'active' as const, backgroundColor: '#00000000' } : glass ? { backgroundMaterial: 'acrylic' as const } : { backgroundColor: '#182124' }
     this.win = new BrowserWindow({
       width: 920, height: 660, minWidth: 620, minHeight: BAR, show: false, frame: false, fullscreenable: false, minimizable: false, maximizable: false,
-      skipTaskbar: true, alwaysOnTop: true, title: 'Crowl', enableLargerThanScreen: true, ...icon, ...ground,
+      skipTaskbar: true, alwaysOnTop: true, title: 'Crowler', enableLargerThanScreen: true, ...icon, ...ground,
       // stays drawn while it is put away, so that it is there at once
       webPreferences: { ...web(), backgroundThrottling: false },
     })
@@ -153,7 +153,7 @@ export function openSettings(part: string): BrowserWindow {
     return settings
   }
   const s = new BrowserWindow({
-    width: 980, height: 700, minWidth: 720, minHeight: 480, show: false, title: 'Crowl', fullscreenable: false, ...icon,
+    width: 980, height: 700, minWidth: 720, minHeight: 480, show: false, title: 'Crowler', fullscreenable: false, ...icon,
     ...(mac ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 18, y: 19 }, vibrancy: 'sidebar' as const, backgroundColor: '#00000000' } : { autoHideMenuBar: true, ...(windows ? { backgroundMaterial: 'mica' as const } : {}) }),
     webPreferences: web(),
   })

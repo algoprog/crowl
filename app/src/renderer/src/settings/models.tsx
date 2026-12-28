@@ -48,7 +48,7 @@ export function Answers() {
   }
   return (
     <>
-      <p className="hint">With a language model, Crowl answers questions from what it finds, and says where each answer comes from. Choose where the model runs.</p>
+      <p className="hint">With a language model, Crowler answers questions from what it finds, and says where each answer comes from. Choose where the model runs.</p>
       <Group>
         <Row name="Answer questions"><Toggle on={l.on} set={on => put({ on })} label="Answer questions" /></Row>
         {l.on && (
@@ -88,7 +88,7 @@ function Labels({ models }: { models: (readonly [string, string])[] }) {
   return (
     <>
       <Group title="Categories and keywords" hint="Every item gets a category and a few keywords. Search by them (“money from May”), and see them in the preview.">
-        <Row name="Made by"><Pick label="Made by" now={l.with} set={v => put({ with: v })} of={[['meaning', 'Crowl itself'], ['llm', 'The language model'], ['off', 'Nobody']]} /></Row>
+        <Row name="Made by"><Pick label="Made by" now={l.with} set={v => put({ with: v })} of={[['meaning', 'Crowler itself'], ['llm', 'The language model'], ['off', 'Nobody']]} /></Row>
         {l.with === 'llm' && !c.llm.on && <p className="bad pad">Switch on “Answer questions” above and choose a model first.</p>}
         {l.with === 'llm' && c.llm.on && models.length > 0 && <Row name="A smaller model for this" hint="It is asked once for every item"><Choose label="Model for labels" now={c.llm.label_model} set={label_model => void set({ llm: { label_model } })} of={[['', 'The same as for answers'], ...models]} wide /></Row>}
         {l.with !== 'off' && <Row name="Keywords"><Toggle on={l.keywords} set={keywords => put({ keywords })} label="Keywords" /></Row>}
@@ -104,7 +104,7 @@ function Labels({ models }: { models: (readonly [string, string])[] }) {
               <button type="button" className="icbtn" aria-label={`Take out ${x.name}`} title="Take out" onClick={() => put({ categories: cats.filter((_, k) => k !== i) })}><Glyph of="close" size={14} /></button>
             </div>
           ))}
-          <div className="does pad"><Sure ask="Put Crowl’s own list back?" run={() => void set({ labels: { categories: null } })}>Back to Crowl’s list</Sure></div>
+          <div className="does pad"><Sure ask="Put Crowler’s own list back?" run={() => void set({ labels: { categories: null } })}>Back to Crowler’s list</Sure></div>
         </Group>
       )}
     </>

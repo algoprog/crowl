@@ -6,9 +6,9 @@ import { ago, bytes } from '../lib/say'
 import { Eyes } from '../parts/glyphs'
 import { Bar, Group, Row, Secret, Toggle } from './fields'
 
-const PAGE = 'https://github.com/algoprog/crowl/releases/latest'
+const PAGE = 'https://github.com/algoprog/crowler/releases/latest'
 /** GitHub's form for a key that may read one repository, which is all this needs. Which one is left to choose there. */
-const KEY = 'https://github.com/settings/personal-access-tokens/new?name=Crowl+updates&description=Lets+Crowl+look+for+new+versions&target_name=algoprog&expires_in=365&contents=read'
+const KEY = 'https://github.com/settings/personal-access-tokens/new?name=Crowler+updates&description=Lets+Crowler+look+for+new+versions&target_name=algoprog&expires_in=365&contents=read'
 
 export function About() {
   const u = update.use(), [version, setVersion] = useState('')
@@ -17,7 +17,7 @@ export function About() {
   const [, ...part] = changes.split(/^## /m).find(p => p.startsWith(`${version} `))?.split('\n') ?? []
   return (
     <>
-      <div className="tell"><Eyes size={64} /><div><h2>Crowl {version}</h2><p>Finds what is on your computer and in your accounts</p></div></div>
+      <div className="tell"><Eyes size={64} /><div><h2>Crowler {version}</h2><p>Finds what is on your computer and in your accounts</p></div></div>
       {u && <Newer u={u} />}
       {part.length > 0 && <Group title={`What changed in ${version}`}><Notes of={part.join('\n')} /></Group>}
       <Group>
@@ -35,21 +35,21 @@ function Newer({ u }: { u: Update }) {
   const row = () => {
     if (u.looking) return <Row name="Looking for a new version…" />
     if (d.running) return <Row name={`Getting version ${v}`} hint={d.all ? `${bytes(d.done)} of ${bytes(d.all)}` : undefined} under={<Bar part={d.all ? d.done / d.all : 0} />}><button type="button" className="btn quiet" onClick={() => ask('stop')}>Stop</button></Row>
-    if (u.ready) return <Row name={`Version ${v} is ready`} hint={u.asks ? 'Your system asks for your password. Then Crowl ends, and is back in a moment.' : u.alone ? 'It goes in by itself while nobody uses Crowl. If you do it now, Crowl is back in a moment.' : 'Crowl ends, and is back in a moment.'}><button type="button" className="btn p" onClick={() => void app.renew().catch(trouble)}>{u.asks ? 'Install' : 'Restart now'}</button></Row>
+    if (u.ready) return <Row name={`Version ${v} is ready`} hint={u.asks ? 'Your system asks for your password. Then Crowler ends, and is back in a moment.' : u.alone ? 'It goes in by itself while nobody uses Crowler. If you do it now, Crowler is back in a moment.' : 'Crowler ends, and is back in a moment.'}><button type="button" className="btn p" onClick={() => void app.renew().catch(trouble)}>{u.asks ? 'Install' : 'Restart now'}</button></Row>
     if (v && u.stuck) return <Row name={`Version ${v} is out`} hint={u.stuck}><button type="button" className="btn p" onClick={() => void app.openAddress(PAGE)}>Open its page</button></Row>
     if (v) return <Row name={`Version ${v} is out`} hint={d.error ? <span className="bad">{d.error}</span> : `${bytes(u.new!.size)} to download`}><button type="button" className="btn p" onClick={() => ask('fetch')}>{d.error || o?.error ? 'Try again' : 'Update now'}</button></Row>
-    if (u.closed) return <Row name="Versions are not open to everyone yet" hint={<>With a key for GitHub that may read algoprog/crowl, Crowl can look all the same. <button type="button" className="link" onClick={() => void app.openAddress(KEY)}>Make one</button></>}><Secret name="updates" label="Key for GitHub" onSet={() => ask('look')} />{look}</Row>
-    if (u.error) return <Row name="Crowl could not look for a new version" hint={<span className="bad">{u.error}</span>}>{look}</Row>
-    if (!u.version) return <Row name="Crowl does not look for new versions" hint={u.stuck} />
+    if (u.closed) return <Row name="Versions are not open to everyone yet" hint={<>With a key for GitHub that may read algoprog/crowler, Crowler can look all the same. <button type="button" className="link" onClick={() => void app.openAddress(KEY)}>Make one</button></>}><Secret name="updates" label="Key for GitHub" onSet={() => ask('look')} />{look}</Row>
+    if (u.error) return <Row name="Crowler could not look for a new version" hint={<span className="bad">{u.error}</span>}>{look}</Row>
+    if (!u.version) return <Row name="Crowler does not look for new versions" hint={u.stuck} />
     const since = o && !o.error && o.to === u.version ? `Updated from ${o.from} ${ago(o.at)}. ` : ''
-    return <Row name={u.looked_at ? 'This is the newest version' : 'New versions'} hint={`${since}${u.looked_at ? `Looked ${ago(u.looked_at)}.` : 'Crowl has not looked yet.'} ${u.stuck}`}>{look}</Row>
+    return <Row name={u.looked_at ? 'This is the newest version' : 'New versions'} hint={`${since}${u.looked_at ? `Looked ${ago(u.looked_at)}.` : 'Crowler has not looked yet.'} ${u.stuck}`}>{look}</Row>
   }
   return (
     <Group title="New versions">
       {o?.error && o.to !== u.version && <p className="bad pad">{o.error}</p>}
       {row()}
       {u.new?.notes && <Notes of={u.new.notes} />}
-      <Row name="Update by itself" hint={`Crowl asks github.com every few hours, which tells it nothing about you, and ${u.asks ? 'fetches a new version. Your system asks for your password before it is installed.' : 'puts a new version in place while nobody uses it.'}`}><Toggle on={c?.updates.automatic === true} set={automatic => void set({ updates: { automatic } })} label="Update by itself" /></Row>
+      <Row name="Update by itself" hint={`Crowler asks github.com every few hours, which tells it nothing about you, and ${u.asks ? 'fetches a new version. Your system asks for your password before it is installed.' : 'puts a new version in place while nobody uses it.'}`}><Toggle on={c?.updates.automatic === true} set={automatic => void set({ updates: { automatic } })} label="Update by itself" /></Row>
     </Group>
   )
 }

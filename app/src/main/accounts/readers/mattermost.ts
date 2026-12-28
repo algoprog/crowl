@@ -23,7 +23,7 @@ const signIn = (web: Web, server: string, key: string) => web.sign(only(server),
 export const mattermost = reader<Cursor>({
   id: 'mattermost', name: 'Mattermost', about: 'Channels, threads and direct messages, with files and pictures', home: 'https://mattermost.com', colour: '#1e325c', version: 1, pause: 250,
   key: {
-    steps: ['In Mattermost, click your picture and open “Profile”, “Security”, “Personal Access Tokens”.', 'Press “Create Token”, describe it as Crowl, choose when it ends, and press “Save”.', 'Copy the access token (not the token ID) and paste it here. When there are no “Personal Access Tokens”, the people who run your server have to allow them first.'],
+    steps: ['In Mattermost, click your picture and open “Profile”, “Security”, “Personal Access Tokens”.', 'Press “Create Token”, describe it as Crowler, choose when it ends, and press “Save”.', 'Copy the access token (not the token ID) and paste it here. When there are no “Personal Access Tokens”, the people who run your server have to allow them first.'],
     label: 'Access token', server: 'https://chat.example.org',
   },
   async who(web, key, { server }) {

@@ -28,7 +28,7 @@ async function* list<T>(w: W, path: string, more: Record<string, string> = {}): 
 export const karakeep = reader<Cursor>({
   id: 'karakeep', name: 'Karakeep', about: 'Saved pages with their text, notes, pictures and PDFs, with tags and highlights', home: 'https://karakeep.app', colour: '#1a1a1a', version: 1, pause: 250,
   key: {
-    steps: ['In Karakeep click your name at the top right, open “Settings” and there “API keys”.', 'Press “New API key”, name it Crowl and create it.', 'Copy the key, which is shown only once, and paste it here with the address you open Karakeep with.'],
+    steps: ['In Karakeep click your name at the top right, open “Settings” and there “API keys”.', 'Press “New API key”, name it Crowler and create it.', 'Copy the key, which is shown only once, and paste it here with the address you open Karakeep with.'],
     label: 'API key', server: 'https://try.karakeep.app',
   },
   async who(web, key, { server }) {

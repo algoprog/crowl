@@ -74,8 +74,8 @@ export function SourceRow({ s, children, name, about, letter }: { s: Source; chi
           {s.warnings.length > 0 && <details className="warns"><summary>{many(s.skipped, 'item')} could not be read</summary><ul>{s.warnings.slice(0, 40).map((w, i) => <li key={i}>{w}</li>)}</ul></details>}
           <div className="does">
             {s.on && s.sort !== 'own' && s.access.state === 'ready' && (s.reading ? <button type="button" className="btn quiet" onClick={() => halt(s.id)}>Stop reading</button> : <button type="button" className="btn quiet" onClick={() => again(s.id)}><Glyph of="again" size={14} />Look again now</button>)}
-            {s.sort === 'site' || s.sort === 'account' ? <Sure ask={`Take out ${s.items ? `it and ${many(s.items, 'item')}` : 'this one'}?`} run={() => void out(s)}>Take out of Crowl</Sure>
-              : s.items > 0 && <Sure ask={`Take out ${many(s.items, 'item')}?`} run={() => { if (s.on && s.sort !== 'own') turn(s, false); void forget(s.id) }}>{s.on && s.sort !== 'own' ? 'Switch off and take out of Crowl' : 'Take out of Crowl'}</Sure>}
+            {s.sort === 'site' || s.sort === 'account' ? <Sure ask={`Take out ${s.items ? `it and ${many(s.items, 'item')}` : 'this one'}?`} run={() => void out(s)}>Take out of Crowler</Sure>
+              : s.items > 0 && <Sure ask={`Take out ${many(s.items, 'item')}?`} run={() => { if (s.on && s.sort !== 'own') turn(s, false); void forget(s.id) }}>{s.on && s.sort !== 'own' ? 'Switch off and take out of Crowler' : 'Take out of Crowler'}</Sure>}
           </div>
         </>
       )}
@@ -103,7 +103,7 @@ export function Allow({ of }: { of: Source[] }) {
         <p>{a.how}</p>
         <div className="does">
           {a.settings && <button type="button" className={`btn ${wanted.length ? 'p' : ''}`} onClick={() => void app.systemSettings(a.settings!)}>Open System Settings</button>}
-          <button type="button" className="btn quiet" onClick={() => void app.relaunch()}>Start Crowl again</button>
+          <button type="button" className="btn quiet" onClick={() => void app.relaunch()}>Start Crowler again</button>
         </div>
       </div>
     </div>
@@ -111,7 +111,7 @@ export function Allow({ of }: { of: Source[] }) {
 }
 export const list = (of: string[]) => (of.length < 2 ? of.join('') : of.length > 4 ? `${of.slice(0, 3).join(', ')} and ${of.length - 3} more` : `${of.slice(0, -1).join(', ')} and ${of.at(-1)}`)
 
-// ---- other apps that search with Crowl
+// ---- other apps that search with Crowler
 
 /** Nothing is shown before the first one does. The window is told when an app comes, not what each of them does. */
 function Guests() {
@@ -123,13 +123,13 @@ function Guests() {
   if (!some) return null
   const turn = (g: Guest, on: boolean) => void api('PATCH', `/v1/apps/${encodeURIComponent(g.id)}`, { on }).then(look, trouble)
   return (
-    <Group title="Apps that search with Crowl" hint="They have Crowl search their own things. They do not see yours, and theirs are not among your results. Switching one off deletes what Crowl keeps for it.">
+    <Group title="Apps that search with Crowler" hint="They have Crowler search their own things. They do not see yours, and theirs are not among your results. Switching one off deletes what Crowler keeps for it.">
       {all.map(g => (
         <Row
           key={g.id} name={g.name} dim={!g.on} face={<span className="face drawn" style={{ width: 30, height: 30 }}><Glyph of="app" size={18} /></span>}
           hint={g.on ? `${many(g.items, 'item')}${g.items ? `, ${bytes(g.size)}` : ''}, ${g.learning ? 'still learning them' : `used ${ago(g.used)}`}` : 'Not let in'}
         >
-          <Toggle on={g.on} set={on => turn(g, on)} label={`Let ${g.name} search with Crowl`} />
+          <Toggle on={g.on} set={on => turn(g, on)} label={`Let ${g.name} search with Crowler`} />
         </Row>
       ))}
     </Group>
@@ -146,7 +146,7 @@ export function Overview({ go }: { go: (part: string) => void }) {
   const now = !st || !part ? ''
     : st.hold === 'paused' ? 'Paused. What is there can be searched, nothing new comes in.'
     : st.reading ? 'Reading what is new.'
-    : part.state === 'missing' ? `${part.download.error ? `Crowl is not quite ready: ${part.download.error} It tries again by itself.` : `${readying(st)}.`} Search by words works already.`
+    : part.state === 'missing' ? `${part.download.error ? `Crowler is not quite ready: ${part.download.error} It tries again by itself.` : `${readying(st)}.`} Search by words works already.`
     : part.state === 'failed' ? `${part.error} Search by words works.`
     : wait > 0 ? `${many(wait, 'passage')} still to learn${st.hold === 'battery' ? ', once the computer is plugged in' : ''}. Search by words works already.`
     : 'All up to date.'
@@ -178,7 +178,7 @@ export function Overview({ go }: { go: (part: string) => void }) {
 export function Places({ now, set: put, none }: { now: string[]; set: (all: string[]) => void; none: string }) {
   const [over, setOver] = useState(false)
   return (
-    <div className={`drop ${over ? 'over' : ''}`} onDragOver={e => { e.preventDefault(); setOver(true) }} onDragLeave={() => setOver(false)} onDrop={e => { e.preventDefault(); setOver(false); put(both(now, [...e.dataTransfer.files].map(x => window.crowl.pathOf(x)).filter(Boolean))) }}>
+    <div className={`drop ${over ? 'over' : ''}`} onDragOver={e => { e.preventDefault(); setOver(true) }} onDragLeave={() => setOver(false)} onDrop={e => { e.preventDefault(); setOver(false); put(both(now, [...e.dataTransfer.files].map(x => window.crowler.pathOf(x)).filter(Boolean))) }}>
       {now.map(p => <Row key={p} name={named(p)} hint={p === '~' ? 'All folders in it but what is left out below: programs’ own files, caches, hidden files' : p} face={<span className="face drawn" style={{ width: 26, height: 26 }}><Glyph of={/\.zip$/i.test(p) ? 'file' : 'folder'} size={16} /></span>}><button type="button" className="icbtn" aria-label={`Take out ${p}`} title="Take out" onClick={() => put(now.filter(x => x !== p))}><Glyph of="close" size={15} /></button></Row>)}
       {!now.length && <p className="none">{none}</p>}
     </div>
@@ -301,7 +301,7 @@ function Downloads({ s, wanted }: { s: Source; /** Another page sent the user he
   return (
     <div ref={box}>
       <Group
-        title="Downloaded data" hint="Many services give you a copy of your own data when you ask, also those that let no program in. Add what you get, as it is: Crowl finds out by itself what it holds."
+        title="Downloaded data" hint="Many services give you a copy of your own data when you ask, also those that let no program in. Add what you get, as it is: Crowler finds out by itself what it holds."
         end={<span className="ctl"><button type="button" className="btn" onClick={() => void app.folders().then(add)}><Glyph of="plus" size={14} />Add a folder</button><button type="button" className="btn" onClick={() => void app.archives().then(add)}><Glyph of="plus" size={14} />Add .zip files</button></span>}
       >
         {(now.length > 0 || s.items > 0) && <SourceRow s={s}><AppMore s={s} /></SourceRow>}
@@ -335,7 +335,7 @@ export function Apps({ place }: { place: string | undefined }) {
         </Group>
       ))}
       {loads && <Downloads s={loads} wanted={place === 'downloads'} />}
-      {gone.length > 0 && <Group title="Not on this computer" hint={`Crowl can read these too, once they are here: ${gone.map(x => x.name).join(', ')}. For any other app you can write a small recipe: see “Recipes” in the guide.`} />}
+      {gone.length > 0 && <Group title="Not on this computer" hint={`Crowler can read these too, once they are here: ${gone.map(x => x.name).join(', ')}. For any other app you can write a small recipe: see “Recipes” in the guide.`} />}
     </>
   )
 }
@@ -352,13 +352,13 @@ export function Browsers() {
       <Allow of={here.filter(x => x.on)} />
       <Group title="Browsers on this computer" hint="All profiles are read. Pages from private windows are not: browsers do not keep them.">
         {here.map(x => <SourceRow key={x.id} s={x} />)}
-        {!here.length && <p className="none">No browser that Crowl can read was found.</p>}
+        {!here.length && <p className="none">No browser that Crowler can read was found.</p>}
       </Group>
       <Group title="What is read">
         <Row name="Pages you visited"><Toggle on={b.history} set={history => put({ history })} label="Pages you visited" /></Row>
         <Row name="Bookmarks"><Toggle on={b.bookmarks} set={bookmarks => put({ bookmarks })} label="Bookmarks" /></Row>
         <Row name="How far back"><Back now={b.days} set={days => put({ days })} all={false} /></Row>
-        <Row name="Read what is on the pages" hint="Crowl opens them again as a visitor who is not signed in, so that you find them by any word or picture in them">
+        <Row name="Read what is on the pages" hint="Crowler opens them again as a visitor who is not signed in, so that you find them by any word or picture in them">
           <Choose label="Read what is on the pages" now={b.read_pages} set={read_pages => put({ read_pages })} of={[['none', 'No, only titles'], ['bookmarks', 'Those you bookmarked'], ['often', 'Also those you visit often']]} />
         </Row>
         <Row name="Sites left out" hint={<>By name. <code>bank.example</code> also covers <code>www.bank.example</code></>} under={<Words now={b.skip} set={skip => put({ skip })} label="Sites left out" hint="bank.example" />} />

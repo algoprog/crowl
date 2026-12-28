@@ -107,7 +107,7 @@ export async function pass(web: Web, app: App, what: string, again = false): Pro
       a = await web.window.run(page, `(${CODE})(${JSON.stringify({ what, again, back: app.back })})`)
     } catch {
       // these pages never send one on to sign in, so this says nothing about the sign-in: the computer may be offline
-      throw new Error(`The page of ${app.name} could not be opened. Crowl tries again later.`)
+      throw new Error(`The page of ${app.name} could not be opened. Crowler tries again later.`)
     }
     if (a.token) return { ...a, host: new URL(page).origin }
     if (a.why !== 'nobody') why = a.why ?? 'silent'
@@ -115,5 +115,5 @@ export async function pass(web: Web, app: App, what: string, again = false): Pro
   if (why === 'nobody') return null
   if (why === 'ended' || why === 'invalid_grant') throw new SignedOut()
   // a short name of Microsoft's for what is wrong, nothing of the user
-  throw new Error(`${app.name} did not let Crowl renew the sign-in (${/^\w{1,40}$/.test(why) ? why : 'no reason given'}). If this stays so, sign in again in Settings, under Accounts.`)
+  throw new Error(`${app.name} did not let Crowler renew the sign-in (${/^\w{1,40}$/.test(why) ? why : 'no reason given'}). If this stays so, sign in again in Settings, under Accounts.`)
 }

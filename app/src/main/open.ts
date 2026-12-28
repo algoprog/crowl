@@ -14,16 +14,16 @@ const SAFE = new Set(['http', 'https', 'mailto', 'mid', 'tel', 'message', 'imess
 const schemeOf = (a: string) => /^([a-z][a-z0-9+.-]+):/i.exec(a)?.[1]?.toLowerCase() ?? ''
 
 export async function openAddress(url: string): Promise<string> {
-  if (url.startsWith('file:') || !SAFE.has(schemeOf(url))) return 'Crowl does not open addresses of this kind.'
+  if (url.startsWith('file:') || !SAFE.has(schemeOf(url))) return 'Crowler does not open addresses of this kind.'
   try { await shell.openExternal(url); return '' } catch { return 'No app on this computer opens this.' }
 }
 
 async function openItem(i: Item, how: OpenHow, w: Search): Promise<string> {
   if (!isAbsolute(i.open)) {
-    if (!i.open) return 'There is nothing to open here: it is only kept in Crowl.'
+    if (!i.open) return 'There is nothing to open here: it is only kept in Crowler.'
     return openAddress(i.open)
   }
-  if (!existsSync(i.open)) return 'It is no longer where Crowl found it.'
+  if (!existsSync(i.open)) return 'It is no longer where Crowler found it.'
   if (how === 'folder') { shell.showItemInFolder(i.open); return '' }
   if (how === 'look' && process.platform === 'darwin') { w.preview(i.open, i.title); return '' }
   return shell.openPath(i.open)

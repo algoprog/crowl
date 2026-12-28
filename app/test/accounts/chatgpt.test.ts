@@ -98,7 +98,7 @@ test('goes on where it stopped when ChatGPT wants a pause', async () => {
   const w = world(), s = w.shelf
   w.busy = 1
   await w.read()
-  assert.deepEqual([s.done, s.items.size, s.warnings], ['part', 0, ['chatgpt.com asks for a longer pause. Crowl goes on later.']])
+  assert.deepEqual([s.done, s.items.size, s.warnings], ['part', 0, ['chatgpt.com asks for a longer pause. Crowler goes on later.']])
   await w.read()
   assert.equal(s.items.size, 4)
 })
@@ -106,11 +106,11 @@ test('goes on where it stopped when ChatGPT wants a pause', async () => {
 test('says which step went wrong, and nothing of what was there', async () => {
   const w = world()
   w.odd = true
-  await assert.rejects(w.read(), /ChatGPT answered in a form Crowl does not know \(the list of conversations\)/)
+  await assert.rejects(w.read(), /ChatGPT answered in a form Crowler does not know \(the list of conversations\)/)
   w.odd = false
   w.chats.tar = { title: 'Tar' }
   await w.read()
-  assert.deepEqual([w.shelf.warnings, w.shelf.items.size], [['One conversation with ChatGPT could not be read. ChatGPT answered in a form Crowl does not know (a conversation). It may have changed: a newer version of Crowl may help.'], 3])
+  assert.deepEqual([w.shelf.warnings, w.shelf.items.size], [['One conversation with ChatGPT could not be read. ChatGPT answered in a form Crowler does not know (a conversation). It may have changed: a newer version of Crowler may help.'], 3])
   w.guarded = true
   await assert.rejects(w.read(), /ChatGPT first wants to see that a person is there/)
   const empty = world()

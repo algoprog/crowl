@@ -15,7 +15,7 @@ interface Kept {
   news?: boolean
   /** The user wants it to stay where it was opened from, such as the downloads. */
   stays?: boolean
-  /** The part of the settings that was open when Crowl ended: the user may have had to start it again. */
+  /** The part of the settings that was open when Crowler ended: the user may have had to start it again. */
   at?: string | undefined
 }
 

@@ -19,7 +19,7 @@ const small = (server: string, id: string) => `${server}/api/assets/${id}/thumbn
 export const immich = reader<Cursor>({
   id: 'immich', name: 'Immich', about: 'Your photos and videos with who is in them, where they were taken and what was written to them, and albums', home: 'https://immich.app', colour: '#4250af', version: 1, pause: 60,
   key: {
-    steps: ['In Immich click your picture at the top right, open “Account settings” and there “API keys”.', 'Press “New API key” and name it Crowl. Choose only the rights asset.read, asset.view, album.read and user.read.', 'Copy the key, which is shown only once, and paste it here with the address you open Immich with.'],
+    steps: ['In Immich click your picture at the top right, open “Account settings” and there “API keys”.', 'Press “New API key” and name it Crowler. Choose only the rights asset.read, asset.view, album.read and user.read.', 'Copy the key, which is shown only once, and paste it here with the address you open Immich with.'],
     label: 'API key', server: 'https://photos.example.org',
   },
   async who(web, key, { server }) {

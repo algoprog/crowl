@@ -1,10 +1,10 @@
-# Recipes: teaching Crowl to read another app
+# Recipes: teaching Crowler to read another app
 
-A recipe is a small text file that says where an app keeps its data and how to turn that data into things Crowl can find. If you know a little SQL, you can write one in half an hour. No code, and nothing to install.
+A recipe is a small text file that says where an app keeps its data and how to turn that data into things Crowler can find. If you know a little SQL, you can write one in half an hour. No code, and nothing to install.
 
-The recipes that come with Crowl are in `recipes/apps`. Yours go in the `recipes` folder next to Crowl's settings, one file for each app, with the ending `.toml`. A file with the same `id` as one of Crowl's own replaces it, so you can also copy one of ours and change it.
+The recipes that come with Crowler are in `recipes/apps`. Yours go in the `recipes` folder next to Crowler's settings, one file for each app, with the ending `.toml`. A file with the same `id` as one of Crowler's own replaces it, so you can also copy one of ours and change it.
 
-Crowl only ever reads. It copies the app's database to a temporary folder, asks the copy, and deletes it. The app can stay open.
+Crowler only ever reads. It copies the app's database to a temporary folder, asks the copy, and deletes it. The app can stay open.
 
 ## One full example
 
@@ -44,7 +44,7 @@ SELECT r.uuid          AS ext,
 """
 ```
 
-Start Crowl again. Pantry is now in the list of apps, switched off like all others. Switch it on, and its recipes come in.
+Start Crowler again. Pantry is now in the list of apps, switched off like all others. Switch it on, and its recipes come in.
 
 ## How to find out what to write
 
@@ -52,7 +52,7 @@ Start Crowl again. Pantry is now in the list of apps, switched off like all othe
 2. **Work on a copy.** Copy the file, and the ones beside it that end in `-wal` and `-shm`, to your desktop.
 3. Look inside with `sqlite3 copy.sqlite ".schema"` in the terminal, or with a free program such as DB Browser for SQLite.
 4. Write the `SELECT` there until it gives one row for each thing you want to find. Then name the columns as below.
-5. Put it in a recipe. If something is wrong, Crowl shows the recipe by name in the list of apps, with what to correct. The other apps go on working.
+5. Put it in a recipe. If something is wrong, Crowler shows the recipe by name in the list of apps, with what to correct. The other apps go on working.
 
 ## The top of the file
 
@@ -61,7 +61,7 @@ Start Crowl again. Pantry is now in the list of apps, switched off like all othe
 | `id` | Short, in small letters, digits and dashes. Never change it later: the settings and all found items go by it. |
 | `name` | The app's name, as people see it. |
 | `about` | One line that says what is read. |
-| `apps` | On a Mac, the app's file name in Applications (`"Things3.app"`). With it, Crowl can say "this app is here, but needs Full Disk Access" before it is allowed to look for the data. |
+| `apps` | On a Mac, the app's file name in Applications (`"Things3.app"`). With it, Crowler can say "this app is here, but needs Full Disk Access" before it is allowed to look for the data. |
 
 ## `[files]`: where the data is
 
@@ -181,9 +181,9 @@ In Markdown, the title, the date and the tags at the top of a note are understoo
 
 | What you see | What it means |
 |---|---|
-| The recipe is in the list, "A correction in the recipe" | A name is wrong or missing. The line under it says which. Words Crowl does not know are refused, so that a typing mistake does not go unnoticed. |
+| The recipe is in the list, "A correction in the recipe" | A name is wrong or missing. The line under it says which. Words Crowler does not know are refused, so that a typing mistake does not go unnoticed. |
 | "no such column" | The app's database has no such column in your version. Correct it, or name it in `optional`. |
 | "rows have the same `ext`" | Two different things have the same id, or rows of one item do not follow each other. Add `ORDER BY`. |
 | "it is locked with a password, or is not a database" | The app encrypts its data. A recipe cannot read it. |
 
-To see what a recipe gives, without any of your texts being shown, developers can run `cargo run -p crowl-apps --example try -- pantry --recipes FOLDER`, where `FOLDER` holds the recipe: it prints only counts, dates and warnings.
+To see what a recipe gives, without any of your texts being shown, developers can run `cargo run -p crowler-apps --example try -- pantry --recipes FOLDER`, where `FOLDER` holds the recipe: it prints only counts, dates and warnings.

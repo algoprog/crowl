@@ -22,7 +22,7 @@ const nameOf = (p: Person | string | null | undefined) => (typeof p === 'string'
 export const nextcloud = reader<Cursor>({
   id: 'nextcloud', name: 'Nextcloud', about: 'Your notes, and the cards of your Deck boards with comments and files', home: 'https://nextcloud.com', colour: '#0082c9', version: 1, pause: 250,
   key: {
-    steps: ['In Nextcloud click your picture, open “Personal settings” and there “Security”.', 'At the bottom, under “Devices & sessions”, write Crowl as the name of the app and press “Create new app password”.', 'Paste the password here with your user name, which is shown beside it, and the address you open Nextcloud with.'],
+    steps: ['In Nextcloud click your picture, open “Personal settings” and there “Security”.', 'At the bottom, under “Devices & sessions”, write Crowler as the name of the app and press “Create new app password”.', 'Paste the password here with your user name, which is shown beside it, and the address you open Nextcloud with.'],
     label: 'App password', server: 'https://cloud.example.org', address: 'ann', called: 'User name',
   },
   async who(web, key, { server, address }) {

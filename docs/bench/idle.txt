@@ -5,10 +5,10 @@ Mac with an M2 Pro (10 cores, 16 GB), 25 December 2026, version 0.1.0. A few fil
    0.29 % of one core, 278 MB in 5 processes
 
 60 seconds, memory scarce (macOS had packed most of what was not used)
-   0.35 %    20 MB  Crowl
+   0.35 %    20 MB  Crowler
    0.03 %     9 MB  graphics
    0.00 %     5 MB  network
-   0.10 %     9 MB  crowl-engine
+   0.10 %     9 MB  crowler-engine
    0.02 %     8 MB  the search window
    0.50 % of one core, 50 MB in 5 processes
 
@@ -28,8 +28,8 @@ The model's process alone, on the processor, the same work before and after what
    two minutes later                 1373 MB    gone (0.1.0 kept it for 20 minutes)
 Most of it was a table of 128,256 words for each of 2,048 places that llama.cpp sets aside and this model never fills.
 
-With something moving in the window, as while Crowl still learns: 15 seconds each
-   open                 0.27 % Crowl, 7.40 % graphics, 0.07 % network, 0.07 % engine, 4.80 % window
-   put away             0.33 % Crowl, 0.00 % graphics, 0.00 % network, 0.07 % engine, 0.00 % window
-   put away, before     0.53 % Crowl, 7.20 % graphics, 0.00 % network, 0.07 % engine, 4.20 % window
+With something moving in the window, as while Crowler still learns: 15 seconds each
+   open                 0.27 % Crowler, 7.40 % graphics, 0.07 % network, 0.07 % engine, 4.80 % window
+   put away             0.33 % Crowler, 0.00 % graphics, 0.00 % network, 0.07 % engine, 0.00 % window
+   put away, before     0.53 % Crowler, 7.20 % graphics, 0.00 % network, 0.07 % engine, 4.20 % window
 "Before" is a version that went on drawing, and searched again with each change of the index, while nobody saw it.

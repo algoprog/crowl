@@ -47,9 +47,9 @@ export const notion = reader<Cursor>({
   id: 'notion', name: 'Notion', about: 'Pages and databases of a workspace, with comments, pictures and files', home: 'https://www.notion.com', colour: '#37352f', version: 1, pause: 650,
   key: {
     steps: [
-      'Open the page below, press “New token” and name it Crowl. A token is for one workspace: choose the one you want to search, and add this account once more for another.',
+      'Open the page below, press “New token” and name it Crowler. A token is for one workspace: choose the one you want to search, and add this account once more for another.',
       'Under capabilities choose “Notion API” and nothing else, and let it expire after 1 year.',
-      'Press “Create token”, copy it, as it is shown only once, and paste it here. Crowl only reads with it.',
+      'Press “Create token”, copy it, as it is shown only once, and paste it here. Crowler only reads with it.',
       'If you are not allowed to make a token, choose “Notion, without a key” instead.',
     ],
     link: 'https://www.notion.so/developers/tokens', label: 'Token',
@@ -103,7 +103,7 @@ class Shelf {
 
   async #ask<T>(path: string, r: Req): Promise<T | null> {
     // Notion's own word for "too much to do just now": it is not the fault of a page
-    try { return await this.#w.web.json<T | null>(`${API}${path}`, r) } catch (e) { throw e instanceof Refused && e.status === 529 ? new Later('Notion is very busy just now. Crowl goes on later.') : e }
+    try { return await this.#w.web.json<T | null>(`${API}${path}`, r) } catch (e) { throw e instanceof Refused && e.status === 529 ? new Later('Notion is very busy just now. Crowler goes on later.') : e }
   }
   /** Asks for one thing. Null when it is not there, or not for this user. */
   #get<T>(path: string, allow = [404]): Promise<T | null> { return this.#ask<T>(path, { allow }) }
@@ -423,7 +423,7 @@ class Shelf {
     if (this.#mute) return all
     try { for await (const a of this.#list<Comment>(`/comments?block_id=${id}&page_size=100`)) all.push(...a.results) } catch (e) {
       if (!(e instanceof Refused)) throw e
-      if (e.status === 403) { this.#mute = true; this.#w.warn('Notion did not let Crowl read comments.') }
+      if (e.status === 403) { this.#mute = true; this.#w.warn('Notion did not let Crowler read comments.') }
     }
     for (const m of all) if (m.display_name?.type === 'user' && m.display_name.resolved_name) this.#c.people[m.created_by.id] = m.display_name.resolved_name
     return all

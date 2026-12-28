@@ -9,8 +9,8 @@ import { AddFolders, Allow, named, turn, useSources } from './sources'
 
 const STEPS = ['Hello', 'What to search', 'Your key'] as const
 
-/** The first steps: what to look through, and the key that opens Crowl. The window's address says which one is
- *  shown, so that it goes on there when Crowl has to be started again for a permission. */
+/** The first steps: what to look through, and the key that opens Crowler. The window's address says which one is
+ *  shown, so that it goes on there when Crowler has to be started again for a permission. */
 export function Welcome({ at, to, done }: { at: number; to: (n: number) => void; done: (then: 'settings' | 'search') => void }) {
   const n = Math.min(at, STEPS.length - 1), last = n === STEPS.length - 1
   const end = (then: 'settings' | 'search') => { void app.welcomed(); done(then) }
@@ -37,11 +37,11 @@ function Hello() {
   return (
     <div className="hello">
       <Eyes size={148} look={look} />
-      <h1>Crowl finds it for you</h1>
+      <h1>Crowler finds it for you</h1>
       <p>Files, messages, mail, web pages and pictures, all in one place. Search by a word you remember, by what it was about, or by what it looks like.</p>
       <ul>
         <li><Glyph of="lock" size={18} />Everything is read and kept on this computer.</li>
-        <li><Glyph of="check" size={18} />Nothing is read before you have chosen. Crowl never changes anything.</li>
+        <li><Glyph of="check" size={18} />Nothing is read before you have chosen. Crowler never changes anything.</li>
         <li><Glyph of="clock" size={18} />New things come in by themselves, while your computer has nothing better to do.</li>
       </ul>
     </div>
@@ -56,7 +56,7 @@ function Places() {
   const tiles = (of: typeof here) => <div className="tiles small">{of.map(x => <button type="button" key={x.id} role="switch" aria-checked={x.on} className={x.on ? 'on' : ''} title={x.about} onClick={() => turn(x, !x.on)}><Icon source={x.id} kind="app" size={24} /><span><b>{x.name}</b></span>{x.on ? <Glyph of="check" size={15} bold /> : x.access.state === 'needs' ? <Glyph of="lock" size={13} /> : null}</button>)}</div>
   return (
     <>
-      <h1>What should Crowl search?</h1>
+      <h1>What should Crowler search?</h1>
       <p>Click what you want found. All of it can be changed later, and accounts such as Slack, Gmail or GitHub are added in the settings.</p>
       <Group title="Folders" end={<AddFolders now={c.files.folders} set={folders => void set({ files: { folders } })} />}>
         <div className="words still">{c.files.folders.map(f => <span key={f} className="wd" title={f}><Glyph of="folder" size={14} />{f === '~' ? named(f) : f}<button type="button" aria-label={`Take out ${f}`} onClick={() => void set({ files: { folders: c.files.folders.filter(x => x !== f) } })}><Glyph of="close" size={11} bold /></button></span>)}</div>
@@ -78,10 +78,10 @@ function Key() {
     <div className="hello">
       <div className="bigkeys">{k ? keys(k).split(/(?<=[⌘⌃⌥⇧])|\+/).map((x, i) => <kbd key={i}>{x}</kbd>) : <kbd>None</kbd>}</div>
       <h1>{seen ? 'That is it' : 'Press these keys, anywhere'}</h1>
-      <p>{seen ? 'Whatever you are doing, these keys bring Crowl up, and Escape puts it away.' : 'They open Crowl over whatever you are doing. Try them now.'}</p>
+      <p>{seen ? 'Whatever you are doing, these keys bring Crowler up, and Escape puts it away.' : 'They open Crowler over whatever you are doing. Try them now.'}</p>
       <Group>
-        <Row name="Other keys" hint={KEYS_HINT}><Keys label="Open Crowl" now={k} plain="Alt+Space" set={shortcut => void set({ look: { shortcut } })} everywhere /></Row>
-        <Row name="Start Crowl when I log in"><Toggle on={c.look.start_at_login} set={start_at_login => void set({ look: { start_at_login } })} label="Start when I log in" /></Row>
+        <Row name="Other keys" hint={KEYS_HINT}><Keys label="Open Crowler" now={k} plain="Alt+Space" set={shortcut => void set({ look: { shortcut } })} everywhere /></Row>
+        <Row name="Start Crowler when I log in"><Toggle on={c.look.start_at_login} set={start_at_login => void set({ look: { start_at_login } })} label="Start when I log in" /></Row>
       </Group>
     </div>
   )

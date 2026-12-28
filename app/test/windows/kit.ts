@@ -19,20 +19,20 @@ export async function until<T>(what: string, f: () => Promise<T | false | 0 | nu
 export interface Hit { item: { id: number; title: string; kind: string; source: string; place: string; open: string }; score: number }
 
 /** The real app on made-up files, in a folder of its own that is thrown away. It sees nothing else of this computer. */
-export class Crowl {
+export class Crowler {
   readonly at: string
   #driven: Driven
   search!: Page
 
   private constructor(at: string, driven: Driven) { this.at = at; this.#driven = driven }
 
-  static async start(o: { files?: Record<string, string | Buffer>; settings?: object; args?: string[]; picks?: string; env?: Record<string, string> } = {}): Promise<Crowl> {
-    const at = mkdtempSync(join(tmpdir(), 'crowl-test-'))
+  static async start(o: { files?: Record<string, string | Buffer>; settings?: object; args?: string[]; picks?: string; env?: Record<string, string> } = {}): Promise<Crowler> {
+    const at = mkdtempSync(join(tmpdir(), 'crowler-test-'))
     for (const [name, text] of Object.entries(o.files ?? {})) { const p = join(at, 'files', name); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, text) }
     mkdirSync(join(at, 'files'), { recursive: true })
     mkdirSync(join(at, 'data'))
     writeFileSync(join(at, 'data/settings.json'), JSON.stringify({ files: { folders: [join(at, 'files')], apps: false }, meaning: { with: 'off' }, look: { close_on_blur: false, shortcut: '', wall_shortcut: '' }, ...o.settings }))
-    const c = new Crowl(at, new Driven(join(at, 'data'), { ...o.env, ...(o.picks ? { CROWL_PICKS: join(at, o.picks) } : {}) }, o.args))
+    const c = new Crowler(at, new Driven(join(at, 'data'), { ...o.env, ...(o.picks ? { CROWLER_PICKS: join(at, o.picks) } : {}) }, o.args))
     try { await c.#ready() } catch (e) { await c.end(); throw e }
     return c
   }
@@ -56,7 +56,7 @@ export class Crowl {
   }
   async find(text: string, more: object = {}): Promise<Hit[]> { return (await this.api<{ results: Hit[] }>('/v1/search', 'POST', { text, ...more })).results }
   async settings(part: string): Promise<Page> {
-    await this.search.run(`window.crowl.ask('settings', ${JSON.stringify(part)})`)
+    await this.search.run(`window.crowler.ask('settings', ${JSON.stringify(part)})`)
     const p = await this.page('settings.html')
     await p.until('document.querySelector(".in > *, .welcome .step")')
     return p
@@ -90,7 +90,7 @@ export const press = (p: Page, words: string, among = 'body') => p.run(`(() => {
 
 /** Services that stand in for real ones: the app is led here for these hosts, over a secure line as always. */
 export async function standIn(hosts: string[], answer: Answer): Promise<{ args: string[]; end(): void }> {
-  const at = mkdtempSync(join(tmpdir(), 'crowl-line-'))
+  const at = mkdtempSync(join(tmpdir(), 'crowler-line-'))
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', join(at, 'key'), '-out', join(at, 'paper'), '-days', '2', '-subj', '/CN=made-up'], { stdio: 'ignore' })
   const s = createServer({ key: readFileSync(join(at, 'key')), cert: readFileSync(join(at, 'paper')) }, (q, r) => void (async () => {
     const body = await whole(q), url = new URL(q.url ?? '/', `https://${q.headers.host}`)

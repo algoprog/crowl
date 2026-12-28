@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -10,13 +10,18 @@ import { opens } from '../src/main/update'
 const me = process.execPath, on = { on: true, last: me }, off = { on: false, last: undefined }
 
 test('on Linux it starts at login by a file of the desktop, and no longer when that is not wanted', () => {
-  const at = mkdtempSync(join(tmpdir(), 'crowl-login-')), app = { getPath: () => at } as unknown as App
-  const file = join(at, 'autostart/com.hydor.crowl.desktop'), text = () => readFileSync(file, 'utf8')
+  const at = mkdtempSync(join(tmpdir(), 'crowler-login-')), app = { getPath: () => at } as unknown as App
+  const file = join(at, 'autostart/com.hydor.crowler.desktop'), text = () => readFileSync(file, 'utf8')
   try {
     assert.deepEqual(atLogin(app, false, undefined, false, 'linux'), off)
     assert.ok(!existsSync(file))
-    assert.deepEqual(atLogin(app, true, undefined, false, 'linux'), on)
-    assert.match(text(), /^\[Desktop Entry\]\nType=Application\nName=Crowl\n[^]*\nExec="[^"]+" --quiet\n/)
+    // one from the time when Crowler was called Crowl
+    const before = join(at, 'autostart/com.hydor.crowl.desktop')
+    mkdirSync(join(at, 'autostart'))
+    writeFileSync(before, entry('/old/Crowl.AppImage'))
+    assert.deepEqual(atLogin(app, true, '/old/Crowl.AppImage', false, 'linux'), on)
+    assert.ok(!existsSync(before))
+    assert.match(text(), /^\[Desktop Entry\]\nType=Application\nName=Crowler\n[^]*\nExec="[^"]+" --quiet\n/)
     // taken away or switched off by the user, in the system's own settings or in another program for them
     for (const change of [() => rmSync(file), () => writeFileSync(file, `${text()}Hidden=true\n`), () => writeFileSync(file, text().replace('Terminal', 'X-GNOME-Autostart-enabled=false\nTerminal'))]) {
       change()
@@ -26,9 +31,9 @@ test('on Linux it starts at login by a file of the desktop, and no longer when t
       assert.deepEqual(atLogin(app, true, undefined, true, 'linux'), on)
       assert.equal(text(), entry(me))
     }
-    // Crowl was moved, and is found where it is now
-    writeFileSync(file, entry('/old/Crowl.AppImage'))
-    assert.deepEqual(atLogin(app, true, '/old/Crowl.AppImage', false, 'linux'), on)
+    // Crowler was moved, and is found where it is now
+    writeFileSync(file, entry('/old/Crowler.AppImage'))
+    assert.deepEqual(atLogin(app, true, '/old/Crowler.AppImage', false, 'linux'), on)
     assert.equal(text(), entry(me))
     assert.deepEqual(atLogin(app, false, me, true, 'linux'), off)
     assert.ok(!existsSync(file))
@@ -37,8 +42,8 @@ test('on Linux it starts at login by a file of the desktop, and no longer when t
 
 test('a path with signs of its own is quoted for the desktop', () => {
   const line = (name: string, path: string) => new RegExp(`^${name}=(.*)$`, 'm').exec(entry(path))![1]
-  assert.equal(line('Exec', '/opt/Crowl/crowl'), '"/opt/Crowl/crowl" --quiet')
-  assert.equal(line('Exec', '/home/a b/100% $me/Crowl.AppImage'), String.raw`"/home/a b/100%% \\$me/Crowl.AppImage" --quiet`)
+  assert.equal(line('Exec', '/opt/Crowler/crowler'), '"/opt/Crowler/crowler" --quiet')
+  assert.equal(line('Exec', '/home/a b/100% $me/Crowler.AppImage'), String.raw`"/home/a b/100%% \\$me/Crowler.AppImage" --quiet`)
   assert.equal(line('Exec', String.raw`/x/a\b"c`), String.raw`"/x/a\\\\b\\"c" --quiet`)
   assert.equal(line('TryExec', String.raw`/x/a b\c`), String.raw`/x/a b\\c`)
 })
@@ -47,7 +52,7 @@ test('elsewhere the system is asked, only when something changes, and what is sw
   for (const system of ['darwin', 'win32'] as const) {
     const asked: boolean[] = []
     let is = false, allowed = true
-    const app = { getLoginItemSettings: () => (system === 'darwin' ? { openAtLogin: is } : { openAtLogin: true, executableWillLaunchAtLogin: is }), setLoginItemSettings: (s: { openAtLogin: boolean; args: string[] }) => { assert.deepEqual(s.args, ['--quiet']); asked.push(s.openAtLogin); is = s.openAtLogin && allowed } } as unknown as App
+    const app = { getLoginItemSettings: () => (system === 'darwin' ? { openAtLogin: is } : { openAtLogin: true, executableWillLaunchAtLogin: is }), setLoginItemSettings: (s: { openAtLogin: boolean; args: string[]; name: string }) => { assert.deepEqual(s.args, ['--quiet']); if (s.name === 'Crowl') { assert.ok(!s.openAtLogin && system === 'win32'); return } asked.push(s.openAtLogin); is = s.openAtLogin && allowed } } as unknown as App
     assert.deepEqual(atLogin(app, true, undefined, false, system), on)
     assert.deepEqual(atLogin(app, true, me, false, system), on)
     is = false
@@ -65,15 +70,15 @@ test('elsewhere the system is asked, only when something changes, and what is sw
 })
 
 test('of an AppImage the file is started, and not one that another program left behind', () => {
-  assert.equal(program({ APPIMAGE: '/home/a/Crowl.AppImage', APPDIR: '/tmp/.mount_Crowl1' }, '/tmp/.mount_Crowl1/crowl'), '/home/a/Crowl.AppImage')
-  assert.equal(program({ APPIMAGE: '/home/a/Files.AppImage', APPDIR: '/tmp/.mount_Files1' }, '/opt/Crowl/crowl'), '/opt/Crowl/crowl')
-  assert.equal(program({}, '/opt/Crowl/crowl'), '/opt/Crowl/crowl')
+  assert.equal(program({ APPIMAGE: '/home/a/Crowler.AppImage', APPDIR: '/tmp/.mount_Crowler1' }, '/tmp/.mount_Crowler1/crowler'), '/home/a/Crowler.AppImage')
+  assert.equal(program({ APPIMAGE: '/home/a/Files.AppImage', APPDIR: '/tmp/.mount_Files1' }, '/opt/Crowler/crowler'), '/opt/Crowler/crowler')
+  assert.equal(program({}, '/opt/Crowler/crowler'), '/opt/Crowler/crowler')
 })
 
 test('after an update it is opened as it was before, or in the background', () => {
-  const env = { CROWL_DATA: '/tmp/a b', PATH: '/bin' }
-  assert.deepEqual(opens(false, 'linux', '/a/Crowl.AppImage', ['--no-sandbox', '--quiet'], env), ['/a/Crowl.AppImage', '--no-sandbox'])
-  assert.deepEqual(opens(true, 'win32', 'C:\\Crowl\\Crowl.exe', [], env), ['C:\\Crowl\\Crowl.exe', '--quiet'])
-  assert.deepEqual(opens(true, 'darwin', '/Applications/Crowl.app/Contents/MacOS/Crowl', [], {}), ['/usr/bin/open', '-n', '-W', '-g', '-a', '/Applications/Crowl.app', '--args', '--quiet'])
-  assert.deepEqual(opens(false, 'darwin', '/Applications/Crowl.app/Contents/MacOS/Crowl', [], env), ['/usr/bin/open', '-n', '-W', '--env', 'CROWL_DATA=/tmp/a b', '-a', '/Applications/Crowl.app'])
+  const env = { CROWLER_DATA: '/tmp/a b', PATH: '/bin' }
+  assert.deepEqual(opens(false, 'linux', '/a/Crowler.AppImage', ['--no-sandbox', '--quiet'], env), ['/a/Crowler.AppImage', '--no-sandbox'])
+  assert.deepEqual(opens(true, 'win32', 'C:\\Crowler\\Crowler.exe', [], env), ['C:\\Crowler\\Crowler.exe', '--quiet'])
+  assert.deepEqual(opens(true, 'darwin', '/Applications/Crowler.app/Contents/MacOS/Crowler', [], {}), ['/usr/bin/open', '-n', '-W', '-g', '-a', '/Applications/Crowler.app', '--args', '--quiet'])
+  assert.deepEqual(opens(false, 'darwin', '/Applications/Crowler.app/Contents/MacOS/Crowler', [], env), ['/usr/bin/open', '-n', '-W', '--env', 'CROWLER_DATA=/tmp/a b', '-a', '/Applications/Crowler.app'])
 })

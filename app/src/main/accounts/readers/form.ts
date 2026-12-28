@@ -5,7 +5,7 @@ import { SignedOut } from '../web'
 // which service and which step, and never what was in the answer.
 
 export class Changed extends Error {
-  constructor(service: string, step: string) { super(`${service} answered in a form Crowl does not know (${step}). It may have changed: a newer version of Crowl may help.`) }
+  constructor(service: string, step: string) { super(`${service} answered in a form Crowler does not know (${step}). It may have changed: a newer version of Crowler may help.`) }
 }
 
 /** A list that has to be there: without it nothing would be read, and nobody would notice. */

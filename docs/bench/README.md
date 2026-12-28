@@ -11,10 +11,10 @@ On a Mac with an M2 Pro (10 cores, 16 GB), 24 to 28 December 2026, while other p
 | `scale.txt` | How searching, memory and room grow from ten thousand to ten million things, what that rests on, and what a billion would take |
 | `speed.txt` | One comparison with very many vectors |
 | `folder.txt` | A folder of text files, from the first look to the search |
-| `idle.txt` | What Crowl uses while it waits |
+| `idle.txt` | What Crowler uses while it waits |
 | `words-only.txt` | What becomes of code and logs, which are only found by their words, beside what is learned |
 | `films.txt` | How long it takes to find the key moments of films, and how finely these are looked at |
-| `documents.txt` | How good the text is that Crowl makes of PDFs and scans, beside other programs, and which pages it looks at as pictures |
+| `documents.txt` | How good the text is that Crowler makes of PDFs and scans, beside other programs, and which pages it looks at as pictures |
 | `web-pages.txt` | The same for web pages, and how long those take that need a browser |
 
 `hybrid.txt` is older than a change in how long questions are compared by words. Through the whole engine, that change took
@@ -46,20 +46,20 @@ twice as much to read. Both sets are long documents and were only asked for the 
 ## Measuring again
 
 ```sh
-cargo run --release -p crowl-embed --example corpus -- MODEL.gguf SET VECTORS [VISION.gguf]   # first: a set's vectors
-cargo run --release -p crowl-core --example hybrid -- SET VECTORS
-cargo run --release -p crowl-core --example bits -- SET VECTORS
-cargo run --release -p crowl-core --example speed -- ROWS BITS
+cargo run --release -p crowler-embed --example corpus -- MODEL.gguf SET VECTORS [VISION.gguf]   # first: a set's vectors
+cargo run --release -p crowler-core --example hybrid -- SET VECTORS
+cargo run --release -p crowler-core --example bits -- SET VECTORS
+cargo run --release -p crowler-core --example speed -- ROWS BITS
 python3 tools/bench/large_set.py NQ SET 1000000                      # the million passages of Wikipedia, then:
-cargo run --release -p crowl-core --example scale -- fill SET INDEX 1000000     # more than a million are put together from two each
-cargo run --release -p crowl-core --example scale -- ask SET INDEX
-cargo bench -p crowl-files --bench speed                    # reading files and pictures
-cargo run --release -p crowl-files --example clean -- FOLDER OUT     # documents as Markdown; WORDS=system reads pictures too
-cargo run --release -p crowl-page --example pages -- FOLDER OUT      # web pages as Markdown
-cargo run --release -p crowl-files --example moments -- OUT FILM...  # the key moments of films
-cargo run --release -p crowl-files --example worth -- FOLDER         # how much of a folder is learned
-cargo run --release -p crowl-embed --example memory -- MODEL.gguf cpu 2048 32
-# after: cargo build --release -p crowl-engine
+cargo run --release -p crowler-core --example scale -- fill SET INDEX 1000000   # more than a million are put together from two each
+cargo run --release -p crowler-core --example scale -- ask SET INDEX
+cargo bench -p crowler-files --bench speed                  # reading files and pictures
+cargo run --release -p crowler-files --example clean -- FOLDER OUT   # documents as Markdown; WORDS=system reads pictures too
+cargo run --release -p crowler-page --example pages -- FOLDER OUT    # web pages as Markdown
+cargo run --release -p crowler-files --example moments -- OUT FILM...  # the key moments of films
+cargo run --release -p crowler-files --example worth -- FOLDER       # how much of a folder is learned
+cargo run --release -p crowler-embed --example memory -- MODEL.gguf cpu 2048 32
+# after: cargo build --release -p crowler-engine
 node tools/bench/folder.mts 35000 SCIFACT/corpus.jsonl NFCORPUS/corpus.jsonl
 DOCS=150 MODELS=FOLDER node tools/bench/passages.mts QMSUM 1400      # the folder with the three files of the model
 ```

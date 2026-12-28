@@ -11,13 +11,13 @@ const RULES = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-i
 /** What came from elsewhere may only be looked at: it runs nothing and brings in nothing. */
 const LOOK = { 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox", 'x-content-type-options': 'nosniff' }
 
-protocol.registerSchemesAsPrivileged([{ scheme: 'crowl', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, codeCache: true } }])
+protocol.registerSchemesAsPrivileged([{ scheme: 'crowler', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, codeCache: true } }])
 
-/** `crowl://app/…` is all the app's windows can reach: their own files, the engine, and icons of this computer. */
+/** `crowler://app/…` is all the app's windows can reach: their own files, the engine, and icons of this computer. */
 export function serve(engine: Engine, accounts: Accounts): void {
   const root = join(import.meta.dirname, '../renderer')
   const dev = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
-  protocol.handle('crowl', async r => {
+  protocol.handle('crowler', async r => {
     const u = new URL(r.url)
     if (u.host !== 'app') return new Response(null, { status: 404 })
     try {

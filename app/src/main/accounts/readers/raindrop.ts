@@ -20,7 +20,7 @@ export const raindrop = reader<Cursor>({
   // 120 questions a minute
   id: 'raindrop', name: 'Raindrop.io', about: 'Bookmarks with their notes, highlights, covers and collections', home: 'https://app.raindrop.io', colour: '#0b7ed0', version: 1, pause: 600,
   key: {
-    steps: ['Open the page below and sign in. Under “For Developers” press “Create new app”, name it Crowl, agree to the terms, and press “Create”.', 'Click on Crowl in the list, press “Create test token”, and say yes. “Test” only means that it is for your own account: it does not end.', 'Copy the test token and paste it here.'],
+    steps: ['Open the page below and sign in. Under “For Developers” press “Create new app”, name it Crowler, agree to the terms, and press “Create”.', 'Click on Crowler in the list, press “Create test token”, and say yes. “Test” only means that it is for your own account: it does not end.', 'Copy the test token and paste it here.'],
     link: 'https://app.raindrop.io/settings/integrations', label: 'Test token',
   },
   async who(web, key) {

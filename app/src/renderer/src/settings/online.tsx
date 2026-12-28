@@ -50,7 +50,7 @@ export function Accounts({ go }: { go: (part: string) => void }) {
       {mine.length > 0 && <Group title="Your accounts">{mine.map(x => <AccountRow key={x.id} s={x} of={services.find(v => x.id.startsWith(`${v.id}:`))} />)}</Group>}
       <Group
         title={mine.length ? 'Add another' : 'Add an account'} end={services.length > 12 ? <input className="txt" aria-label="Find a service" placeholder="Find a service" value={find} onChange={e => setFind(e.target.value)} /> : undefined}
-        hint="You sign in once, on the service’s own page or with a key you make for Crowl. Crowl then reads what this account can see, at a gentle pace, and keeps it on this computer. It never sends, changes or deletes anything."
+        hint="You sign in once, on the service’s own page or with a key you make for Crowler. Crowler then reads what this account can see, at a gentle pace, and keeps it on this computer. It never sends, changes or deletes anything."
       >
         <div className="tiles">
           {sorts.map(([name, all]) => all.length > 0 && <Fragment key={name}><h4>{name}</h4>{all.map(tile)}</Fragment>)}
@@ -143,7 +143,7 @@ export function Sites() {
   }
   return (
     <>
-      <Group title="Read a website" hint="Crowl starts at this address, follows its links, and keeps the words and pictures of each page. It comes back to see what changed.">
+      <Group title="Read a website" hint="Crowler starts at this address, follows its links, and keeps the words and pictures of each page. It comes back to see what changed.">
         <form className="add" onSubmit={e => { e.preventDefault(); add() }}>
           <input className="txt wide" aria-label="Address of a website" placeholder="docs.example.com/guide" value={at} onChange={e => { setAt(e.target.value); setBad('') }} spellCheck={false} />
           <button type="submit" className="btn p" disabled={!at.trim()}>Add</button>

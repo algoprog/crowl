@@ -1,4 +1,4 @@
-// What Crowl brings along that others have built: the PDF library, and, but on a Mac, which has one of its own, the
+// What Crowler brings along that others have built: the PDF library, and, but on a Mac, which has one of its own, the
 // reader of words in pictures. Fetched once, kept in `target/`, and checked to be what was expected.
 //   node parts.ts       lays them out in `.dev/`, where the tests of the engine look for them
 import { execFileSync } from 'node:child_process'

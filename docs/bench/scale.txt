@@ -1,5 +1,5 @@
 How searching, memory and room grow with the number of things. Mac with an M2 Pro (10 cores, 16 GB), 27 and 28 December 2026.
-cargo run --release -p crowl-core --example scale -- fill SET INDEX ROWS, and then -- ask SET INDEX
+cargo run --release -p crowler-core --example scale -- fill SET INDEX ROWS, and then -- ask SET INDEX
 
 The things are passages of Wikipedia (Natural Questions), 515 letters each on average, with a title, one of 2,048 people, one
 of 2,048 places, a day of the last ten years, and a vector of 1,024 numbers. Three of five are documents, one is mail and one
@@ -86,13 +86,13 @@ searches a second                  10,000       100,000     1,000,000    10,000,
 by words                            1,749         1,308         1,280           332             579
 by words and meaning                1,081           970           800           133              31
 
-Other programs ask over Crowl's local service. By words, with one, 4 and 16 of them at once:
+Other programs ask over Crowler's local service. By words, with one, 4 and 16 of them at once:
 
 searches a second                          10,000               100,000             1,000,000
 0.2.1                           388, 1,085, 1,239       336, 851, 1,108          91, 356, 496
 0.3.0                           407, 1,224, 1,762       354, 986, 1,256       320, 962, 1,214
 
-4. Opening it, memory and room. The memory is Crowl's own, without what the system keeps of the files while there is room.
+4. Opening it, memory and room. The memory is Crowler's own, without what the system keeps of the files while there is room.
 
                                    10,000       100,000     1,000,000    10,000,000           0.2.1
 opened, ms                             33            45            44            71           2,125
@@ -111,7 +111,7 @@ by meaning                   0.0603 7.3 % 0.6399 78.3 % 0.6573 84.6 % 0.6027 77.
 by both                      0.0603 7.3 % 0.6304 78.3 % 0.6530 84.4 % 0.5724 73.0 %   0.6541 84.8 %
 
 A search by meaning reads only a part of the vectors: from the nearest list on, until the best of the next one would have to
-be so many deviations better than usual to be among the best 50. Crowl takes 3.5.
+be so many deviations better than usual to be among the best 50. Crowler takes 3.5.
 
                                lists read   of the nearest 10   nDCG@10, recall@10
 a million, 2.5                        249              96.4 %      0.6536   83.8 %
@@ -162,7 +162,7 @@ middles of these are held against the question before the nearest lists are read
 more than the nearness of their middle, or making them in more rounds, found nothing more. The newest vectors, up to 33,000,
 are not sorted yet and all compared, and while none are sorted that is so up to 100,000.
 
-By words. For common words Crowl keeps how much each counts at most in every stretch of 128 passages, in 4 bits: 48 MB for ten
+By words. For common words Crowler keeps how much each counts at most in every stretch of 128 passages, in 4 bits: 48 MB for ten
 million passages, 4 % of the lists. Of the passages that have a word of the question (94,000 of a million), one of the best
 100 can only be in 12 % of the stretches. At ten million that made a search 2.3 times less work (31 instead of 72 million
 instructions, by words alone) and nine times as many a second with sixteen at once (876 instead of 97). What tantivy keeps for
@@ -190,7 +190,7 @@ Neither was taken.
 
 8. A billion passages, worked out from the above and not tried.
 
-Room: 140 GB for the words, 210 GB for the vectors of Crowl's own model (768 numbers; 280 GB for 1,024), 500 to 620 GB for the
+Room: 140 GB for the words, 210 GB for the vectors of Crowler's own model (768 numbers; 280 GB for 1,024), 500 to 620 GB for the
 texts and what is known of them. Together 0.85 to 1 TB, for 515 GB of plain text.
 
 Memory: about 0.2 GB once open, nearly all of it small tables that say of which thing each passage is, and up to 23 MB more
@@ -204,7 +204,7 @@ time: each of them is compared, which takes five small reads. Together that is 1
 in larger pages, so one to three seconds.
 
 Putting them in: 1,400 to 5,000 a second, which is 2 to 8 days, and about 70 TB written in all, nearly all of it by the store.
-Learning a billion passages by their meaning is what takes longest: Crowl's own model does 26 a second here, which would be
+Learning a billion passages by their meaning is what takes longest: Crowler's own model does 26 a second here, which would be
 more than a year. For that many it takes a server with graphics chips, named under `meaning.api`: at 2,000 a second it is 6
 days.
 

@@ -15,7 +15,7 @@ export function Own() {
   const web = (i: number, p: Partial<WebSearch>) => void set({ web_searches: webs.map((x, k) => (k === i ? { ...x, ...p } : x)) })
   return (
     <>
-      <Group title="Search the web from Crowl" end={<button type="button" className="btn" onClick={() => void set({ web_searches: [...webs, { key: '', name: '', url: '' }] })}><Glyph of="plus" size={14} />Add</button>} hint={<>Type the short word first: <code>w lisbon</code> looks up Lisbon where you say. <code>{'{q}'}</code> stands for your words.</>}>
+      <Group title="Search the web from Crowler" end={<button type="button" className="btn" onClick={() => void set({ web_searches: [...webs, { key: '', name: '', url: '' }] })}><Glyph of="plus" size={14} />Add</button>} hint={<>Type the short word first: <code>w lisbon</code> looks up Lisbon where you say. <code>{'{q}'}</code> stands for your words.</>}>
         {webs.map((x, i) => (
           <div className="cat" key={i}>
             <Field label="Short word" now={x.key} set={key => web(i, { key: key.replace(/\s/g, '') })} hint="w" />
@@ -54,7 +54,7 @@ const LEARN: Record<string, string[]> = {
 function Learned({ c, s }: { c: Config; s: Status }) {
   const learn = c.indexing.learn, left = s.passages - s.learned - s.waiting.vectors
   return (
-    <Group title="Found by what it is about" hint="Everything is found by its words. What is lit here is also found by what it is about, and pictures by what they show. Crowl has to learn that from each of them, which takes far longer than reading. So code, logs and tables of data are left to their words at first.">
+    <Group title="Found by what it is about" hint="Everything is found by its words. What is lit here is also found by what it is about, and pictures by what they show. Crowler has to learn that from each of them, which takes far longer than reading. So code, logs and tables of data are left to their words at first.">
       <Row
         name="Learn these" hint={s.learned > 0 && <>{s.learned.toLocaleString()} of {many(s.passages, 'passage')} learned{s.waiting.vectors > 0 && <>, {s.waiting.vectors.toLocaleString()} to come</>}{left > 0 && <>, {left.toLocaleString()} left to their words</>}</>}
         under={<Each label="Learn these" of={Object.keys(LEARN)} on={n => LEARN[n]!.every(k => learn[k] !== false)} turn={(n, on) => void set({ indexing: { learn: Object.fromEntries(LEARN[n]!.map(k => [k, on])) } })} />}
@@ -78,7 +78,7 @@ export function Storage() {
           <div className="stack">{parts.filter(p => p[1] > 0).map(([n, v, col]) => <i key={n} style={{ flexGrow: v, background: col }} title={`${n}: ${bytes(v)}`} />)}</div>
           <ul>{parts.map(([n, v, col]) => <li key={n}><i style={{ background: col }} />{n} <b>{bytes(v)}</b></li>)}</ul>
         </div>
-        <Row name="Tidy up now" hint="Crowl does this by itself every few hours, while you are away"><button type="button" className="btn quiet" disabled={busy} onClick={() => { setBusy(true); void post('/v1/tidy').catch(trouble).finally(() => setBusy(false)) }}>{busy ? 'Tidying…' : 'Tidy up'}</button></Row>
+        <Row name="Tidy up now" hint="Crowler does this by itself every few hours, while you are away"><button type="button" className="btn quiet" disabled={busy} onClick={() => { setBusy(true); void post('/v1/tidy').catch(trouble).finally(() => setBusy(false)) }}>{busy ? 'Tidying…' : 'Tidy up'}</button></Row>
         <Row name="Where it is"><button type="button" className="btn quiet" onClick={() => void app.showData()}>Show the folder</button></Row>
       </Group>
       {kinds.length > 0 && <Group title="What is in it"><ul className="kinds">{kinds.map(([k, n]) => <li key={k}><Glyph of={k} size={16} />{KINDS[k][1]} <b>{n.toLocaleString()}</b></li>)}</ul></Group>}
@@ -87,7 +87,7 @@ export function Storage() {
         <Row name="Speed" hint="How much of the computer it may take for reading and learning"><Pick label="Speed" now={ix.speed} set={speed => void set({ indexing: { speed } })} of={[['gentle', 'Gentle'], ['normal', 'Normal'], ['fast', 'Fast']]} /></Row>
         <Row name="Wait while on battery" hint="Searching works as always"><Toggle on={ix.pause_on_battery} set={pause_on_battery => void set({ indexing: { pause_on_battery } })} label="Wait while on battery" /></Row>
       </Group>
-      <Group title="Privacy" hint="Everything Crowl knows is in one folder on this computer. It sends nothing about you or your things anywhere. The only exceptions are the ones you set up yourself: a language model on a server, and the websites and accounts it reads for you. What its search needs is downloaded once, and new versions of Crowl are fetched from github.com. Neither says anything about you.">
+      <Group title="Privacy" hint="Everything Crowler knows is in one folder on this computer. It sends nothing about you or your things anywhere. The only exceptions are the ones you set up yourself: a language model on a server, and the websites and accounts it reads for you. What its search needs is downloaded once, and new versions of Crowler are fetched from github.com. Neither says anything about you.">
         <Row name="Forget what I opened and picked" hint="Results are then ordered as on the first day"><Sure ask="Forget all of it?" run={() => void post('/v1/forget-use').catch(trouble)}>Forget</Sure></Row>
       </Group>
     </>
@@ -113,7 +113,7 @@ export function Everything() {
     const out: { part: string; path: string; type: string; about: string }[] = []
     const walk = (of: string, before: string) => { for (const [name, type, about] of by.get(of)?.[2] ?? []) { const path = before ? `${before}.${name}` : name; if (by.has(type)) walk(type, path); else out.push({ part: before, path, type, about: about.replace(/\s+/g, ' ').trim() }) } }
     walk('Config', '')
-    // how it searches by meaning is Crowl's own matter
+    // how it searches by meaning is Crowler's own matter
     return out.filter(s => !s.path.startsWith('meaning.'))
   }, [e])
   if (!c || !e) return null

@@ -1,8 +1,8 @@
-"""Do Crowl's own vectors match the reference (Jina's fork of llama.cpp), and does the 4-bit model hold up?
+"""Do Crowler's own vectors match the reference (Jina's fork of llama.cpp), and does the 4-bit model hold up?
 Embeds the same texts, photos and a document page through each setup, then compares them: top-1 on a small
 hand-made set, cosine between setups, and speed.
-usage: embed_check.py ROOT name=PORT ... name=crowl:model.gguf:vision.gguf:PICTURE_TOKENS ...
-A PORT is a running llama-server; crowl: runs the example "dump" of crates/crowl-embed (build it first)."""
+usage: embed_check.py ROOT name=PORT ... name=crowler:model.gguf:vision.gguf:PICTURE_TOKENS ...
+A PORT is a running llama-server; crowler: runs the example "dump" of crates/crowler-embed (build it first)."""
 import base64, io, json, os, subprocess, sys, tempfile, time, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
@@ -78,7 +78,7 @@ def report(name, D, Q, I, speed):
     print(f"{name:14} text top-1 {a[0]}/{a[1]}  pictures top-1 {b[0]}/{b[1]}  | {speed}", flush=True)
     for x in a[2] + b[2]: print("     miss:", x)
 
-def crowl(name, spec):
+def crowler(name, spec):
     _, model, vision, tokens = spec.split(":")
     with tempfile.TemporaryDirectory() as t:
         pics = {}
@@ -86,7 +86,7 @@ def crowl(name, spec):
             pics[k] = f"{t}/{k}.jpg"; open(pics[k], "wb").write(base64.b64decode(v))
         texts = {**{"d:" + k: "Document: " + v for k, v in DOCS.items()}, **{"q:" + q: "Query: " + q for qs in (TEXT_Q, IMG_Q) for q in qs}}
         json.dump({"texts": texts, "pictures": {"i:" + k: v for k, v in pics.items()}}, open(f"{t}/in.json", "w"))
-        r = subprocess.run([f"{ROOT}/target/release/examples/dump", model, vision, f"{t}/in.json", f"{t}/out.json"], env={**os.environ, "CROWL_PICTURE_TOKENS": tokens, "CROWL_BEFORE": "Document: "}, capture_output=True, text=True, timeout=300)
+        r = subprocess.run([f"{ROOT}/target/release/examples/dump", model, vision, f"{t}/in.json", f"{t}/out.json"], env={**os.environ, "CROWLER_PICTURE_TOKENS": tokens, "CROWLER_BEFORE": "Document: "}, capture_output=True, text=True, timeout=300)
         if r.returncode: sys.exit(f"{name}: {r.stderr[-2000:]}")
         got = {k: np.array(v, dtype=np.float32) for k, v in json.load(open(f"{t}/out.json")).items()}
     part = lambda p: {k[2:]: v for k, v in got.items() if k.startswith(p)}
@@ -94,8 +94,8 @@ def crowl(name, spec):
 
 out = {}
 for name, port in SERVERS.items():
-    if port.startswith("crowl:"):
-        crowl(name, port); continue
+    if port.startswith("crowler:"):
+        crowler(name, port); continue
     props = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/props")); marker = props.get("media_marker") or "<__media__>"
     post(port, "Query: warm up"); post(port, "Document: " + marker, [imgs["PAGE"]])
     t = time.perf_counter(); D = {k: post(port, "Document: " + v) for k, v in DOCS.items()}; td = (time.perf_counter() - t) / len(DOCS)

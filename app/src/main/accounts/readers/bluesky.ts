@@ -30,7 +30,7 @@ export const bluesky = reader<Cursor>({
   // 3000 questions in five minutes, and 300 sign-ins a day
   id: 'bluesky', name: 'Bluesky', about: 'Your posts, saved posts and likes, and posts that answer, quote or mention you, with their pictures', home: 'https://bsky.app', colour: '#0085ff', version: 1, pause: 300,
   key: {
-    steps: ['Open the page below, sign in, and press “Add App Password”.', 'Name it Crowl, leave out direct messages, and press “Next”.', 'Copy the app password and paste it here, with your handle. Do not use the password of your account itself.'],
+    steps: ['Open the page below, sign in, and press “Add App Password”.', 'Name it Crowler, leave out direct messages, and press “Next”.', 'Copy the app password and paste it here, with your handle. Do not use the password of your account itself.'],
     link: 'https://bsky.app/settings/app-passwords', label: 'App password', server: 'https://bsky.social', usual: 'https://bsky.social', address: 'you.bsky.social', called: 'Handle',
   },
   async who(web, key, { server, address }) {

@@ -1,21 +1,21 @@
 fork-F16       text top-1 16/16  pictures top-1 12/12  | query 6.8 ms  short text 12.0 ms  picture 253 ms  ~450-token passages 27.1/s
 fork-Q4        text top-1 16/16  pictures top-1 12/12  | query 7.7 ms  short text 12.7 ms  picture 260 ms  ~450-token passages 21.7/s
-crowl-F16-1280 text top-1 16/16  pictures top-1 12/12  | one query 3.3 ms · short texts in passes 5.7 ms each · picture 249 ms · 395-token passages 29.7/s
-crowl-Q4-1280  text top-1 16/16  pictures top-1 12/12  | one query 3.5 ms · short texts in passes 4.1 ms each · picture 243 ms · 395-token passages 26.4/s
-crowl-Q4-256   text top-1 16/16  pictures top-1 9/12  | one query 3.5 ms · short texts in passes 2.4 ms each · picture 100 ms · 395-token passages 26.1/s
+crowler-F16-1280 text top-1 16/16  pictures top-1 12/12  | one query 3.3 ms · short texts in passes 5.7 ms each · picture 249 ms · 395-token passages 29.7/s
+crowler-Q4-1280  text top-1 16/16  pictures top-1 12/12  | one query 3.5 ms · short texts in passes 4.1 ms each · picture 243 ms · 395-token passages 26.4/s
+crowler-Q4-256   text top-1 16/16  pictures top-1 9/12  | one query 3.5 ms · short texts in passes 2.4 ms each · picture 100 ms · 395-token passages 26.1/s
      miss: 'yellow tram on a steep street' -> lisbon-3, wanted lisbon-4
      miss: 'yellow chair by a window' -> tiles-1, wanted kitchen-3
      miss: 'woman waiting for a tram, black and white' -> lisbon-1, wanted lisbon-2
 cosine fork-F16 vs fork-Q4 queries   mean 0.9939  min 0.9903
 cosine fork-F16 vs fork-Q4 texts     mean 0.9926  min 0.9882
 cosine fork-F16 vs fork-Q4 pictures  mean 0.9816  min 0.9729
-cosine fork-F16 vs crowl-F16-1280 queries   mean 1.0000  min 1.0000
-cosine fork-F16 vs crowl-F16-1280 texts     mean 1.0000  min 1.0000
-cosine fork-F16 vs crowl-F16-1280 pictures  mean 0.9989  min 0.9941
-cosine fork-F16 vs crowl-Q4-1280 queries   mean 0.9939  min 0.9903
-cosine fork-F16 vs crowl-Q4-1280 texts     mean 0.9926  min 0.9882
-cosine fork-F16 vs crowl-Q4-1280 pictures  mean 0.9808  min 0.9728
-cosine fork-F16 vs crowl-Q4-256 queries   mean 0.9939  min 0.9903
-cosine fork-F16 vs crowl-Q4-256 texts     mean 0.9926  min 0.9882
-cosine fork-F16 vs crowl-Q4-256 pictures  mean 0.8552  min 0.7021
+cosine fork-F16 vs crowler-F16-1280 queries   mean 1.0000  min 1.0000
+cosine fork-F16 vs crowler-F16-1280 texts   mean 1.0000  min 1.0000
+cosine fork-F16 vs crowler-F16-1280 pictures  mean 0.9989  min 0.9941
+cosine fork-F16 vs crowler-Q4-1280 queries   mean 0.9939  min 0.9903
+cosine fork-F16 vs crowler-Q4-1280 texts   mean 0.9926  min 0.9882
+cosine fork-F16 vs crowler-Q4-1280 pictures  mean 0.9808  min 0.9728
+cosine fork-F16 vs crowler-Q4-256 queries   mean 0.9939  min 0.9903
+cosine fork-F16 vs crowler-Q4-256 texts   mean 0.9926  min 0.9882
+cosine fork-F16 vs crowler-Q4-256 pictures  mean 0.8552  min 0.7021
 $PY tools/bench/embed_check.py $PWD fork-F16=8474 fork-Q4=8475     2.34s user 1.47s system 6% cpu 54.480 total

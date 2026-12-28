@@ -223,7 +223,7 @@ export function Search() {
   )
 }
 
-/** What Crowl read out of the words, so that nobody wonders. */
+/** What Crowler read out of the words, so that nobody wonders. */
 function Remarks({ of, guessed }: { of: Remark[]; guessed: [string, string][] }) {
   return (
     <div className="remarks">
@@ -285,7 +285,7 @@ function Alone({ title, back }: { title: string; back: () => void }) {
     <div className="blank">
       <Eyes size={64} />
       <h3>Nothing is like “{title}”</h3>
-      <p>{s?.model.state === 'missing' ? 'Crowl is still getting ready, and looked only for the words they share. Soon it also finds what says the same in other words, and pictures that look alike.' : 'Nothing else here comes near it.'}</p>
+      <p>{s?.model.state === 'missing' ? 'Crowler is still getting ready, and looked only for the words they share. Soon it also finds what says the same in other words, and pictures that look alike.' : 'Nothing else here comes near it.'}</p>
       <div className="row2"><button type="button" className="btn p" onClick={back}>Back to the search</button></div>
     </div>
   )
@@ -296,14 +296,14 @@ function Nothing({ text, error, narrowed, widen, ask }: { text: string; error: s
   if (error) return <div className="blank"><Eyes size={64} /><h3>The search did not work</h3><p>{error}</p></div>
   if (!s?.items) {
     return s?.reading
-      ? <div className="blank"><Eyes size={64} /><h3>Crowl is having its first look around</h3><p>What it finds shows up here as it goes.</p></div>
-      : <div className="blank"><Eyes size={64} /><h3>There is nothing to search yet</h3><p>Choose folders, apps and accounts, and Crowl reads them.</p><button type="button" className="btn p" onClick={() => void app.settings('sources')}>Choose what to search</button></div>
+      ? <div className="blank"><Eyes size={64} /><h3>Crowler is having its first look around</h3><p>What it finds shows up here as it goes.</p></div>
+      : <div className="blank"><Eyes size={64} /><h3>There is nothing to search yet</h3><p>Choose folders, apps and accounts, and Crowler reads them.</p><button type="button" className="btn p" onClick={() => void app.settings('sources')}>Choose what to search</button></div>
   }
   return (
     <div className="blank">
       <Eyes size={64} />
       <h3>{text ? `Nothing found for “${text}”` : 'Nothing here'}</h3>
-      <p>{narrowed ? 'You are only looking in a part of your things.' : 'Try fewer words, or say it another way: Crowl also finds what means the same.'}</p>
+      <p>{narrowed ? 'You are only looking in a part of your things.' : 'Try fewer words, or say it another way: Crowler also finds what means the same.'}</p>
       <div className="row2">
         {narrowed && <button type="button" className="btn p" onClick={widen}>Look everywhere</button>}
         {text && c?.llm.on && <button type="button" className="btn" onClick={ask}>Ask it as a question <kbd>{keys(keyOf('ask'))}</kbd></button>}
@@ -348,10 +348,10 @@ function Foot({ mode, n, took, half, picks, note, answered }: { mode: Mode; n: n
   )
 }
 
-/** What there is to say of Crowl itself: that it was updated, or that a new version waits for the user. */
+/** What there is to say of Crowler itself: that it was updated, or that a new version waits for the user. */
 function useNewer(): string {
   const u = update.use(), resting = away.use(), [now, setNow] = useState('')
   useEffect(() => { if (!resting) app.about().then(a => setNow(a.news ? a.version : ''), () => {}) }, [resting])
-  if (now) return `Crowl was updated to ${now}. See what changed`
+  if (now) return `Crowler was updated to ${now}. See what changed`
   return u?.new && !u.alone && (u.ready || u.stuck) ? `Version ${u.new.version} is ${u.ready ? 'ready' : 'out'}` : ''
 }

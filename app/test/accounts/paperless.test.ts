@@ -27,7 +27,7 @@ function made() {
     if (path === 'custom_fields/') return all([{ id: 1, name: 'Sum', data_type: 'monetary' }, { id: 2, name: 'State', data_type: 'select', extra_data: { select_options: [{ id: 'a', label: 'Open' }, { id: 'b', label: 'Paid' }] } }, { id: 3, name: 'See', data_type: 'documentlink' }])
     if (path === 'documents/') {
       const after = Date.parse(q.get('modified__gt') ?? '1970-01-01'), l = world.docs.filter(d => Date.parse(d.modified) > after), n = Number(q.get('page') ?? 1)
-      // Paperless gives its own idea of its address here, which Crowl does not follow
+      // Paperless gives its own idea of its address here, which Crowler does not follow
       return { count: l.length, next: l.length > n * 2 ? 'http://localhost:8000/api/documents/?page=2' : null, results: l.slice(n * 2 - 2, n * 2) }
     }
     const id = Number(/^documents\/(\d+)\/download\/$/.exec(path)?.[1])

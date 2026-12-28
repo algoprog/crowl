@@ -1,6 +1,6 @@
 # Files
 
-Crowl reads the folders you choose and finds what is in your files: their words, their pictures, the words in those
+Crowler reads the folders you choose and finds what is in your files: their words, their pictures, the words in those
 pictures, and the moments of your videos. Everything stays on this computer. Reading a file never changes it, and
 nothing in a file is run.
 
@@ -30,7 +30,7 @@ nothing in a file is run.
 
 The text of documents is kept as Markdown, with its headings, lists and tables. So a long document is cut where a part of
 it begins, a row of a table keeps the names of its columns, and the preview shows both as they were. In a PDF, where
-nothing says what is a heading or a table, Crowl sees it from where the letters stand and how large they are. Words split
+nothing says what is a heading or a table, Crowler sees it from where the letters stand and how large they are. Words split
 at the end of a line are put together again, in scans too.
 
 Pictures found inside documents and mails are kept in the index as small copies. Pictures that are files of their own,
@@ -42,9 +42,9 @@ A file with a wrong or missing ending is recognised by what is in it.
 
 ## Found by name only
 
-- Files protected with a password, and files too damaged to read. Crowl says so in the list of problems.
+- Files protected with a password, and files too damaged to read. Crowler says so in the list of problems.
 - Files larger than the limit in the settings (200 MB at first). For sound and video there is no such limit.
-- Files that are only in iCloud, OneDrive or another cloud. Crowl never downloads them.
+- Files that are only in iCloud, OneDrive or another cloud. Crowler never downloads them.
 - Private keys, such as the ones for servers.
 
 ## How much of one file
@@ -59,10 +59,10 @@ Reading stops at these limits, so that one file cannot hold up the rest. What wa
 
 ## Files that could do harm
 
-Documents and pictures are opened in a small process apart from Crowl. A file that is damaged, or made to do harm,
+Documents and pictures are opened in a small process apart from Crowler. A file that is damaged, or made to do harm,
 costs no more than that process, and the next file is read by a new one. On a Mac the process also gives up all but
 reading before it opens its first file: it has no network, changes no file and starts no program. If macOS does not
-let it into a folder that Crowl itself may read, Crowl hands it the contents of the file. On Windows and Linux it
+let it into a folder that Crowler itself may read, Crowler hands it the contents of the file. On Windows and Linux it
 still has the rights of your account. There, pictures are opened by readers written in Rust, for which a damaged file
 is no more than an error.
 
@@ -88,13 +88,13 @@ plugged in, what was found in it before stays.
 
 ## Room on your disk
 
-While less than 1 GB is free on the disk, Crowl takes in nothing new. The settings say so beside what it was reading. What
+While less than 1 GB is free on the disk, Crowler takes in nothing new. The settings say so beside what it was reading. What
 it has is searched as always, and it goes on by itself once there is room again. In the settings file,
 `indexing.keep_free_mb` is how much it leaves free, in megabytes.
 
 ## By words, and by what it is about
 
-Everything is found by its words as soon as it was read. Crowl also learns what a thing is about, or what a
+Everything is found by its words as soon as it was read. Crowler also learns what a thing is about, or what a
 picture shows, so that you find it in other words. That takes far longer, so it is kept for what is worth it: documents,
 mails, notes, web pages, pictures. Source code, logs and long tables of data are left to their words at first. You choose
 in the settings, under Index and privacy, or in the file (`indexing.learn`).
@@ -104,7 +104,7 @@ Where there are very many files, most of them are code, packages and data, so on
 
 ## Pages as pictures
 
-A scan or a chart says little as text, so Crowl can also look at pages as pictures. In the settings (`indexing`):
+A scan or a chart says little as text, so Crowler can also look at pages as pictures. In the settings (`indexing`):
 
 - `pages_as_pictures`: `auto` looks at scans, slides, and pages with a figure: a picture, a chart or a drawing that takes
   at least a fourteenth of the page. Tables, formulas, coloured boxes and a logo on every page do not count. `all` looks
@@ -114,7 +114,7 @@ A scan or a chart says little as text, so Crowl can also look at pages as pictur
 ## Scans and the words in pictures
 
 Pages without text of their own, photos of pages, screenshots and charts are read by a small, fast model on your
-computer. On a Mac that is the system's own. On Windows and Linux Crowl brings one along, of 6 MB, which knows the
+computer. On a Mac that is the system's own. On Windows and Linux Crowler brings one along, of 6 MB, which knows the
 languages of Europe that are written in Latin letters, and simplified Chinese. For other scripts it asks Windows' reader,
 or [Tesseract](https://tesseract-ocr.github.io) where that is installed. Handwriting is read poorly.
 
@@ -122,7 +122,7 @@ or [Tesseract](https://tesseract-ocr.github.io) where that is installed. Handwri
 
 ## Videos
 
-Crowl looks through a video in a few seconds, however long it is, and keeps the moments that show what is in it: one of
+Crowler looks through a video in a few seconds, however long it is, and keeps the moments that show what is in it: one of
 each scene, none that looks like another, and every slide or screen. Each is found by what it shows, by the words in it,
 and by the name and date of the video. A result says at what time it is, and the preview shows all of them.
 

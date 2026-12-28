@@ -88,7 +88,7 @@ test('goes on after it was stopped', async () => {
 
 test('says so when Microsoft has closed this way, and when the form has changed', async () => {
   const a = box(), s = new Shelf()
-  await assert.rejects(s.read(outlookWork, async (url, init) => (url.includes('/messages?') ? Response.json({ value: [{ Id: 'x', Subject: 'secret' }] }) : a.fetch(url, init)), { window: a.window }), /^Error: Outlook answered in a form Crowl does not know \(where mail goes on\)\./)
+  await assert.rejects(s.read(outlookWork, async (url, init) => (url.includes('/messages?') ? Response.json({ value: [{ Id: 'x', Subject: 'secret' }] }) : a.fetch(url, init)), { window: a.window }), /^Error: Outlook answered in a form Crowler does not know \(where mail goes on\)\./)
   a.world.closed = true
   await assert.rejects(s.read(outlookWork, a.fetch, { window: a.window }), /Microsoft has closed the way/)
 })

@@ -3,18 +3,18 @@ import type { Asked, Config, Patch, Status, Told, Update } from '@shared/types'
 
 declare global {
   interface Window {
-    crowl: { ask(name: string, ...a: unknown[]): Promise<unknown>; told(on: (t: Told) => void): () => void; platform: NodeJS.Platform; glass: boolean; pathOf(f: File): string }
+    crowler: { ask(name: string, ...a: unknown[]): Promise<unknown>; told(on: (t: Told) => void): () => void; platform: NodeJS.Platform; glass: boolean; pathOf(f: File): string }
   }
 }
 
 /** What the app itself does for a window: open, copy, sign in. */
 export const app = new Proxy({} as Asked, {
   // what goes wrong comes in the app's own words, without what Electron puts before them
-  get: (_t, name: string) => (...a: unknown[]) => window.crowl.ask(name, ...a).catch(e => { throw new Error(wrong(e).replace(/^Error invoking remote method '\w+': (\w*Error: )?/, '')) }),
+  get: (_t, name: string) => (...a: unknown[]) => window.crowler.ask(name, ...a).catch(e => { throw new Error(wrong(e).replace(/^Error invoking remote method '\w+': (\w*Error: )?/, '')) }),
 })
-export const mac = window.crowl.platform === 'darwin'
+export const mac = window.crowler.platform === 'darwin'
 /** Some Linux desktops give no app a key of its own, and say nothing about it. */
-export const KEYS_HINT = window.crowl.platform === 'linux' ? 'If nothing happens, choose keys for the command “crowl” in the settings of your desktop' : undefined
+export const KEYS_HINT = window.crowler.platform === 'linux' ? 'If nothing happens, choose keys for the command “crowler” in the settings of your desktop' : undefined
 
 /** Asks the engine. What goes wrong is thrown in its words. */
 export async function api<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
@@ -85,7 +85,7 @@ const hears = new Set<(t: Told) => void>()
 export function useTold(on: (t: Told) => void): void {
   useEffect(() => { hears.add(on); return () => { hears.delete(on) } }, [on])
 }
-window.crowl.told(t => {
+window.crowler.told(t => {
   if (search && (t.what === 'shown' || t.what === 'hidden')) rest(t.what === 'hidden')
   if (t.what === 'settings' && !under) config.set(t.value)
   if (t.what === 'status') take(status, t.value)
@@ -122,8 +122,8 @@ export function useLook(): void {
     const r = document.documentElement, l = c.look
     const accent = /^#[0-9a-f]{6}$/i.test(l.accent) ? l.accent : '#f5b83d'
     r.dataset.rows = l.rows
-    r.dataset.os = window.crowl.platform
-    r.dataset.glass = window.crowl.glass ? 'yes' : 'no'
+    r.dataset.os = window.crowler.platform
+    r.dataset.glass = window.crowler.glass ? 'yes' : 'no'
     r.style.setProperty('--amber', accent)
     r.style.setProperty('--accfg', light(accent) ? '#221803' : '#ffffff')
     r.style.setProperty('--scale', String(Math.min(2, Math.max(0.7, l.scale))))

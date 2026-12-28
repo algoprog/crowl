@@ -139,10 +139,10 @@ export function signIn(o: { name: string; start: string; profile: string; hosts?
       try {
         const who = await o.who(new Web(through(s), 100, undefined, hidden))
         if (who) await end(who)
-        else if (asked) say({ said: 'Crowl does not see yet that you are signed in.' })
+        else if (asked) say({ said: 'Crowler does not see yet that you are signed in.' })
       } catch (e) {
         // while pages still change this means little; when the user asks, it says what is wrong
-        if (asked) say({ said: e instanceof Error && !(e instanceof SignedOut) ? e.message : 'Crowl does not see yet that you are signed in.' })
+        if (asked) say({ said: e instanceof Error && !(e instanceof SignedOut) ? e.message : 'Crowler does not see yet that you are signed in.' })
       } finally {
         busy = false
         hidden.close()
@@ -156,7 +156,7 @@ export function signIn(o: { name: string; start: string; profile: string; hosts?
     w.on('close', () => { if (open?.w === w) open = null; for (const x of windows) if (!x.isDestroyed()) x.close() })
     w.on('closed', () => { void end(null); giveBack() })
     w.once('ready-to-show', () => { w.show(); w.focus(); c.focus() })
-    void w.loadURL('crowl://app/signin.html')
+    void w.loadURL('crowler://app/signin.html')
     void c.loadURL(o.start).catch(() => {})
   })
 }

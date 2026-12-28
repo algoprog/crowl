@@ -69,7 +69,7 @@ function acme() {
     assert.ok(method === 'GET' || (method === 'POST' && (path === 'search' || (what === 'data_sources' && then === 'query'))), `${method} ${path}`)
     const refuse = world.refuse[`${what}/${name}${then ? `/${then}` : ''}`] ?? world.refuse[what!]
     if (refuse) return Response.json({ object: 'error', status: refuse, code: 'made_up', message: name }, { status: refuse, headers: refuse === 529 ? { 'retry-after': '0.001' } : {} })
-    if (path === 'users/me') return { object: 'user', id: no('bot'), type: 'bot', name: 'Crowl', bot: { owner: { type: 'user', user: { ...user('ana'), name: 'Ana Li' } }, workspace_name: world.workspace, workspace_id: no('space') } }
+    if (path === 'users/me') return { object: 'user', id: no('bot'), type: 'bot', name: 'Crowler', bot: { owner: { type: 'user', user: { ...user('ana'), name: 'Ana Li' } }, workspace_name: world.workspace, workspace_id: no('space') } }
     if (path === 'search') {
       const { filter, sort, start_cursor, page_size } = json as { filter?: { in_trash?: boolean }; sort: { timestamp: string; direction: string }; start_cursor?: string; page_size: number }
       assert.deepEqual([sort.timestamp, page_size], ['last_edited_time', 100])
@@ -233,18 +233,18 @@ test('says what could not be read, and never what is in it', async () => {
   later(s)
   await read(s, a)
   assert.deepEqual([names(a, [...s.items.keys()]), s.done], [EVERYTHING, 'part'])
-  assert.deepEqual(s.warnings.sort(), ['A page in Notion could not be read: api.notion.com refused a request (error 400).', 'Notion did not let Crowl read comments.', 'The rows of a database in Notion could not be listed.'])
+  assert.deepEqual(s.warnings.sort(), ['A page in Notion could not be read: api.notion.com refused a request (error 400).', 'Notion did not let Crowler read comments.', 'The rows of a database in Notion could not be listed.'])
 
   // Notion has too much to do: that is not the fault of a page, and it is read the next time
   a.world.refuse = { pages: 529 }
   await read(s, a)
-  assert.deepEqual([s.warnings, s.done, JSON.parse(s.cursor).at.todo], [['Notion is very busy just now. Crowl goes on later.'], 'part', [no('Tern')]])
+  assert.deepEqual([s.warnings, s.done, JSON.parse(s.cursor).at.todo], [['Notion is very busy just now. Crowler goes on later.'], 'part', [no('Tern')]])
   a.world.refuse = {}
   await read(s, a)
   assert.ok(s.put.includes(no('Tern')))
 
   await assert.rejects(s.read(notion, a.fetch, { key: 'ended' }), /sign-in has ended/)
-  await assert.rejects(s.read(notion, async (url, init) => (url.endsWith('/search') ? Response.json({ found: 'a secret' }) : a.fetch(url, init)), { key }), /^Error: Notion answered in a form Crowl does not know \(a list\)/)
+  await assert.rejects(s.read(notion, async (url, init) => (url.endsWith('/search') ? Response.json({ found: 'a secret' }) : a.fetch(url, init)), { key }), /^Error: Notion answered in a form Crowler does not know \(a list\)/)
 })
 
 test('turns Notion’s kind of Markdown into plain words', () => {

@@ -21,7 +21,7 @@ async function* list(w: Work<Cursor>, which: Record<string, string>): AsyncGener
 export const miniflux = reader<Cursor>({
   id: 'miniflux', name: 'Miniflux', about: 'The articles you have read or starred, with their text', home: 'https://miniflux.app', colour: '#3366cc', version: 1, pause: 200,
   key: {
-    steps: ['In Miniflux open “Settings”, then “API Keys”.', 'Press “Create a new API key”, name it Crowl and save it.', 'Copy the key and paste it here with the address you open Miniflux with.'],
+    steps: ['In Miniflux open “Settings”, then “API Keys”.', 'Press “Create a new API key”, name it Crowler and save it.', 'Copy the key and paste it here with the address you open Miniflux with.'],
     label: 'API key', server: 'https://news.example.org',
   },
   async who(web, key, { server }) {

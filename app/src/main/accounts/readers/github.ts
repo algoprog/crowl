@@ -43,9 +43,9 @@ const signIn = (web: Web, key: string) => web.sign(/^api\.github\.com$/, { autho
 
 async function ask<T>(web: Web, query: string, variables: object = {}, warn?: (s: string) => void): Promise<T> {
   const a = await web.json<{ data: T | null; errors?: { type?: string; message: string }[] }>(API, { body: { query, variables } })
-  if (a.errors?.some(e => e.type === 'RATE_LIMITED')) throw new Later('GitHub asks for a longer pause. Crowl goes on later.')
+  if (a.errors?.some(e => e.type === 'RATE_LIMITED')) throw new Later('GitHub asks for a longer pause. Crowler goes on later.')
   if (a.errors?.some(e => /SAML|single sign-on/i.test(e.message))) warn?.('An organisation wants this key approved for its single sign-on first: on GitHub, open the key and choose “Configure SSO”.')
-  if (!a.data) throw new Error('GitHub did not understand Crowl’s question. A newer version of Crowl may help.')
+  if (!a.data) throw new Error('GitHub did not understand Crowler’s question. A newer version of Crowler may help.')
   return a.data
 }
 
@@ -62,8 +62,8 @@ const some = <T>(all: T[], n: number) => Array.from({ length: Math.ceil(all.leng
 export const github = reader<Cursor>({
   id: 'github', name: 'GitHub', about: 'Issues, pull requests, discussions, your repositories, stars and gists', home: 'https://github.com', colour: '#24292f', version: 1, pause: 400,
   key: {
-    steps: ['Open the page below and sign in. The boxes Crowl needs are ticked already.', 'Choose how long the key should work, and press “Generate token”.', 'Copy the key, which starts with ghp_, and paste it here.'],
-    link: 'https://github.com/settings/tokens/new?description=Crowl&scopes=repo,read:org,read:discussion,gist',
+    steps: ['Open the page below and sign in. The boxes Crowler needs are ticked already.', 'Choose how long the key should work, and press “Generate token”.', 'Copy the key, which starts with ghp_, and paste it here.'],
+    link: 'https://github.com/settings/tokens/new?description=Crowler&scopes=repo,read:org,read:discussion,gist',
   },
   async who(web, key) {
     signIn(web, key)

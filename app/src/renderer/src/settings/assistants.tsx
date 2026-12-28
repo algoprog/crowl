@@ -34,14 +34,14 @@ export function Assistants() {
   }
   const { command, args } = all.start
   const line = [command, ...args].map(w => (/\s/.test(w) ? `"${w}"` : w)).join(' ')
-  const file = `{\n  "mcpServers": {\n    "crowl": { "command": ${JSON.stringify(command)}, "args": [${args.map(a => JSON.stringify(a)).join(', ')}] }\n  }\n}`
+  const file = `{\n  "mcpServers": {\n    "crowler": { "command": ${JSON.stringify(command)}, "args": [${args.map(a => JSON.stringify(a)).join(', ')}] }\n  }\n}`
   return (
     <>
-      <Group hint="Assistants such as Claude and Codex can use Crowl to find things on this computer and in your accounts. They can search, read what they find, and look at its pictures. They change none of your things.">
-        <Row name="Let AI assistants search with Crowl" hint="What an assistant reads here goes to whoever runs its model, as with everything you show it"><Toggle on={on} set={on => void set({ assistants: { on } })} label="Let AI assistants search with Crowl" /></Row>
+      <Group hint="Assistants such as Claude and Codex can use Crowler to find things on this computer and in your accounts. They can search, read what they find, and look at its pictures. They change none of your things.">
+        <Row name="Let AI assistants search with Crowler" hint="What an assistant reads here goes to whoever runs its model, as with everything you show it"><Toggle on={on} set={on => void set({ assistants: { on } })} label="Let AI assistants search with Crowler" /></Row>
         <Row name="Let them set up collections" hint="Ask one to put a folder or a website into a collection, and it does. It may also change and remove collections, but none of your files" dim={!on}><Toggle on={collections} set={collections => void set({ assistants: { collections } })} label="Let them set up collections" disabled={!on} /></Row>
       </Group>
-      <Group title="On this computer" hint={all.here.length > 0 && 'Connecting adds Crowl to the tools in an assistant’s settings, and changes nothing else there.'}>
+      <Group title="On this computer" hint={all.here.length > 0 && 'Connecting adds Crowler to the tools in an assistant’s settings, and changes nothing else there.'}>
         {all.here.map(a => (
           <Row key={a.id} name={a.name} dim={a.state !== 'connected'} face={<Icon source={a.id} kind="session" size={30} />} hint={<Stands a={a} fresh={fresh.includes(a.id)} open={on} />}>
             {a.state === 'connected'
@@ -49,12 +49,12 @@ export function Assistants() {
               : a.state !== 'unreadable' && <button type="button" className="btn" disabled={busy !== ''} aria-label={`Connect ${a.name}`} onClick={() => hook(a, 'connect')}>{busy === a.id ? 'Connecting…' : 'Connect'}</button>}
           </Row>
         ))}
-        {!all.here.length && <p className="none">None was found that Crowl can connect by itself. Any other can be connected by hand, as it says below.</p>}
+        {!all.here.length && <p className="none">None was found that Crowler can connect by itself. Any other can be connected by hand, as it says below.</p>}
       </Group>
-      <Group title="What they may find" hint="Mail and messages are closed to them at first. Other people write those, and what they write could try to give your assistant orders. An assistant that may run programs on this computer can open your files without Crowl, too.">
+      <Group title="What they may find" hint="Mail and messages are closed to them at first. Other people write those, and what they write could try to give your assistant orders. An assistant that may run programs on this computer can open your files without Crowler, too.">
         <div className="pad"><Each label="What they may find" of={TABS.map(t => t[1])} on={n => find[tabOf(n)] !== false} turn={(n, on) => void set({ assistants: { find: { [tabOf(n)]: on } } })} /></div>
       </Group>
-      <Group title="What they asked for lately" hint="Only you see this. It is gone when Crowl ends.">
+      <Group title="What they asked for lately" hint="Only you see this. It is gone when Crowler ends.">
         {all.asked.length > 0 ? <ul className="asked">{all.asked.map((a, i) => <li key={`${a.at} ${i}`}><span><b>{a.who}</b> {(DID[a.tool] ?? (() => a.tool))(a.what, a.found)}</span><small>{ago(a.at)}</small></li>)}</ul> : <p className="none">Nothing yet.</p>}
       </Group>
       <Group title="Any other assistant" hint="Most can use tools that speak MCP. Add one with this command, or put the text below into its file.">
@@ -68,10 +68,10 @@ export function Assistants() {
 /** How one stands, and what is next. */
 function Stands({ a, fresh, open }: { a: Assistant; fresh: boolean; open: boolean }): ReactNode {
   if (a.state === 'unreadable') return <span className="bad"><Glyph of="warn" size={13} /> Its settings in {a.file} cannot be read: {a.error}</span>
-  if (a.state === 'other') return <>It starts a Crowl from somewhere else. Connect it again to use this one.</>
+  if (a.state === 'other') return <>It starts a Crowler from somewhere else. Connect it again to use this one.</>
   if (a.state === 'ready') return <>Not connected</>
   if (!open) return <span className="wait">Connected, but assistants are switched off above</span>
-  return fresh ? <>Connected. Start it anew, then ask it for something of yours, such as “find my lease with Crowl”.</> : <>Connected</>
+  return fresh ? <>Connected. Start it anew, then ask it for something of yours, such as “find my lease with Crowler”.</> : <>Connected</>
 }
 
 /** Words to take along to another program. */

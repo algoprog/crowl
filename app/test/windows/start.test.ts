@@ -8,23 +8,23 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { Driven } from '../drive'
-import { Crowl, press, until, wait } from './kit'
+import { Crowler, press, until, wait } from './kit'
 
 const files = { 'crane plan.md': 'The crane stands on the west pier.\n' }
-const shown = (c: Crowl) => c.noted.filter(n => n[0] === 'show').map(n => n[1])
-const kept = <T>(c: Crowl, file: string) => JSON.parse(readFileSync(join(c.at, 'data', file), 'utf8')) as T
+const shown = (c: Crowler) => c.noted.filter(n => n[0] === 'show').map(n => n[1])
+const kept = <T>(c: Crowler, file: string) => JSON.parse(readFileSync(join(c.at, 'data', file), 'utf8')) as T
 
 test('the first steps go on where they were, and later a start opens the search', async () => {
-  const env = { CROWL_QUIET: '' }, c = await Crowl.start({ files, env })
+  const env = { CROWLER_QUIET: '' }, c = await Crowler.start({ files, env })
   try {
     let p = await c.page('settings.html')
     await p.until('document.querySelector(".welcome .hello")')
     await press(p, 'Go on')
-    await p.until('/What should Crowl search/.test(document.body.innerText)')
+    await p.until('/What should Crowler search/.test(document.body.innerText)')
     // some permissions only count for a program that is started again
     await c.again({ env })
     p = await c.page('settings.html')
-    await p.until('/What should Crowl search/.test(document.body.innerText)')
+    await p.until('/What should Crowler search/.test(document.body.innerText)')
     await until('the window', async () => shown(c).length)
     assert.deepEqual(shown(c), ['settings.html#welcome/1'])
     await press(p, 'Go on')
@@ -49,7 +49,7 @@ test('the first steps go on where they were, and later a start opens the search'
 })
 
 test('on a Mac the app before has the keys again when the last window is gone', { skip: process.platform !== 'darwin' }, async () => {
-  const c = await Crowl.start({ files })
+  const c = await Crowler.start({ files })
   try {
     // the window may be gone before it has answered
     const close = async () => { const p = await c.page('settings.html'); await p.run('setTimeout(() => window.close())').catch(() => {}) }
@@ -57,21 +57,21 @@ test('on a Mac the app before has the keys again when the last window is gone', 
     await c.settings('apps')
     await until('the settings', async () => front().length)
     await close()
-    await until('Crowl to go', async () => front().length === 2)
+    await until('Crowler to go', async () => front().length === 2)
     // called again it is there again, and Settings closed for the search leave the keys to that
     await c.settings('files')
     await until('the settings again', async () => front().length === 4)
-    await c.search.run('window.crowl.ask("search")')
+    await c.search.run('window.crowler.ask("search")')
     await until('the search', async () => front().length === 5)
     await wait(300)
-    await c.search.run('window.crowl.ask("hide")')
-    await until('Crowl to go again', async () => front().length === 6)
+    await c.search.run('window.crowler.ask("hide")')
+    await until('Crowler to go again', async () => front().length === 6)
     assert.deepEqual(front(), ['show settings.html#apps', 'gone', 'back', 'show settings.html#files', 'show index.html', 'gone'])
   } finally { await c.end() }
 })
 
 test('an engine that falls is started again, and the search goes on', async () => {
-  const c = await Crowl.start({ files })
+  const c = await Crowler.start({ files })
   try {
     await until('the file', async () => (await c.find('crane')).length === 1)
     const pid = () => kept<{ pid: number }>(c, 'engine.json').pid, before = pid()
@@ -98,18 +98,18 @@ test('what is due when it starts waits until the sign-ins are there', async () =
   })
   await new Promise<void>(go => s.listen(0, '127.0.0.1', go))
   const start = [`http://127.0.0.1:${(s.address() as AddressInfo).port}/`]
-  const c = await Crowl.start({ settings: { sites: [{ id: 'lamp', name: 'Lamp', start, signed_in: 'site:lamp' }], accounts: [{ id: 'one', service: 'nothing', name: 'One' }] } })
+  const c = await Crowler.start({ settings: { sites: [{ id: 'lamp', name: 'Lamp', start, signed_in: 'site:lamp' }], accounts: [{ id: 'one', service: 'nothing', name: 'One' }] } })
   try {
     await until('the page', async () => (await c.find('ada wren')).length === 1)
     // a site ends a sign-in that comes back from another browser, and shows a stranger something else
-    assert.deepEqual(asked.filter(a => !a.includes(' Mozilla/5.0 ') || /crowl/i.test(a)), [])
+    assert.deepEqual(asked.filter(a => !a.includes(' Mozilla/5.0 ') || /crowler/i.test(a)), [])
     const error = await until('the account', async () => (await c.api<{ id: string; error: string }[]>('/v1/sources')).find(x => x.id === 'nothing:one')?.error)
-    assert.equal(error, 'This version of Crowl does not read “nothing”.')
+    assert.equal(error, 'This version of Crowler does not read “nothing”.')
   } finally { await c.end(); s.close(); s.closeAllConnections() }
 })
 
 test('a window shows what it got, and asks again for what it did not get', async () => {
-  const c = await Crowl.start({ files })
+  const c = await Crowler.start({ files })
   try {
     const p = await c.settings('files')
     await p.send('Page.enable')
@@ -135,10 +135,10 @@ function under(pid: number): { pid: number; what: string }[] {
   for (let i = 0; i < out.length; i++) out.push(...all.filter(p => p.of === out[i]!.pid))
   return out
 }
-const pages = (c: Crowl) => under(c.pid).filter(p => p.what.includes('--type=renderer'))
+const pages = (c: Crowler) => under(c.pid).filter(p => p.what.includes('--type=renderer'))
 
 test('a page that falls is opened again', { skip: process.platform === 'win32' }, async () => {
-  const c = await Crowl.start({ files })
+  const c = await Crowler.start({ files })
   try {
     await until('the file', async () => (await c.find('crane')).length === 1)
     for (const p of pages(c)) process.kill(p.pid, 'SIGKILL')
@@ -150,7 +150,7 @@ test('a page that falls is opened again', { skip: process.platform === 'win32' }
 })
 
 test('it ends even when its pages and its engine are ended with it, as at a logout', { skip: process.platform === 'win32' }, async () => {
-  const c = await Crowl.start({ files })
+  const c = await Crowler.start({ files })
   try {
     await c.settings('look')
     const all = under(c.pid)
@@ -161,14 +161,14 @@ test('it ends even when its pages and its engine are ended with it, as at a logo
 })
 
 test('settings that cannot be read are said in a box, and when they are mended it starts', async () => {
-  const at = mkdtempSync(join(tmpdir(), 'crowl-test-')), file = join(at, 'settings.json')
+  const at = mkdtempSync(join(tmpdir(), 'crowler-test-')), file = join(at, 'settings.json')
   const good = JSON.stringify({ files: { folders: [at], apps: false }, meaning: { with: 'off' }, look: { shortcut: '', wall_shortcut: '' } })
   writeFileSync(file, good.replace(',', ''))
-  let c = new Driven(at, { CROWL_SAYS: 'Show its folder' })
+  let c = new Driven(at, { CROWLER_SAYS: 'Show its folder' })
   const boxes = () => c.noted.filter(n => n[0] === 'box')
   try {
     await until('the box', async () => boxes().length)
-    assert.equal(boxes()[0]![1], 'Crowl could not start')
+    assert.equal(boxes()[0]![1], 'Crowler could not start')
     assert.match(boxes()[0]![2]!, /settings\.json is not valid: .* at line 1 column \d+$/)
     // it goes on trying, and does not say the same thing twice
     await wait(3000)
@@ -178,18 +178,18 @@ test('settings that cannot be read are said in a box, and when they are mended i
     await c.end()
 
     writeFileSync(file, '{')
-    c = new Driven(at, { CROWL_SAYS: 'Try again,Quit' })
+    c = new Driven(at, { CROWLER_SAYS: 'Try again,Quit' })
     assert.ok(await c.gone(20_000), 'it still runs')
     assert.equal(boxes().length, 2)
   } finally { await c.end(); rmSync(at, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) }
 })
 
 test('a damaged index is made anew, and that is said', async () => {
-  const c = await Crowl.start({ files, settings: { look: { close_on_blur: false, shortcut: 'Nope+Nope', wall_shortcut: '' } } })
+  const c = await Crowler.start({ files, settings: { look: { close_on_blur: false, shortcut: 'Nope+Nope', wall_shortcut: '' } } })
   const told = () => c.search.run<string>('document.querySelector(".foot .bad")?.innerText ?? ""')
   /** Damages the part of the index that holds these words, or its beginning. */
   const spoil = (words: string) => () => {
-    const file = join(c.at, 'data/index/crowl.db'), db = new DatabaseSync(file)
+    const file = join(c.at, 'data/index/crowler.db'), db = new DatabaseSync(file)
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
     db.close()
     const b = readFileSync(file), at = words ? b.indexOf(words) : 0
@@ -206,23 +206,23 @@ test('a damaged index is made anew, and that is said', async () => {
     for (const words of ['', 'west pier']) {
       await c.again({ between: spoil(words) })
       if (words) await c.search.run(`fetch('/v1/search', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"text":"crane"}' }).then(r => r.text())`)
-      await until('the word of it', async () => (await told()).startsWith('Crowl’s index was damaged and is being made anew.'))
+      await until('the word of it', async () => (await told()).startsWith('Crowler’s index was damaged and is being made anew.'))
       await until('the file again', async () => (await c.find('crane')).length === 1)
     }
   } finally { await c.end() }
 })
 
 test('after an update it says so once, and shows what changed', async () => {
-  const c = await Crowl.start({ files })
+  const c = await Crowler.start({ files })
   try {
     // while it is put away nothing on it changes
-    const foot = async () => { await c.search.run('window.crowl.ask("search")'); await wait(300); return c.search.run<string>('document.querySelector(".foot").innerText') }, version = await c.search.run<string>('window.crowl.ask("about").then(a => a.version)')
-    // the first Crowl on this computer is no news
+    const foot = async () => { await c.search.run('window.crowler.ask("search")'); await wait(300); return c.search.run<string>('document.querySelector(".foot").innerText') }, version = await c.search.run<string>('window.crowler.ask("about").then(a => a.version)')
+    // the first Crowler on this computer is no news
     assert.equal(kept<{ version: string }>(c, 'window.json').version, version)
     assert.doesNotMatch(await foot(), /updated/)
     await c.again({ between: () => writeFileSync(join(c.at, 'data/window.json'), JSON.stringify({ welcomed: true, version: '0.0.1' })) })
-    assert.ok((await foot()).includes(`Crowl was updated to ${version}. See what changed`))
-    await press(c.search, 'Crowl was updated')
+    assert.ok((await foot()).includes(`Crowler was updated to ${version}. See what changed`))
+    await press(c.search, 'Crowler was updated')
     const p = await c.page('settings.html')
     await p.until(`document.querySelector(".in.about")?.innerText.includes("What changed in ${version}") && document.querySelectorAll(".notes .point b").length > 2`)
     assert.ok(await p.run('[...document.querySelectorAll(".notes p")].every(l => l.scrollHeight <= l.clientHeight + 1 && l.scrollWidth <= l.clientWidth + 1)'), 'each line has the room it needs')
@@ -234,9 +234,9 @@ test('after an update it says so once, and shows what changed', async () => {
 
 test('a newer version is told of, with what is new in it', async () => {
   let notes = '', asked = 0
-  const s = createServer((q, r) => { asked++; if (!notes) { r.writeHead(404).end(); return } assert.equal(q.url, '/latest/download/crowl.json'); r.end(JSON.stringify({ version: '9.0.0', notes, files: [] })) })
+  const s = createServer((q, r) => { asked++; if (!notes) { r.writeHead(404).end(); return } assert.equal(q.url, '/latest/download/crowler.json'); r.end(JSON.stringify({ version: '9.0.0', notes, files: [] })) })
   await new Promise<void>(go => s.listen(0, '127.0.0.1', go))
-  const c = await Crowl.start({ files, env: { CROWL_UPDATES: `http://127.0.0.1:${(s.address() as AddressInfo).port}` } })
+  const c = await Crowler.start({ files, env: { CROWLER_UPDATES: `http://127.0.0.1:${(s.address() as AddressInfo).port}` } })
   try {
     const p = await c.settings('about')
     await p.until('/has not looked yet/.test(document.querySelector(".in").innerText)')
@@ -249,14 +249,14 @@ test('a newer version is told of, with what is new in it', async () => {
     // one that is being written cannot take in the published one
     await p.until('/Version 9.0.0 is out/.test(document.querySelector(".in").innerText)')
     const said = await p.run<string>('document.querySelector(".in").innerText')
-    assert.match(said, /This copy of Crowl was not installed, so it cannot update itself/)
+    assert.match(said, /This copy of Crowler was not installed, so it cannot update itself/)
     assert.match(said, /Finds more\. Also boats\./)
     assert.doesNotMatch(said, /by hand/)
     await press(p, 'Open its page')
-    await until('its page', async () => c.noted.some(n => n[0] === 'address' && n[1] === 'https://github.com/algoprog/crowl/releases/latest'))
+    await until('its page', async () => c.noted.some(n => n[0] === 'address' && n[1] === 'https://github.com/algoprog/crowler/releases/latest'))
     await press(p, 'Update by itself')
     await until('the setting', async () => kept<{ updates?: { automatic: boolean } }>(c, 'settings.json').updates?.automatic === false)
-    await c.search.run('window.crowl.ask("search")')
+    await c.search.run('window.crowler.ask("search")')
     await c.search.until('/Version 9.0.0 is out/.test(document.querySelector(".foot").innerText)')
   } finally { await c.end(); s.close() }
 })

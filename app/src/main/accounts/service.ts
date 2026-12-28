@@ -97,7 +97,7 @@ export interface Reader {
     /** Its terms let no program read an account, not even one's own. The user hears that before signing in. */
     forbids?: boolean
   }
-  /** Or read with a key the user makes for Crowl: the steps to get one, and the page where. */
+  /** Or read with a key the user makes for Crowler: the steps to get one, and the page where. */
   key?: {
     steps: string[]
     link?: string

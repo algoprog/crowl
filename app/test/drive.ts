@@ -18,8 +18,8 @@ export class Driven {
     for (const k of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'COPILOT_HOME']) delete env[k]
     for (const k of ['APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) mkdirSync(env[k]!, { recursive: true })
     // the packed app, when one is named, or the one being written
-    const packed = process.env.CROWL_APP, bin = packed ?? (process.platform === 'darwin' ? join(root, 'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron') : join(root, 'node_modules/electron/dist/electron'))
-    this.#p = spawn(bin, [...(packed ? [] : ['-r', join(import.meta.dirname, 'still.cjs'), root]), '--remote-debugging-port=0', '--remote-allow-origins=*', ...args], { env: { ...env, CROWL_DATA: data, CROWL_QUIET: '1', CROWL_KEYS: 'here', ...more }, stdio: ['ignore', 'pipe', 'pipe'] })
+    const packed = process.env.CROWLER_APP, bin = packed ?? (process.platform === 'darwin' ? join(root, 'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron') : join(root, 'node_modules/electron/dist/electron'))
+    this.#p = spawn(bin, [...(packed ? [] : ['-r', join(import.meta.dirname, 'still.cjs'), root]), '--remote-debugging-port=0', '--remote-allow-origins=*', ...args], { env: { ...env, CROWLER_DATA: data, CROWLER_QUIET: '1', CROWLER_KEYS: 'here', ...more }, stdio: ['ignore', 'pipe', 'pipe'] })
     for (const o of [this.#p.stdout, this.#p.stderr]) o?.on('data', d => { this.said += d })
   }
 
@@ -52,7 +52,7 @@ export class Driven {
   /** Tells it to end, and holds it to that: it must do so by itself, and nothing unexpected may have happened in it. */
   async end(): Promise<void> {
     this.#p.kill('SIGTERM')
-    if (!await this.gone()) { this.#p.kill('SIGKILL'); throw new Error('Crowl did not end when it was told to.') }
+    if (!await this.gone()) { this.#p.kill('SIGKILL'); throw new Error('Crowler did not end when it was told to.') }
     const bad = /^unexpected: .*$/m.exec(this.said)
     if (bad) throw new Error(this.said.slice(bad.index, bad.index + 1500))
   }

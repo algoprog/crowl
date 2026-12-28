@@ -78,7 +78,7 @@ test('goes on where it was stopped, and keeps to what the user wants', async () 
 
 test('says which part has changed its form, and never empties the shelf for it', async () => {
   const a = acme(), s = new Shelf(), but = (what: string, v: unknown) => async (url: string, init: Parameters<typeof a.fetch>[1]) => (url.endsWith(what) ? Response.json(v) : a.fetch(url, init))
-  await assert.rejects(s.read(notionWindow, but('search', { found: ['secret'] }), { window: a.window }), /^Error: Notion answered in a form Crowl does not know \(search\)\./)
+  await assert.rejects(s.read(notionWindow, but('search', { found: ['secret'] }), { window: a.window }), /^Error: Notion answered in a form Crowler does not know \(search\)\./)
   await assert.rejects(s.read(notionWindow, but('getSpaces', {}), { window: a.window }), /\(workspaces\)/)
   await s.read(notionWindow, a.fetch, { window: a.window })
   later(s)

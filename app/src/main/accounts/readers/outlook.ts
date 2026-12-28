@@ -86,7 +86,7 @@ function outlook(o: { id: string; name: string; about: string; start: string; ho
       const { w, tell } = lenient(all, 'Outlook'), l = new Line(w.web, o.app)
       await l.enter()
       const c: Cursor = w.cursor ?? { folders: {}, not: [], events: [] }
-      if (!await l.ask('?$select=Id', '', [410])) throw new Error('Microsoft has closed the way in which Crowl reads Outlook. A newer version of Crowl may know another one.')
+      if (!await l.ask('?$select=Id', '', [410])) throw new Error('Microsoft has closed the way in which Crowler reads Outlook. A newer version of Crowler may know another one.')
 
       const every = await folders(l, c)
       let bad = 0, why: Refused | undefined

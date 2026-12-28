@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline'
 import { app } from 'electron'
 import { patience } from './again'
 
-const NAME = process.platform === 'win32' ? 'crowl-engine.exe' : 'crowl-engine'
+const NAME = process.platform === 'win32' ? 'crowler-engine.exe' : 'crowler-engine'
 
 /** The engine: a program of its own that keeps the index and answers. It starts with the app and ends with it. */
 export class Engine {
@@ -29,9 +29,9 @@ export class Engine {
   }
 
   static path(): string {
-    // an installed Crowl runs the engine it came with and no other: it may read what the system lets only Crowl read
+    // an installed Crowler runs the engine it came with and no other: it may read what the system lets only Crowler read
     if (app.isPackaged) return join(process.resourcesPath, 'engine', NAME)
-    if (process.env.CROWL_ENGINE) return process.env.CROWL_ENGINE
+    if (process.env.CROWLER_ENGINE) return process.env.CROWLER_ENGINE
     // the one built last: packing leaves another beside the one being worked on
     const built = ['debug', 'release'].map(k => resolve(app.getAppPath(), '../target', k, NAME)).filter(p => existsSync(p))
     return built.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0] ?? NAME
@@ -40,7 +40,7 @@ export class Engine {
   start(): void {
     let said = ''
     // it looks for new versions of the app it belongs to, but not for one that is being written or tested
-    const looks = process.env.CROWL_UPDATES || app.isPackaged && !process.env.CROWL_QUIET
+    const looks = process.env.CROWLER_UPDATES || app.isPackaged && !process.env.CROWLER_QUIET
     const c = spawn(Engine.path(), ['--data', this.data, 'serve', '--with-parent', '--with-windows', ...(looks ? ['--app', app.getVersion()] : []), ...(this.waiting() ? ['--waiting'] : [])], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
     this.#child = c
     c.stderr.on('data', d => { said = (said + d).slice(-2000); if (!app.isPackaged) process.stderr.write(d) })

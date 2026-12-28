@@ -1,4 +1,4 @@
-"""Draws Crowl's icons: the eyes in the menu bar, and the app's own. Run it after changing them: python3 tools/icons/make.py"""
+"""Draws Crowler's icons: the eyes in the menu bar, and the app's own. Run it after changing them: python3 tools/icons/make.py"""
 import pathlib
 from PIL import Image, ImageDraw, ImageFilter
 

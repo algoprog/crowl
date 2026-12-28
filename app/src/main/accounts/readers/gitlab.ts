@@ -47,8 +47,8 @@ export const QUERIES = {
 
 async function ask<T>(web: Web, server: string, query: string, variables: object = {}): Promise<T> {
   const a = await web.json<{ data?: T | null; errors?: { message: string }[] }>(`${server}/api/graphql`, { body: { query, variables } })
-  if (!a.data && a.errors?.some(e => /rate limit|too many/i.test(e.message))) throw new Later('GitLab asks for a longer pause. Crowl goes on later.')
-  if (!a.data) throw new Error('GitLab did not understand Crowl’s question. A newer version of Crowl may help.')
+  if (!a.data && a.errors?.some(e => /rate limit|too many/i.test(e.message))) throw new Later('GitLab asks for a longer pause. Crowler goes on later.')
+  if (!a.data) throw new Error('GitLab did not understand Crowler’s question. A newer version of Crowler may help.')
   return a.data
 }
 
@@ -66,8 +66,8 @@ export const gitlab = reader<Cursor>({
   // on gitlab.com a free account may ask 5000 times an hour and 100 times a minute, the user's own programs included
   id: 'gitlab', name: 'GitLab', about: 'Issues, merge requests, projects, wikis, snippets and stars', home: 'https://gitlab.com', colour: '#e24329', version: 1, pause: 1000,
   key: {
-    steps: ['Open the page below and sign in. On a server of your own: your picture, “Edit profile”, “Access”, “Personal access tokens”.', 'Press “Generate token” (choose “Legacy token” if it asks), name it Crowl and tick only “read_api”.', 'Choose how long the key should work, press “Generate token”, copy the key and paste it here.'],
-    link: 'https://gitlab.com/-/user_settings/personal_access_tokens?name=Crowl&scopes=read_api', server: 'gitlab.example.org', usual: 'gitlab.com',
+    steps: ['Open the page below and sign in. On a server of your own: your picture, “Edit profile”, “Access”, “Personal access tokens”.', 'Press “Generate token” (choose “Legacy token” if it asks), name it Crowler and tick only “read_api”.', 'Choose how long the key should work, press “Generate token”, copy the key and paste it here.'],
+    link: 'https://gitlab.com/-/user_settings/personal_access_tokens?name=Crowler&scopes=read_api', server: 'gitlab.example.org', usual: 'gitlab.com',
   },
   async who(web, key, { server }) {
     web.sign(only(server), { authorization: `Bearer ${key}` })

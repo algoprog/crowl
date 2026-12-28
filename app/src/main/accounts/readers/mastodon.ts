@@ -21,7 +21,7 @@ export const mastodon = reader<Cursor>({
   // 300 questions in five minutes
   id: 'mastodon', name: 'Mastodon', about: 'Your posts, bookmarks and favourites, and posts that mention you, with their pictures', home: 'https://joinmastodon.org', colour: '#6364ff', version: 1, pause: 1100,
   key: {
-    steps: ['In Mastodon, open “Preferences”, then “Development”, and press “New application”.', 'Name it Crowl. Under “Scopes” tick only “read”, untick what else is ticked, and press “Submit”.', 'Click on Crowl in the list, copy “Your access token”, and paste it here.'],
+    steps: ['In Mastodon, open “Preferences”, then “Development”, and press “New application”.', 'Name it Crowler. Under “Scopes” tick only “read”, untick what else is ticked, and press “Submit”.', 'Click on Crowler in the list, copy “Your access token”, and paste it here.'],
     label: 'Access token', server: 'https://mastodon.social',
   },
   async who(web, key, { server }) {

@@ -12,7 +12,7 @@ const signIn = (web: Web, server: string, key: string) => web.sign(only(server),
 export const linkding = reader<Cursor>({
   id: 'linkding', name: 'Linkding', about: 'Bookmarks with their descriptions, notes and tags, the archived ones too', home: 'https://linkding.link', colour: '#5856e0', version: 1, pause: 150,
   key: {
-    steps: ['In Linkding open “Settings”, then “Integrations”.', 'Under “REST API” press “Create API token”, name it Crowl, and copy the token, which is shown only once.', 'Paste it here with the address you open Linkding with.'],
+    steps: ['In Linkding open “Settings”, then “Integrations”.', 'Under “REST API” press “Create API token”, name it Crowler, and copy the token, which is shown only once.', 'Paste it here with the address you open Linkding with.'],
     label: 'API token', server: 'https://links.example.org',
   },
   async who(web, key, { server }) {

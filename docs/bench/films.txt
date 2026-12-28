@@ -1,5 +1,5 @@
-Finding the key moments of films: cargo run --release -p crowl-files --example moments -- FOLDER FILM...
-Mac with an M2 Pro (10 cores), 26 December 2026, with macOS' own decoder, through the helper that opens files apart from Crowl.
+Finding the key moments of films: cargo run --release -p crowler-files --example moments -- FOLDER FILM...
+Mac with an M2 Pro (10 cores), 26 December 2026, with macOS' own decoder, through the helper that opens files apart from Crowler.
 Other programs kept most of the cores busy meanwhile. Three runs each, the files in memory; two of the last two.
 
 Night of the Living Dead, 1:35:52, 320 x 240      100 moments in 2.2, 2.8 and 3.0 s (6.2 s when first read from the disk)

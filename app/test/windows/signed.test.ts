@@ -4,7 +4,7 @@ import type { Asked } from '../accounts/kit'
 import { kept } from '../accounts/worlds/microsoft'
 import { acme as notion, no } from '../accounts/worlds/notion-window'
 import { acme as teams } from '../accounts/worlds/teams'
-import { Crowl, html, press, standIn, until, wait } from './kit'
+import { Crowler, html, press, standIn, until, wait } from './kit'
 
 // Three ways a service keeps its sign-in: in its page (Teams), in cookies (Notion), and in cookies that only count
 // for its own page (ChatGPT). One app for all, as each start shows on the screen.
@@ -22,7 +22,7 @@ test('services are read with what their window keeps, and their apps are not ope
     const at = q.url.pathname, host = q.url.host
     asked.push(`${q.method} ${host}${at}`)
     if (at === '/robots.txt') return new Response('User-agent: *\n')
-    // Crowl looks for the icon of its tile there. It opens no page for that.
+    // Crowler looks for the icon of its tile there. It opens no page for that.
     if (at === '/') return html('')
     if (at === '/favicon.ico') return undefined
     if (at === '/v2/') return host === 'teams.microsoft.com' ? new Response('', { status: 302, headers: { location: 'https://teams.cloud.microsoft/v2/' } }) : button(signs)
@@ -45,7 +45,7 @@ test('services are read with what their window keeps, and their apps are not ope
     }
     strange.push(host)
   })
-  const c = await Crowl.start({ args: s.args })
+  const c = await Crowler.start({ args: s.args })
   try {
     const p = await c.settings('accounts')
     for (const [name, start, id] of [['Microsoft Teams', 'teams.cloud.microsoft/v2/', 'teams'], ['Notion, without a key', 'app.notion.com/login', 'notion-window'], ['ChatGPT', 'chatgpt.com/auth/login', 'chatgpt']] as const) {

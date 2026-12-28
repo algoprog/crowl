@@ -127,7 +127,7 @@ export interface Source {
   skipped: number
 }
 
-/** Another app on this computer that has Crowl search its own things. */
+/** Another app on this computer that has Crowler search its own things. */
 export interface Guest { id: string; name: string; on: boolean; added: number; used: number; items: number; learning: boolean; size: number }
 
 export interface Fetching { running: boolean; done: number; all: number; file: string; error: string }
@@ -140,28 +140,28 @@ export interface Status {
   waiting: { vectors: number; words: number }
   reading: boolean
   hold: 'ending' | 'paused' | 'battery' | null
-  /** What search by meaning needs. Crowl fetches it by itself. */
+  /** What search by meaning needs. Crowler fetches it by itself. */
   model: { state: 'off' | 'missing' | 'resting' | 'loading' | 'ready' | 'failed'; error: string; download: Fetching }
   size: { texts: number; words: number; vectors: number; pictures: number }
   settings_file: string
   app: boolean
 }
 
-/** An AI assistant on this computer. `other`: what it has for Crowl starts something else. */
+/** An AI assistant on this computer. `other`: what it has for Crowler starts something else. */
 export interface Assistant { id: string; name: string; /** Its settings. */ file: string; state: 'connected' | 'ready' | 'other' | 'unreadable'; error: string }
 export interface Assistants {
   here: Assistant[]
-  /** What one starts to talk with Crowl. */
+  /** What one starts to talk with Crowler. */
   start: { command: string; args: string[] }
   /** The last things they asked for, the newest first. */
   asked: { at: number; who: string; tool: string; what: string; found: number | null }[]
 }
 
-/** How it stands with new versions of Crowl. */
+/** How it stands with new versions of Crowler. */
 export interface Update {
   /** The version that runs. */
   version: string
-  /** Why this Crowl cannot update itself; empty when it can. */
+  /** Why this Crowler cannot update itself; empty when it can. */
   stuck: string
   new: { version: string; notes: string; size: number } | null
   looking: boolean
@@ -175,7 +175,7 @@ export interface Update {
   ready: boolean
   /** The system will ask for a password. */
   asks: boolean
-  /** It goes in by itself, while nobody uses Crowl. */
+  /** It goes in by itself, while nobody uses Crowler. */
   alone: boolean
   /** How the last update went. */
   outcome: { from: string; to: string; at: number; error: string } | null
@@ -310,10 +310,10 @@ export interface Bridge {
   services(): Service[]
   openSettingsFile(): void
   showData(): void
-  /** Shows the licences of Crowl and of all the work of others in it. */
+  /** Shows the licences of Crowler and of all the work of others in it. */
   licences(): void
   relaunch(): void
-  /** Ends Crowl, puts the new version in place, and opens it. */
+  /** Ends Crowler, puts the new version in place, and opens it. */
   renew(): void
   quit(): void
   shortcutWorks(keys: string): boolean
@@ -328,7 +328,7 @@ export interface Bridge {
   /** The first steps are done. */
   welcomed(): void
 }
-/** An online service Crowl can read. */
+/** An online service Crowler can read. */
 export interface Service {
   id: string
   name: string

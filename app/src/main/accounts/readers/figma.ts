@@ -27,8 +27,8 @@ export const figma = reader<Cursor>({
   id: 'figma', name: 'Figma', about: 'Files of your teams: their names, texts and comments, and pictures of their frames', home: 'https://www.figma.com', colour: '#a259ff', version: 1, pause: 3000,
   key: {
     steps: [
-      'Open the page below, or in Figma click your picture and open “Settings”, “Security”. Under “Personal access tokens” press “Generate new token”.', 'Name it Crowl, and tick to read: current user, file content, file metadata, comments and folders. Press “Generate token” and paste it here.',
-      'Then open your team in Figma, copy the address of that page, and paste it here too. You can add more teams, folders or single files, with a space between. Figma does not tell Crowl by itself which ones you have.',
+      'Open the page below, or in Figma click your picture and open “Settings”, “Security”. Under “Personal access tokens” press “Generate new token”.', 'Name it Crowler, and tick to read: current user, file content, file metadata, comments and folders. Press “Generate token” and paste it here.',
+      'Then open your team in Figma, copy the address of that page, and paste it here too. You can add more teams, folders or single files, with a space between. Figma does not tell Crowler by itself which ones you have.',
     ],
     link: 'https://www.figma.com/settings', label: 'Token', address: 'https://www.figma.com/files/team/1234/Boats', called: 'Teams, folders or files',
   },
@@ -78,7 +78,7 @@ export const figma = reader<Cursor>({
     } catch (e) {
       if (!(e instanceof Later)) throw e
       c.wait = now + DAY / 2
-      w.warn('Figma lets this account read only a few files at a time. Crowl goes on with them later.')
+      w.warn('Figma lets this account read only a few files at a time. Crowler goes on with them later.')
       await w.keep(c)
     }
     return complete && !w.stopped ? 'whole' : 'part'

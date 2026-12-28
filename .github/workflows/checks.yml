@@ -64,7 +64,7 @@ jobs:
         shell: pwsh
         run: |
           Install-WindowsFeature Server-Media-Foundation
-          'CROWL_PLAYER=1' >> $env:GITHUB_ENV
+          'CROWLER_PLAYER=1' >> $env:GITHUB_ENV
       - name: What reads PDFs and the words in pictures, for the tests
         run: node app/parts.ts
       # all hints at once, not only those for the first part that has some
@@ -75,9 +75,9 @@ jobs:
           ! grep -E '^(warning|error)' "$RUNNER_TEMP/hints.txt"
       - if: ${{ !cancelled() }}
         run: cargo test --workspace --locked --no-fail-fast
-      # what Crowl downloads is still where it looks for it
+      # what Crowler downloads is still where it looks for it
       - if: ${{ !cancelled() && runner.os == 'Linux' }}
-        run: cargo test -p crowl-engine -p crowl-crawl --locked -- --ignored is_where
+        run: cargo test -p crowler-engine -p crowler-crawl --locked -- --ignored is_where
 
   app:
     needs: systems

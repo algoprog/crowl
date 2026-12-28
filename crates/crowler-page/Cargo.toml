@@ -1,0 +1,18 @@
+[package]
+name = "crowler-page"
+description = "Makes clean Markdown of web pages: the main text without menus and notices, its tables, code, dates and pictures"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.23"
+crowler-core.workspace = true
+ego-tree = "0.11"
+jiff = "0.2"
+scraper = { version = "0.29", default-features = false }
+serde_json.workspace = true
+url = "2"

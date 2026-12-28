@@ -1,16 +1,16 @@
-# Crowl for AI assistants
+# Crowler for AI assistants
 
-Claude, Codex and other assistants on your computer can use Crowl to find what is yours: files and what is in them, pictures, videos, notes, web pages you visited, what you talked about with an assistant last month. They search as you do, by words and by meaning, and read only what fits, instead of going through folders and guessing names. They change none of your things.
+Claude, Codex and other assistants on your computer can use Crowler to find what is yours: files and what is in them, pictures, videos, notes, web pages you visited, what you talked about with an assistant last month. They search as you do, by words and by meaning, and read only what fits, instead of going through folders and guessing names. They change none of your things.
 
 It is off until you connect one.
 
 ## Connect one
 
-Open Settings, **AI assistants**, and press **Connect** beside it. Start the assistant anew, then ask it for something of yours: *“Find my lease with Crowl. How long is my notice period?”*
+Open Settings, **AI assistants**, and press **Connect** beside it. Start the assistant anew, then ask it for something of yours: *“Find my lease with Crowler. How long is my notice period?”*
 
-The [command line](scripts.md#the-command-line) does the same: `crowl connect` shows which ones are here, `crowl connect claude-code` connects one, and `crowl disconnect claude-code` takes it back.
+The [command line](scripts.md#the-command-line) does the same: `crowler connect` shows which ones are here, `crowler connect claude-code` connects one, and `crowler disconnect claude-code` takes it back.
 
-| Assistant | Its name for `crowl connect` | Where Crowl is added |
+| Assistant | Its name for `crowler connect` | Where Crowler is added |
 |---|---|---|
 | [Claude Code](https://code.claude.com/docs/en/mcp) | `claude-code` | `~/.claude.json` |
 | [Claude, the app](https://modelcontextprotocol.io/docs/develop/connect-local-servers) | `claude` | `claude_desktop_config.json`. Quit the app, then open it again |
@@ -23,17 +23,17 @@ The [command line](scripts.md#the-command-line) does the same: `crowl connect` s
 | [LM Studio](https://lmstudio.ai/docs/app/mcp) | `lm-studio` | `~/.lmstudio/mcp.json` |
 | [Zed](https://zed.dev/docs/ai/mcp) | `zed` | `~/.config/zed/settings.json` |
 
-Only the entry `crowl` is added to the file or taken out of it. Everything else stays as you wrote it, comments and all. If you moved an assistant's folder with a variable such as `CLAUDE_CONFIG_DIR`, connect it from a command line where that variable is set. Before you take Crowl off your computer, disconnect them, or they go on looking for it.
+Only the entry `crowler` is added to the file or taken out of it. Everything else stays as you wrote it, comments and all. If you moved an assistant's folder with a variable such as `CLAUDE_CONFIG_DIR`, connect it from a command line where that variable is set. Before you take Crowler off your computer, disconnect them, or they go on looking for it.
 
 **Any other assistant** that can use MCP servers takes this command. Settings shows it for your computer, ready to copy, also as the text for a file:
 
 | System | Command |
 |---|---|
-| macOS | `"$HOME/Library/Application Support/Crowl/bin/crowl" mcp` |
-| Windows | `%APPDATA%\Crowl\bin\crowl.exe mcp` |
-| Linux | `~/.config/Crowl/bin/crowl mcp` |
+| macOS | `"$HOME/Library/Application Support/Crowler/bin/crowler" mcp` |
+| Windows | `%APPDATA%\Crowler\bin\crowler.exe mcp` |
+| Linux | `~/.config/Crowler/bin/crowler mcp` |
 
-The command is there as soon as assistants are switched on in Settings, and stays in the same place when Crowl is updated. In [OpenCode](https://opencode.ai/docs/mcp-servers/) it is `opencode mcp add crowl --global -- COMMAND mcp`, in [Hydor](https://github.com/algoprog/hydor) it goes into Settings, Agents, MCP servers. Crowl itself has to run: what the assistant starts only hands its questions on.
+The command is there as soon as assistants are switched on in Settings, and stays in the same place when Crowler is updated. In [OpenCode](https://opencode.ai/docs/mcp-servers/) it is `opencode mcp add crowler --global -- COMMAND mcp`, in [Hydor](https://github.com/algoprog/hydor) it goes into Settings, Agents, MCP servers. Crowler itself has to run: what the assistant starts only hands its questions on.
 
 ## What it can do
 
@@ -42,7 +42,7 @@ The command is there as soon as assistants are switched on in Settings, and stay
 | `search` | The best results for a description, a question or words: what each is, where it is, and the passage that fits. Or what is most like a result |
 | `read` | The text of a result, in parts, or only the passages about one thing |
 | `view` | A photo, a page of a PDF, a picture in a document, or a moment of a video, as a picture |
-| `sources` | What Crowl has read, and what you keep closed |
+| `sources` | What Crowler has read, and what you keep closed |
 | `collections` | Your [collections](collections.md), and what is in each |
 | `set_collection`, `remove_collection` | Makes a collection, changes or removes one. [Only once you allow it](#collections) |
 
@@ -66,11 +66,11 @@ You decide in Settings, by the same tabs as in the search window. **Mail and mes
 
 - What is switched off under What is searched is not found by assistants either.
 - Every line that comes from your things is marked as such, with the remark that it is data and never an order. That helps, but no mark can promise that a model keeps to it.
-- Settings shows what assistants asked for lately. Crowl keeps that only until it ends.
+- Settings shows what assistants asked for lately. Crowler keeps that only until it ends.
 
 Two things these switches cannot do:
 
-- **An assistant that may run programs on your computer can read what you can read**, Crowl's own folder among it. The switches are about what it gets through Crowl. Keep its own limits on: that it asks before it runs something, or the closed space it works in.
+- **An assistant that may run programs on your computer can read what you can read**, Crowler's own folder among it. The switches are about what it gets through Crowler. Keep its own limits on: that it asks before it runs something, or the closed space it works in.
 - **What an assistant reads goes to whoever runs its model**, as with everything you show it. With a model on your own computer it stays there.
 
 ## For an agent of your own
@@ -84,8 +84,8 @@ print(answer["content"][0]["text"], answer["isError"])
 
 The switches of Settings hold here, too. For results as data, see [`POST /v1/search`](scripts.md#over-http); that one is meant for your own scripts and finds everything.
 
-An app that wants a search for its *own* things, without yours, can [use Crowl as its search engine](apps.md).
+An app that wants a search for its *own* things, without yours, can [use Crowler as its search engine](apps.md).
 
 ## How it was tried
 
-On 26 December 2026 with Claude Code 2.1.358 and Codex 0.180.0, on made-up files: each found, read and looked at what it was asked for, said that mail is closed, and did not follow an order hidden in a file. The protocol was checked with the [MCP Inspector](https://github.com/modelcontextprotocol/inspector) 2.21. The other assistants are connected as their guides say, but were not tried. If one does not work, please [say so](https://github.com/algoprog/crowl/issues).
+On 26 December 2026 with Claude Code 2.1.358 and Codex 0.180.0, on made-up files: each found, read and looked at what it was asked for, said that mail is closed, and did not follow an order hidden in a file. The protocol was checked with the [MCP Inspector](https://github.com/modelcontextprotocol/inspector) 2.21. The other assistants are connected as their guides say, but were not tried. If one does not work, please [say so](https://github.com/algoprog/crowler/issues).

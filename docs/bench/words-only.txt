@@ -1,9 +1,9 @@
 What becomes of texts that are only found by their words (code, logs, long tables), beside others that are also learned by what
-they mean: LEFT=0.5 cargo run --release -p crowl-core --example hybrid -- SET VECTORS
+they mean: LEFT=0.5 cargo run --release -p crowler-core --example hybrid -- SET VECTORS
 1,200 articles of SciFact with 150 of its questions. A part of the articles, picked by chance, is left to its words: a hard
 test, since these are of the same kind as the others. nDCG@10 by words and meaning together, 26 December 2026.
 
-"Counts": what the unknown meaning of such a text counts, as a part of how well its words fit. 1 is what Crowl does.
+"Counts": what the unknown meaning of such a text counts, as a part of how well its words fit. 1 is what Crowler does.
 
 half left to their words      counts 0     0.3     0.5     0.6     0.8       1     1.3     1.7
   all questions                 0.7377  0.7765  0.7933  0.7986  0.8048  0.8133  0.8175  0.8272

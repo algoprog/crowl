@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, before, test } from 'node:test'
 import type { Page } from '../drive'
-import { Crowl, type Hit, fill, press, put, until, wait } from './kit'
+import { Crowler, type Hit, fill, press, put, until, wait } from './kit'
 import { model } from './model'
 
 const files = {
@@ -20,11 +20,11 @@ const files = {
   '../more/WhatsApp Chat with Mia.txt': '14/03/2026, 21:05 - Mia: The lantern is in the shed\n14/03/2026, 21:06 - Robin: Thank you\n',
 }
 const MOD = process.platform === 'darwin' ? 'Meta' : 'Control'
-let c: Crowl, p: Page, llm: Awaited<ReturnType<typeof model>>
+let c: Crowler, p: Page, llm: Awaited<ReturnType<typeof model>>
 
 before(async () => {
   llm = await model(last => (last.includes('clear sky') ? 'Blue' : JSON.stringify({ about: 'Something about the harbour.', keywords: last.includes('crane') ? ['lifting gear'] : ['shoreline'], topic: last.includes('crane') ? 'Work' : 'Travel' })))
-  c = await Crowl.start({ files, picks: 'more', args: ['--host-resolver-rules=MAP inner.example 127.0.0.1'] })
+  c = await Crowler.start({ files, picks: 'more', args: ['--host-resolver-rules=MAP inner.example 127.0.0.1'] })
   await until('the files', async () => (await c.find('west pier')).length === 3)
   p = await c.settings('sources')
 })
@@ -112,7 +112,7 @@ test('a collection is made, filled, looked in alone, and removed', async () => {
   const says = (words: string) => p.until(text.replace('%', words))
   assert.equal(await c.search.run('!!document.querySelector(".within")'), false, 'nobody has to choose before there is something to choose')
   await go('Collections')
-  await says('Everything\\s+\\d+ items: all that Crowl keeps')
+  await says('Everything\\s+\\d+ items: all that Crowler keeps')
   await fill(p, 'Name of a new collection', 'Trams')
   await press(p, 'Make it')
   await says('Trams\\s+Nothing in it yet')
@@ -160,9 +160,9 @@ test('a collection is made, filled, looked in alone, and removed', async () => {
 
 test('the whole home folder is one click', async () => {
   // a made-up one: never that of the person who runs this
-  const home = mkdtempSync(join(tmpdir(), 'crowl-home-'))
+  const home = mkdtempSync(join(tmpdir(), 'crowler-home-'))
   for (const [name, text] of [['Boats/oars.txt', 'They hang in the shed.'], ['Library/oars of a program.txt', 'Nothing to see.'], ['code/pyvenv.cfg', ''], ['code/oars.py', 'oars = 2']] as const) { mkdirSync(join(home, dirname(name)), { recursive: true }); writeFileSync(join(home, name), text) }
-  const c = await Crowl.start({ files, env: { HOME: home, USERPROFILE: home } })
+  const c = await Crowler.start({ files, env: { HOME: home, USERPROFILE: home } })
   try {
     const p = await c.settings('files')
     await press(p, 'My whole home folder')
@@ -175,15 +175,15 @@ test('the whole home folder is one click', async () => {
 })
 
 test('an assistant is connected with a click, and is given what is open to it', async () => {
-  const its = join(c.at, 'home/.claude.json'), tools = () => (JSON.parse(readFileSync(its, 'utf8')) as { theme: string; mcpServers?: { crowl?: { command: string; args: string[] } } })
+  const its = join(c.at, 'home/.claude.json'), tools = () => (JSON.parse(readFileSync(its, 'utf8')) as { theme: string; mcpServers?: { crowler?: { command: string; args: string[] } } })
   writeFileSync(its, '{\n  "theme": "dark"\n}\n')
   const ask = (tool: string, w: object) => c.api<{ content: { text: string }[]; isError: boolean }>('/v1/assistants/ask', 'POST', { who: 'claude-code', tool, with: w })
-  assert.match((await ask('search', { query: 'west pier' })).content[0]!.text, /has not let AI assistants into Crowl/)
+  assert.match((await ask('search', { query: 'west pier' })).content[0]!.text, /has not let AI assistants into Crowler/)
   await go('AI assistants')
   await press(p, 'Connect Claude Code')
   await p.until('/Connected. Start it anew/.test(document.querySelector(".in").innerText)')
-  assert.deepEqual([tools().theme, tools().mcpServers?.crowl?.args.slice(0, 1)], ['dark', ['mcp']])
-  assert.ok(existsSync(tools().mcpServers!.crowl!.command))
+  assert.deepEqual([tools().theme, tools().mcpServers?.crowler?.args.slice(0, 1)], ['dark', ['mcp']])
+  assert.ok(existsSync(tools().mcpServers!.crowler!.command))
   await keeps('that they were let in', k => k.assistants?.on === true)
   // what it asks for is seen here
   assert.match((await ask('search', { query: 'west pier', limit: 2 })).content[0]!.text, /> crane plan\.md|> tide table\.txt/)
@@ -198,11 +198,11 @@ test('an assistant is connected with a click, and is given what is open to it', 
   await press(p, 'Let them set up collections')
   await keeps('that they may', k => k.assistants?.collections === true)
   await press(p, 'Copy the command')
-  await until('the command to be copied', async () => c.noted.some(n => n[0] === 'copy' && /crowl(\.exe)?"? mcp/.test(n[1]!)))
+  await until('the command to be copied', async () => c.noted.some(n => n[0] === 'copy' && /crowler(\.exe)?"? mcp/.test(n[1]!)))
   await press(p, 'Disconnect Claude Code')
   await p.until('[...document.querySelectorAll("button")].some(b => b.getAttribute("aria-label") === "Connect Claude Code")')
   assert.deepEqual(tools(), { theme: 'dark', mcpServers: {} })
-  await press(p, 'Let AI assistants search with Crowl')
+  await press(p, 'Let AI assistants search with Crowler')
   await until('it to be closed again', async () => (await ask('sources', {})).isError)
   await nothingWrong()
 })
@@ -217,7 +217,7 @@ test('a downloaded chat is found as a chat, until its folder is taken out', asyn
   await until('it to be out of the search', async () => !(await c.find('lantern')).length)
   await p.until('/1 item kept, but not searched/.test(document.querySelector(".in").innerText)')
   await press(p, 'More about Downloaded data')
-  await press(p, 'Take out of Crowl')
+  await press(p, 'Take out of Crowler')
   await press(p, 'Take out 1 item?')
   await p.until('![...document.querySelectorAll("button")].some(b => b.getAttribute("aria-label") === "More about Downloaded data")')
   await nothingWrong()
@@ -232,13 +232,13 @@ test('what another program hands in is seen, and can be taken out', async () => 
   await p.until('/Plants\\s+1 item, handed in by another program/.test(document.body.innerText)')
   assert.equal(await p.run('document.querySelectorAll("[aria-label=\\"Search Plants\\"]").length'), 0)
   await press(p, 'More about Plants')
-  await press(p, 'Take out of Crowl')
+  await press(p, 'Take out of Crowler')
   await press(p, 'Take out 1 item')
   await p.until('!document.body.innerText.includes("Plants")')
   await until('the fern to go', async () => (await fern()).length === 0)
 })
 
-test('an app that searches with Crowl is seen, and can be shut out and let in again', async () => {
+test('an app that searches with Crowler is seen, and can be shut out and let in again', async () => {
   const at = JSON.parse(readFileSync(join(c.at, 'data/connect.json'), 'utf8')) as { port: number; word: string }
   const ask = async (key: string, method: string, path: string, body?: object) => {
     const r = await fetch(`http://127.0.0.1:${at.port}${path}`, { method, headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, ...(body && { body: JSON.stringify(body) }) })
@@ -246,18 +246,18 @@ test('an app that searches with Crowl is seen, and can be shut out and let in ag
   }
   const connect = () => ask(at.word, 'POST', '/v1/apps/connect', { id: 'garden', name: 'Garden diary' })
   await go('What is searched')
-  assert.equal(await p.run('document.body.innerText.includes("Apps that search with Crowl")'), false)
+  assert.equal(await p.run('document.body.innerText.includes("Apps that search with Crowler")'), false)
   const [, { key }] = await connect()
   await p.until('/Garden diary\\s+0 items, used just now/.test(document.body.innerText)')
   await ask(key, 'POST', '/v1/ingest/entries', { items: [{ id: '1', title: 'Quince', text: 'Pruned in March.' }, { id: '2', title: 'Medlar', text: 'Planted by the wall.' }], done: 'whole' })
   assert.deepEqual((await ask(key, 'POST', '/v1/search', { text: 'quince' }))[1].results.map(h => h.item.title), ['Quince'])
   assert.deepEqual(await c.find('quince'), [])
   await p.until('/Garden diary\\s+2 items, [\\d.]+ .B, used just now/.test(document.body.innerText)')
-  await press(p, 'Let Garden diary search with Crowl')
+  await press(p, 'Let Garden diary search with Crowler')
   await p.until('/Garden diary\\s+Not let in/.test(document.body.innerText)')
   assert.equal((await ask(key, 'POST', '/v1/search', { text: 'quince' }))[0], 401)
   assert.equal((await connect())[0], 403)
-  await press(p, 'Let Garden diary search with Crowl')
+  await press(p, 'Let Garden diary search with Crowler')
   await p.until('/Garden diary\\s+0 items/.test(document.body.innerText)')
   assert.equal((await connect())[0], 200)
   await nothingWrong()
@@ -308,7 +308,7 @@ const named = (label: string) => `document.querySelector('[aria-label="${label}"
 async function click(label: string): Promise<void> { await p.until(named(label)); await p.run(`${named(label)}.click()`) }
 async function addSite(at: string): Promise<void> { await go('Websites'); await fill(p, 'Address of a website', at); await press(p, 'Add', '.add') }
 async function outWithSite(name = '127.0.0.1', word = 'lamp'): Promise<void> {
-  await press(p, 'Take out of Crowl')
+  await press(p, 'Take out of Crowler')
   // the list hears of the pages a moment after the engine has them
   await p.until('[...document.querySelectorAll("button")].some(b => b.innerText.startsWith("Take out it and"))')
   await press(p, 'Take out it and')
@@ -406,9 +406,9 @@ test('a website behind a sign-in is read once the user has signed in', async () 
     await click('More about 127.0.0.1')
     await press(p, 'Sign in…')
     const bar = await c.page('signin.html'), view = await c.page('/login')
-    // it says whose page this is, and the page itself reaches nothing of Crowl or of the computer
+    // it says whose page this is, and the page itself reaches nothing of Crowler or of the computer
     await bar.until('/127\\.0\\.0\\.1/.test(document.querySelector("header")?.innerText)')
-    assert.equal(await view.run('typeof process + typeof require + typeof window.crowl'), 'undefinedundefinedundefined')
+    assert.equal(await view.run('typeof process + typeof require + typeof window.crowler'), 'undefinedundefinedundefined')
     await view.run('document.querySelector("button").click()')
     await view.until('document.querySelector("main")')
     await bar.run('document.querySelector("header button").click()')
@@ -518,7 +518,7 @@ test('the user says what is worth learning', async () => {
   await nothingWrong()
 })
 
-test('how Crowl searches by meaning is its own matter: no page speaks of it', async () => {
+test('how Crowler searches by meaning is its own matter: no page speaks of it', async () => {
   const parts = await p.run<string[]>('[...document.querySelectorAll("nav button")].map(b => b.innerText)')
   assert.ok(parts.length > 10 && !parts.includes('Meaning'), parts.join(', '))
   for (const part of parts) {
@@ -548,13 +548,13 @@ test('the first steps lead through, and stay away afterwards', async () => {
   await p.run('location.hash = "welcome"; location.reload()')
   await p.until('document.querySelector(".welcome .hello")')
   await press(p, 'Go on')
-  await p.until('/What should Crowl search/.test(document.body.innerText)')
+  await p.until('/What should Crowler search/.test(document.body.innerText)')
   await press(p, 'Add a folder')
   await until('the folder', async () => (await c.find('tram')).length === 1)
   await press(p, 'Go on')
   await p.until('/Press these keys/.test(document.body.innerText)')
   await press(p, 'Back')
-  await p.until('/What should Crowl search/.test(document.body.innerText)')
+  await p.until('/What should Crowler search/.test(document.body.innerText)')
   await press(p, 'Go on')
   // the window closes with it
   await press(p, 'Start searching').catch(e => assert.match(String(e), /window is gone/))

@@ -90,7 +90,7 @@ test('says which list went wrong, and nothing of what was there', async () => {
   const w = world()
   w.odd = 'comments'; w.refused = 'upvoted'
   await w.read()
-  assert.deepEqual([w.shelf.warnings, w.shelf.items.size], [['What Reddit lists as “comments” could not be read. Reddit answered in a form Crowl does not know (comments). It may have changed: a newer version of Crowl may help.'], 5])
+  assert.deepEqual([w.shelf.warnings, w.shelf.items.size], [['What Reddit lists as “comments” could not be read. Reddit answered in a form Crowler does not know (comments). It may have changed: a newer version of Crowler may help.'], 5])
   w.guarded = true
   await assert.rejects(w.read(), /Reddit first wants to see that a person is there/)
 })

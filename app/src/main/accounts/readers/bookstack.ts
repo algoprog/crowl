@@ -31,7 +31,7 @@ export const bookstack = reader<Cursor>({
   // 180 questions a minute
   id: 'bookstack', name: 'BookStack', about: 'Pages with their pictures, files, tags and comments, books and chapters', home: 'https://www.bookstackapp.com', colour: '#206ea7', version: 1, pause: 370,
   key: {
-    steps: ['In BookStack click your name, open “My Account” and there “Access & Security”. Under “API Tokens” press “Create Token”. If you do not see it, whoever runs the server has to give your role the right “Access system API”.', 'Name it Crowl, choose a date when it ends, and press “Save”.', 'Copy the “Token ID” and the “Token Secret”, which is shown only once, and paste both here.'],
+    steps: ['In BookStack click your name, open “My Account” and there “Access & Security”. Under “API Tokens” press “Create Token”. If you do not see it, whoever runs the server has to give your role the right “Access system API”.', 'Name it Crowler, choose a date when it ends, and press “Save”.', 'Copy the “Token ID” and the “Token Secret”, which is shown only once, and paste both here.'],
     label: 'Token secret', server: 'https://wiki.example.org', address: '32 letters and digits', called: 'Token ID',
   },
   async who(web, key, { server, address }) {

@@ -7,7 +7,7 @@ import './signin.css'
 
 const state = new Kept<SigningIn | null>(null)
 // heard from the first moment on: the app tells it as soon as this page is there
-window.crowl.told(t => { if (t.what === 'signing-in') state.set(t.value) })
+window.crowler.told(t => { if (t.what === 'signing-in') state.set(t.value) })
 
 /** The bar over a page the user signs in with: where that page really is from, and what to do. */
 function Bar() {

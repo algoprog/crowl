@@ -34,7 +34,7 @@ async function* list<T>(w: W, url: string): AsyncGenerator<T[]> {
 export const gitea = reader<Cursor>({
   id: 'gitea', name: 'Gitea and Forgejo', about: 'Issues, pull requests, wikis, your repositories and stars, also on Codeberg', home: 'https://codeberg.org', colour: '#609926', version: 1, pause: 300,
   key: {
-    steps: ['On your server, open “Settings” and there “Applications”.', 'Under “Generate new token” name it Crowl and choose “All” repositories. Then open “Select permissions”, set “issue”, “repository” and “user” to “Read”, and press “Generate token”.', 'Copy the token, which is shown only once, and paste it here.'],
+    steps: ['On your server, open “Settings” and there “Applications”.', 'Under “Generate new token” name it Crowler and choose “All” repositories. Then open “Select permissions”, set “issue”, “repository” and “user” to “Read”, and press “Generate token”.', 'Copy the token, which is shown only once, and paste it here.'],
     label: 'Access token', server: 'https://codeberg.org',
   },
   async who(web, key, { server }) {

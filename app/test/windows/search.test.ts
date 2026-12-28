@@ -3,7 +3,7 @@ import { rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { model } from './model'
-import { Crowl, picture, press, until, wait } from './kit'
+import { Crowler, picture, press, until, wait } from './kit'
 
 const files = {
   'Harbour/crane plan.md': '# The new crane\n\nThe crane stands on the west pier. Its base needs forty bolts, and Marta orders them in March.\n',
@@ -14,11 +14,11 @@ const files = {
   'Pictures/blue tiles.png': picture(200, 300, [30, 60, 170]),
   'Pictures/green field.png': picture(400, 160, [40, 140, 60]),
 }
-let c: Crowl, llm: Awaited<ReturnType<typeof model>>
+let c: Crowler, llm: Awaited<ReturnType<typeof model>>
 
 before(async () => {
   llm = await model(last => (last.startsWith('Which short questions') ? 'Who orders the bolts?\nWhen does the pier flood?' : last.includes('Last question:') ? 'When are the bolts for the crane ordered?' : 'The base needs **forty bolts** [1].'))
-  c = await Crowl.start({ files, settings: { llm: llm.settings } })
+  c = await Crowler.start({ files, settings: { llm: llm.settings } })
   await until('the files', async () => { const s = await c.api<{ kinds: { image?: number }; reading: boolean; waiting: { words: number } }>('/v1/status'); return s.kinds.image === 3 && !s.reading && s.waiting.words === 0 }, 60_000)
 })
 after(async () => { await c?.end(); llm?.end() })
@@ -48,19 +48,19 @@ test('the keys move, open, and what was opened comes first next time', async () 
 
 test('put away it rests, and shown again it has what came in meanwhile', async () => {
   const s = c.search
-  await s.run('window.crowl.ask("search")')
+  await s.run('window.crowler.ask("search")')
   await c.type('gooseberry', '/Nothing found/.test(document.body.innerText)')
   // what moves as long as there is something to learn
   await s.run(`(() => { const b = document.createElement('div'); b.className = 'busy probe'; b.innerHTML = '<i></i>'; document.body.append(b) })()`)
   const moving = () => s.run<boolean>('document.querySelector(".probe i").getAnimations().some(a => a.playState === "running")')
   assert.ok(await moving())
-  await s.run('window.crowl.ask("hide")')
+  await s.run('window.crowler.ask("hide")')
   await until('it to rest', async () => !(await moving()))
   writeFileSync(join(c.at, 'files/jam.txt'), 'A pound of gooseberries to a pound of sugar.')
   await until('the engine to have it', async () => (await c.find('gooseberry')).length === 1)
   await wait(3500)
   assert.deepEqual(await c.rows(), [])
-  await s.run('window.crowl.ask("search")')
+  await s.run('window.crowler.ask("search")')
   await until('the new file', async () => (await c.rows())[0] === 'jam.txt')
   assert.ok(await moving())
   await s.run('document.querySelector(".probe").remove()')
@@ -131,7 +131,7 @@ test('a result can be looked at, copied, dragged and compared', async () => {
   if (process.platform === 'darwin') {
     await act('quick look')
     await noted('look', 'crane plan.md')
-    // it hears the keys that close it only while Crowl is the app in front
+    // it hears the keys that close it only while Crowler is the app in front
     assert.equal(c.noted[c.noted.findIndex(n => n[0] === 'look') - 1]?.[0], 'in front')
   }
   await drag('.left .row')

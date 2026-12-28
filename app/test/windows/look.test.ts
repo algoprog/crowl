@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { after, before, test } from 'node:test'
-import { Crowl, until } from './kit'
+import { Crowler, until } from './kit'
 
 const ships = `# Ships
 
@@ -20,10 +20,10 @@ harbour list | sort --by length
 \`\`\`
 `
 /** Whether films can be opened here: Linux needs ffmpeg, and some editions of Windows have no player. */
-const plays = process.platform === 'darwin' || (process.platform === 'win32' ? !!process.env.CROWL_PLAYER : (() => { try { execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' }); return true } catch { return false } })())
-let c: Crowl
+const plays = process.platform === 'darwin' || (process.platform === 'win32' ? !!process.env.CROWLER_PLAYER : (() => { try { execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' }); return true } catch { return false } })())
+let c: Crowler
 before(async () => {
-  c = await Crowl.start({ files: { 'Harbour/ships.md': ships, 'Films/Summer in Brest.mp4': readFileSync(new URL('../../../crates/crowl-files/tests/films/harbour.mp4', import.meta.url)) } })
+  c = await Crowler.start({ files: { 'Harbour/ships.md': ships, 'Films/Summer in Brest.mp4': readFileSync(new URL('../../../crates/crowler-files/tests/films/harbour.mp4', import.meta.url)) } })
   await until('the note', async () => (await c.find('Alcyone')).length === 1, 60_000)
 })
 after(async () => { await c?.end() })

@@ -1,5 +1,5 @@
 // Lays out in `bundle/` what goes into the app beside its own pages: the engine, the PDF library, and the licences of
-// all that is in it. Ends when something has a licence that Crowl cannot take in.
+// all that is in it. Ends when something has a licence that Crowler cannot take in.
 //   node bundle.ts [Rust target, such as x86_64-pc-windows-msvc]
 import { execFileSync } from 'node:child_process'
 import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -44,14 +44,14 @@ interface Meta { packages: { id: string; name: string; version: string; license:
 function rust(): Work[] {
   const m = JSON.parse(execFileSync('cargo', ['metadata', '--format-version', '1', '--locked', '--filter-platform', target], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'inherit'] })) as Meta
   const by = new Map(m.packages.map(p => [p.id, p])), nodes = new Map(m.resolve.nodes.map(n => [n.id, n]))
-  const seen = new Set<string>(), left = [m.packages.find(p => p.name === 'crowl-engine')!.id]
+  const seen = new Set<string>(), left = [m.packages.find(p => p.name === 'crowler-engine')!.id]
   for (let id = left.pop(); id; id = left.pop()) {
     if (seen.has(id)) continue
     seen.add(id)
     // what only helps to build is not in the app
     left.push(...nodes.get(id)!.deps.filter(d => d.dep_kinds.some(k => k.kind === null)).map(d => d.pkg))
   }
-  return [...seen].map(id => by.get(id)!).filter(p => !p.name.startsWith('crowl-')).map(p => ({ name: `${p.name} ${p.version}`, licence: p.license ?? '', texts: texts(dirname(p.manifest_path)), by: p.authors.map(a => a.replace(/\s*<.*>/, '')).join(', ') }))
+  return [...seen].map(id => by.get(id)!).filter(p => !p.name.startsWith('crowler-')).map(p => ({ name: `${p.name} ${p.version}`, licence: p.license ?? '', texts: texts(dirname(p.manifest_path)), by: p.authors.map(a => a.replace(/\s*<.*>/, '')).join(', ') }))
 }
 /** What the pages are built with; the rest of `node_modules` only builds. */
 const web = (): Work[] => ['react', 'react-dom', 'scheduler'].map(n => {
@@ -85,8 +85,8 @@ mkdirSync(join(to, 'engine'), { recursive: true })
 mkdirSync(join(to, 'licences'))
 // Microsoft's runtime goes into the engine: a new Windows comes without it
 const env = target.endsWith('-msvc') ? { ...process.env, RUSTFLAGS: `${process.env.RUSTFLAGS ?? ''} -C target-feature=+crt-static`.trim(), LLAMA_STATIC_CRT: '1', CMAKE_MSVC_RUNTIME_LIBRARY: 'MultiThreaded' } : process.env
-execFileSync('cargo', ['build', '--release', '--locked', '-p', 'crowl-engine', ...(target === here ? [] : ['--target', target])], { cwd: root, stdio: 'inherit', env })
-const engine = target.includes('windows') ? 'crowl-engine.exe' : 'crowl-engine'
+execFileSync('cargo', ['build', '--release', '--locked', '-p', 'crowler-engine', ...(target === here ? [] : ['--target', target])], { cwd: root, stdio: 'inherit', env })
+const engine = target.includes('windows') ? 'crowler-engine.exe' : 'crowler-engine'
 cpSync(join(root, 'target', target === here ? '' : target, 'release', engine), join(to, 'engine', engine))
 const needed = needs(readFileSync(join(to, 'engine', engine)))
 
@@ -94,15 +94,15 @@ const all: Work[] = [...rust(), ...web(), { name: 'pdfium', licence: 'BSD-3-Clau
 if (await letters(target, join(to, 'engine', 'letters'))) all.push({ name: 'PP-OCRv6 (tiny)', licence: 'Apache-2.0', texts: [], by: 'the PaddlePaddle authors' })
 all.sort((a, b) => a.name.localeCompare(b.name))
 const bad = all.filter(w => !fits(w.licence))
-if (bad.length) throw new Error(`These do not fit Crowl’s licence, or say nothing of theirs:\n${bad.map(w => `  ${w.name}: ${w.licence || 'none'}`).join('\n')}`)
+if (bad.length) throw new Error(`These do not fit Crowler’s licence, or say nothing of theirs:\n${bad.map(w => `  ${w.name}: ${w.licence || 'none'}`).join('\n')}`)
 // the same text is printed once, under all that come with it
 const by = new Map<string, string[]>()
 for (const w of all) for (const t of new Set(w.texts)) by.set(t, [...(by.get(t) ?? []), w.name])
-writeFileSync(join(to, 'licences', 'Others in Crowl.txt'), [
-  'Crowl is built on the work of many others. This is what is in it, and under which licence.',
+writeFileSync(join(to, 'licences', 'Others in Crowler.txt'), [
+  'Crowler is built on the work of many others. This is what is in it, and under which licence.',
   all.map(w => `${w.name}: ${w.licence}${w.texts.length ? '' : ` (comes without its text: the usual one holds, copyright ${w.by || 'its authors'})`}`).join('\n'),
-  'Not in Crowl, but downloaded by it when it first starts: jina-embeddings-v5.1-omni-nano, by Jina AI, with which it searches by meaning. It is for non-commercial use, under CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/).',
+  'Not in Crowler, but downloaded by it when it first starts: jina-embeddings-v5.1-omni-nano, by Jina AI, with which it searches by meaning. It is for non-commercial use, under CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/).',
   ...[...by].map(([t, of]) => `${'='.repeat(100)}\n${of.join(', ')}\n${'='.repeat(100)}\n\n${t}`),
 ].join('\n\n') + '\n')
-for (const f of ['LICENSE', 'NOTICE']) cpSync(join(root, f), join(to, 'licences', f === 'LICENSE' ? 'Crowl.txt' : 'Crowl, more terms.txt'))
+for (const f of ['LICENSE', 'NOTICE']) cpSync(join(root, f), join(to, 'licences', f === 'LICENSE' ? 'Crowler.txt' : 'Crowler, more terms.txt'))
 console.log(`${relative(root, to)}: the engine for ${target}${needed}, the PDF library, and the licences of ${all.length} works`)

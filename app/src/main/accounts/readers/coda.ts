@@ -38,7 +38,7 @@ export const coda = reader<Cursor>({
   // a hundred questions in six seconds, and four in six seconds for lists of documents
   id: 'coda', name: 'Coda', about: 'Documents you have opened: their pages, the rows of their tables, and comments', home: 'https://coda.io', colour: '#f46a54', version: 1, pause: 250,
   key: {
-    steps: ['Open the page below, which shows the settings of your account, and go to “API settings”.', 'Press “Generate API token”, name it Crowl and add no restriction: a restricted token cannot list your documents.', 'Copy the token, which is shown only once, and paste it here. Crowl only reads with it.'],
+    steps: ['Open the page below, which shows the settings of your account, and go to “API settings”.', 'Press “Generate API token”, name it Crowler and add no restriction: a restricted token cannot list your documents.', 'Copy the token, which is shown only once, and paste it here. Crowler only reads with it.'],
     link: 'https://coda.io/account', label: 'API token',
   },
   async who(web, key) {

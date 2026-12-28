@@ -73,5 +73,5 @@ test('leaves out what the user does not want, and stops when asked to come back 
   await s.read(linear, m.fetch, { key, account: { skip: ['BOAT'] } })
   assert.deepEqual([...s.items.keys()].sort(), ['d1', 'n1', 'p1'])
   await s.read(linear, async () => Response.json({ errors: [{ extensions: { code: 'RATELIMITED' } }] }, { status: 400 }), { key, account: { skip: ['BOAT'] } })
-  assert.deepEqual([s.done, s.warnings], ['part', ['Linear asks for a longer pause. Crowl goes on later.']])
+  assert.deepEqual([s.done, s.warnings], ['part', ['Linear asks for a longer pause. Crowler goes on later.']])
 })

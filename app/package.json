@@ -1,7 +1,7 @@
 {
-  "name": "crowl",
-  "productName": "Crowl",
-  "desktopName": "com.hydor.crowl.desktop",
+  "name": "crowler",
+  "productName": "Crowler",
+  "desktopName": "com.hydor.crowler.desktop",
   "version": "0.3.0",
   "description": "Finds anything on your computer and in your accounts, by words, by meaning and by picture.",
   "license": "AGPL-3.0-only",
@@ -32,5 +32,5 @@
     "typescript": "^7.1.2",
     "vite": "^8.4.6"
   },
-  "author": "Crowl contributors"
+  "author": "Crowler contributors"
 }

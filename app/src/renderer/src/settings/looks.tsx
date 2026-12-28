@@ -34,7 +34,7 @@ export function Look() {
       </Group>
       <Group title="Tabs" hint="Drag them into your order. Those switched off never show, the others when they have something."><Tabs now={l.tabs as Tab[]} set={tabs => put({ tabs })} /></Group>
       <Group title="Opening and closing">
-        <Row name="Open Crowl" hint={KEYS_HINT ?? 'Works in every app'}><Keys label="Open Crowl" now={l.shortcut} plain="Alt+Space" set={shortcut => put({ shortcut })} everywhere /></Row>
+        <Row name="Open Crowler" hint={KEYS_HINT ?? 'Works in every app'}><Keys label="Open Crowler" now={l.shortcut} plain="Alt+Space" set={shortcut => put({ shortcut })} everywhere /></Row>
         <Row name="Open the picture wall" hint="Works in every app"><Keys label="Open the picture wall" now={l.wall_shortcut} plain="" set={wall_shortcut => put({ wall_shortcut })} everywhere /></Row>
         <Row name="Close when you click elsewhere"><Toggle on={l.close_on_blur} set={close_on_blur => put({ close_on_blur })} label="Close when you click elsewhere" /></Row>
         <Row name="Remember what I typed" hint="When you open it again soon"><Choose label="Remember what I typed" now={String(l.remember_seconds)} set={v => put({ remember_seconds: Number(v) })} of={[['0', 'Never'], ['30', 'For half a minute'], ['90', 'For a minute and a half'], ['600', 'For ten minutes'], ['86400', 'For a day']]} /></Row>
@@ -48,7 +48,7 @@ export function Look() {
         })}
         <Row name="A tab by its number"><kbd>{keys('Mod+1')}</kbd> to <kbd>{keys('Mod+9')}</kbd></Row>
       </Group>
-      <Group title="Your own styles" hint="CSS, added after Crowl’s own. The window follows as soon as you leave the field.">
+      <Group title="Your own styles" hint="CSS, added after Crowler’s own. The window follows as soon as you leave the field.">
         <Field label="Your own styles" now={l.css} set={css => put({ css })} hint={'.row { border-radius: 4px }'} wide mono lines={5} />
       </Group>
     </>

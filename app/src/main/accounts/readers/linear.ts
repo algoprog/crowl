@@ -33,8 +33,8 @@ async function ask<T>(web: Web, query: string, variables: object = {}): Promise<
   const a = await web.ask('https://api.linear.app/graphql', { body: { query, variables }, allow: [400] })
   const { data, errors } = await a.json() as { data?: T | null; errors?: { extensions?: { code?: string } }[] }, codes = (errors ?? []).map(e => e.extensions?.code)
   if (codes.includes('AUTHENTICATION_ERROR')) throw new SignedOut()
-  if (codes.includes('RATELIMITED')) throw new Later('Linear asks for a longer pause. Crowl goes on later.')
-  if (!data) throw new Error('Linear did not understand Crowl’s question. A newer version of Crowl may help.')
+  if (codes.includes('RATELIMITED')) throw new Later('Linear asks for a longer pause. Crowler goes on later.')
+  if (!data) throw new Error('Linear did not understand Crowler’s question. A newer version of Crowler may help.')
   return data
 }
 /** A personal key goes as it is, without "Bearer". Files lie at a host of Linear's own that asks for it too. */
@@ -44,7 +44,7 @@ export const linear = reader<Cursor>({
   // 2500 questions an hour
   id: 'linear', name: 'Linear', about: 'Issues with comments, projects, documents and initiatives', home: 'https://linear.app', colour: '#5e6ad2', version: 1, pause: 1500,
   key: {
-    steps: ['Open the page below and sign in: it is “Security & access” in the settings of your account.', 'Under “Personal API keys”, make a new key named Crowl. Give it only the permission “Read”.', 'Copy the key, which starts with lin_api_, and paste it here. If you cannot make one, an admin of your workspace has to allow it.'],
+    steps: ['Open the page below and sign in: it is “Security & access” in the settings of your account.', 'Under “Personal API keys”, make a new key named Crowler. Give it only the permission “Read”.', 'Copy the key, which starts with lin_api_, and paste it here. If you cannot make one, an admin of your workspace has to allow it.'],
     link: 'https://linear.app/settings/account/security',
   },
   async who(web, key) {

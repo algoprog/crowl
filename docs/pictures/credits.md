@@ -1,6 +1,6 @@
 # Photos in these pictures
 
-The pictures show Crowl with the things of a made-up person. The photos in them were taken by others, who share them under these licences:
+The pictures show Crowler with the things of a made-up person. The photos in them were taken by others, who share them under these licences:
 
 **search.jpg**
 

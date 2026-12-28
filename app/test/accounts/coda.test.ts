@@ -71,7 +71,7 @@ test('asks only for documents that changed, and in them for what changed', async
   await s.read(coda, m.fetch, { key })
   assert.deepEqual([s.put.sort(), s.gone, s.item('D1/i2').title], [['D1', 'D1/i2'], ['D1/p2'], 'Old tern'])
 
-  // Coda no longer knows how far Crowl had come, and later a row is gone
+  // Coda no longer knows how far Crowler had come, and later a row is gone
   m.world.docs[0] = doc('D1', 'Boats', '2026-01-10T00:00:00.000Z')
   m.world.tokenGone = true
   await s.read(coda, m.fetch, { key })

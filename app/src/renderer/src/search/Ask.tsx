@@ -120,7 +120,7 @@ function NoModel() {
   return (
     <div className="blank">
       <Eyes size={64} />
-      <h3>Crowl can answer questions from your own things</h3>
+      <h3>Crowler can answer questions from your own things</h3>
       <p>It needs a language model for that: one that runs on this computer with Ollama, or one of a service such as OpenAI or OpenRouter.</p>
       <button type="button" className="btn p" onClick={() => void app.settings('answers')}>Choose a model</button>
     </div>

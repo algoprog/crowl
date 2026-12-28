@@ -45,7 +45,7 @@ async function ask<T>(web: Web, t: Team, method: string, form: Record<string, st
   const a = await web.json<T & Ok>(new URL(`/api/${method}`, t.url).href, { form: { token: t.token, ...form } })
   if (a.ok) return a
   if (/^(invalid_auth|not_authed|token_revoked|token_expired|account_inactive|two_factor_setup_required)$/.test(a.error ?? '')) throw new SignedOut()
-  if (a.error === 'ratelimited' || a.error === 'rate_limited') throw new Later('Slack asks for a longer pause. Crowl goes on later.')
+  if (a.error === 'ratelimited' || a.error === 'rate_limited') throw new Later('Slack asks for a longer pause. Crowler goes on later.')
   throw new Refusal(a.error ?? 'no reason given')
 }
 class Refusal extends Error {}

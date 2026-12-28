@@ -1,7 +1,7 @@
-// How Crowl does with a large folder: how long until all of it is found, how much room and memory that takes, how quick
+// How Crowler does with a large folder: how long until all of it is found, how much room and memory that takes, how quick
 // a search is then, and how soon it answers after a new start.
 //
-//   cargo build --release -p crowl-engine
+//   cargo build --release -p crowler-engine
 //   node tools/bench/folder.mts 35000 corpus.jsonl…          by words
 //   MODELS=folder node tools/bench/folder.mts 1200 …         by meaning too, with the model's files in this folder
 //
@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 const [many = '35000', ...sets] = process.argv.slice(2), N = Number(many), models = process.env.MODELS
-const engine = process.env.ENGINE ?? resolve(import.meta.dirname, '../../target/release', process.platform === 'win32' ? 'crowl-engine.exe' : 'crowl-engine')
+const engine = process.env.ENGINE ?? resolve(import.meta.dirname, '../../target/release', process.platform === 'win32' ? 'crowler-engine.exe' : 'crowler-engine')
 const wait = (ms: number) => new Promise(go => setTimeout(go, ms))
 const texts = sets.flatMap(s => readFileSync(s, 'utf8').trim().split('\n').map(l => JSON.parse(l) as { title: string; text: string }))
 if (!texts.length) throw new Error('Name at least one corpus.jsonl.')
@@ -21,7 +21,7 @@ if (!texts.length) throw new Error('Name at least one corpus.jsonl.')
 let seed = 7
 const some = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n
 
-const at = mkdtempSync(join(tmpdir(), 'crowl-folder-')), data = join(at, 'data')
+const at = mkdtempSync(join(tmpdir(), 'crowler-folder-')), data = join(at, 'data')
 mkdirSync(join(data, 'models'), { recursive: true })
 if (models) for (const f of readdirSync(models)) symlinkSync(resolve(models, f), join(data, 'models', f))
 let bytes = 0
@@ -41,7 +41,7 @@ function mb(n: number) { return `${(n / 1e6).toFixed(1)} MB` }
 const sizes = (s: Status) => Object.entries(s.size).filter(x => x[1] > 0).map(([k, v]) => `${k} ${mb(v)}`).join(', ')
 async function start() {
   rmSync(join(data, 'engine.json'), { force: true })
-  const from = Date.now(), p = spawn(engine, ['--data', data, 'serve'], { stdio: 'ignore', env: { ...process.env, CROWL_KEYS: 'here' } })
+  const from = Date.now(), p = spawn(engine, ['--data', data, 'serve'], { stdio: 'ignore', env: { ...process.env, CROWLER_KEYS: 'here' } })
   while (!existsSync(join(data, 'engine.json'))) await wait(10)
   await wait(20)
   const door = JSON.parse(readFileSync(join(data, 'engine.json'), 'utf8')) as { port: number; token: string }

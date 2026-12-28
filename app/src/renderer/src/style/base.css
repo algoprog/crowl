@@ -1,4 +1,4 @@
-/* Crowl: what all windows share. Colours come in a dark and a light set; the accent is the user's. */
+/* Crowler: what all windows share. Colours come in a dark and a light set; the accent is the user's. */
 :root {
   --amber: #f5b83d; --accfg: #221803; --scale: 1;
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;

@@ -100,7 +100,7 @@ test('says which step went wrong, and nothing of what was there', async () => {
   const w = world()
   w.chats.tar = { name: 'Tar' }
   await w.read()
-  assert.deepEqual(w.shelf.warnings, ['One conversation with Claude could not be read. Claude answered in a form Crowl does not know (a conversation). It may have changed: a newer version of Crowl may help.'])
+  assert.deepEqual(w.shelf.warnings, ['One conversation with Claude could not be read. Claude answered in a form Crowler does not know (a conversation). It may have changed: a newer version of Crowler may help.'])
   w.guarded = true
   await assert.rejects(w.read(), /Claude first wants to see that a person is there/)
 })

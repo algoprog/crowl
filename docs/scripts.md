@@ -1,8 +1,8 @@
-# Crowl in your own scripts
+# Crowler in your own scripts
 
-While Crowl runs, other programs on your computer can search it, ask it, and hand it things to find. Nothing outside your computer can reach it.
+While Crowler runs, other programs on your computer can search it, ask it, and hand it things to find. Nothing outside your computer can reach it.
 
-You are making an app that needs a search of its own? [It can use Crowl](apps.md) without seeing your things. You want an AI assistant to find things for you? [Connect it](agents.md) with a click.
+You are making an app that needs a search of its own? [It can use Crowler](apps.md) without seeing your things. You want an AI assistant to find things for you? [Connect it](agents.md) with a click.
 
 ## The command line
 
@@ -10,42 +10,42 @@ The engine inside the app is also a command. Give it a short name once:
 
 ```sh
 # macOS
-alias crowl="/Applications/Crowl.app/Contents/Resources/engine/crowl-engine"
+alias crowler="/Applications/Crowler.app/Contents/Resources/engine/crowler-engine"
 # Linux, installed from the .deb
-alias crowl="/opt/Crowl/resources/engine/crowl-engine"
+alias crowler="/opt/Crowler/resources/engine/crowler-engine"
 ```
 
-On Windows it is `resources\engine\crowl-engine.exe` in the folder Crowl is installed in.
+On Windows it is `resources\engine\crowler-engine.exe` in the folder Crowler is installed in.
 
 ```sh
-crowl search kitchen tiles
-crowl search invoice --kind mail,document --limit 5
-crowl search 'in:slack from:anna after:monday "push messages"'
-crowl search tides --collection papers   # only in a collection of yours
-crowl ask "when do my tiles arrive?"
-crowl show 12                      # the text of result number 12
-crowl status
-crowl set look.theme dark          # any setting, by its name in settings.json
-crowl pause 60                     # no reading for an hour
-crowl connect claude-code          # let an AI assistant search with Crowl
+crowler search kitchen tiles
+crowler search invoice --kind mail,document --limit 5
+crowler search 'in:slack from:anna after:monday "push messages"'
+crowler search tides --collection papers   # only in a collection of yours
+crowler ask "when do my tiles arrive?"
+crowler show 12                    # the text of result number 12
+crowler status
+crowler set look.theme dark        # any setting, by its name in settings.json
+crowler pause 60                   # no reading for an hour
+crowler connect claude-code        # let an AI assistant search with Crowler
 ```
 
-`--json` prints everything Crowl knows about each result, for other programs. `crowl help` lists the rest.
+`--json` prints everything Crowler knows about each result, for other programs. `crowler help` lists the rest.
 
 ## Over HTTP
 
-Crowl listens on your computer only, at a port that changes with each start. The port and the secret word every request needs are in `engine.json`, next to `settings.json`. Only you can read that file.
+Crowler listens on your computer only, at a port that changes with each start. The port and the secret word every request needs are in `engine.json`, next to `settings.json`. Only you can read that file.
 
 | System | Folder |
 |---|---|
-| macOS | `~/Library/Application Support/Crowl` |
-| Windows | `%APPDATA%\Crowl` |
-| Linux | `~/.config/Crowl` |
+| macOS | `~/Library/Application Support/Crowler` |
+| Windows | `%APPDATA%\Crowler` |
+| Linux | `~/.config/Crowler` |
 
 ```python
 import json, pathlib, urllib.request
 
-at = json.loads((pathlib.Path.home() / "Library/Application Support/Crowl/engine.json").read_text())
+at = json.loads((pathlib.Path.home() / "Library/Application Support/Crowler/engine.json").read_text())
 
 def ask(path, body):
     r = urllib.request.Request(f"http://127.0.0.1:{at['port']}{path}", json.dumps(body).encode(),
@@ -67,7 +67,7 @@ for hit in ask("/v1/search", {"text": "kitchen tiles", "limit": 5, "filter": {"k
 
 `people`, `places` and `categories` go by whole words that stand side by side, and only the last may be the beginning of one: `anna ro` finds Anna Rossi, `Documents/Work` what lies in that folder or below it. `exts` have to be whole.
 
-## Hand Crowl things to find
+## Hand Crowler things to find
 
 `POST /v1/ingest/NAME` puts things into the index under a name of your own, such as `plants`:
 
@@ -91,7 +91,7 @@ ask("/v1/ingest/plants", {
 - **`kind`** is one of `note`, `task`, `event`, `contact`, `message`, `mail`, `post`, `page`, `bookmark`, `document`, `sheet`, `slides`, `code`, `image`, `video`, `audio`, `session`, `file`.
 - **`done`**: `"whole"` says these are all there are, and takes out what you handed in before and did not name now. `"part"` leaves the others as they are.
 - **Long things** go in `parts` instead of `text`: a list of `{"text", "place"}`, where the place is a page or a heading.
-- **Pictures and documents** go in `keep`: `[{"name": "fern.jpg", "data": "…"}]`, in Base64. A part names its picture with `"picture": "fern.jpg"`, an item its document with `"file": "care.pdf"`. Crowl reads the document as it reads files.
+- **Pictures and documents** go in `keep`: `[{"name": "fern.jpg", "data": "…"}]`, in Base64. A part names its picture with `"picture": "fern.jpg"`, an item its document with `"file": "care.pdf"`. Crowler reads the document as it reads files.
 - **Only what changed**: `POST /v1/known` with `{"source": "plants", "ids": ["7"]}` gives back the `version` kept of each. List the ids that did not change under `same`.
 - **Which [collections](collections.md) it is in**: `"collections": ["garden"]`, by id or name, beside the other fields of an item. Say it each time you hand it in.
 - **Things that need no learning**: with `"learn": false` an item is found by its words alone. Say it for what comes in thousands and says little, such as lines of a log.

@@ -121,7 +121,7 @@ export class Accounts {
   /** Reads one account for the engine, which asked for it. */
   async read(a: Account, key: string, cursor: string, hand: (batch: object) => Promise<void>, stop: AbortSignal): Promise<void> {
     const r = reader(a.service)
-    if (!r) throw new Error(`This version of Crowl does not read “${a.service}”.`)
+    if (!r) throw new Error(`This version of Crowler does not read “${a.service}”.`)
     const s = profile(a.id), hidden = r.window && new Hidden(s)
     try {
       await work(r, a, key, cursor, new Web(r.window ? through(s) : unknown, r.pause, stop, hidden), {

@@ -25,7 +25,7 @@ test('uses the sign-in as the page keeps it: open, sealed, renewed, renewed in a
   assert.deepEqual([bearer(), renewed().length], ['Bearer token-kept', 0])
   // the key to it is gone
   a.pages.cookie = ''
-  await assert.rejects(who(), /did not let Crowl renew the sign-in \(sealed\)/)
+  await assert.rejects(who(), /did not let Crowler renew the sign-in \(sealed\)/)
 
   a.pages.at[host] = kept('https://api.spaces.skype.com/.default', { minutes: 2 })
   assert.ok(await who())
@@ -118,7 +118,7 @@ test('leaves out what the user does not want, and goes on when a part is refused
 
 test('says which part has changed its form, without what was in it', async () => {
   const a = acme(), s = new Shelf()
-  await assert.rejects(s.read(teamsWork, async (url, init) => (url.includes('/conversations?') ? Response.json({ chats: [{ secret: 'x' }] }) : a.fetch(url, init)), { window: a.window }), /^Error: Microsoft Teams answered in a form Crowl does not know \(chats\)\./)
+  await assert.rejects(s.read(teamsWork, async (url, init) => (url.includes('/conversations?') ? Response.json({ chats: [{ secret: 'x' }] }) : a.fetch(url, init)), { window: a.window }), /^Error: Microsoft Teams answered in a form Crowler does not know \(chats\)\./)
 })
 
 test('reads a personal account, also when its pictures are refused', async () => {

@@ -802,12 +802,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
-name = "crowl-apps"
+name = "crowler-apps"
 version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
- "crowl-core",
+ "crowler-core",
  "flate2",
  "glob",
  "imap",
@@ -831,7 +831,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "crowl-core"
+name = "crowler-core"
 version = "0.3.0"
 dependencies = [
  "anyhow",
@@ -856,13 +856,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "crowl-crawl"
+name = "crowler-crawl"
 version = "0.3.0"
 dependencies = [
  "anyhow",
  "chardetng",
- "crowl-core",
- "crowl-page",
+ "crowler-core",
+ "crowler-page",
  "encoding_rs",
  "flate2",
  "image",
@@ -881,7 +881,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "crowl-embed"
+name = "crowler-embed"
 version = "0.3.0"
 dependencies = [
  "anyhow",
@@ -895,17 +895,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "crowl-engine"
+name = "crowler-engine"
 version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
  "base64 0.23.1",
- "crowl-apps",
- "crowl-core",
- "crowl-crawl",
- "crowl-embed",
- "crowl-files",
+ "crowler-apps",
+ "crowler-core",
+ "crowler-crawl",
+ "crowler-embed",
+ "crowler-files",
  "fs4 1.1.1",
  "futures-util",
  "getrandom 0.4.4",
@@ -930,7 +930,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "crowl-files"
+name = "crowler-files"
 version = "0.3.0"
 dependencies = [
  "anyhow",
@@ -938,8 +938,8 @@ dependencies = [
  "calamine",
  "cfb",
  "chardetng",
- "crowl-core",
- "crowl-page",
+ "crowler-core",
+ "crowler-page",
  "encoding_rs",
  "flate2",
  "ignore",
@@ -977,11 +977,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "crowl-page"
+name = "crowler-page"
 version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
- "crowl-core",
+ "crowler-core",
  "ego-tree",
  "jiff",
  "scraper",

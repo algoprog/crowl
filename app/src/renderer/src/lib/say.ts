@@ -88,7 +88,7 @@ export function why(w: Why): string {
   }
 }
 
-/** How far Crowl is with fetching what it does not come with. */
+/** How far Crowler is with fetching what it does not come with. */
 export const readying = ({ model: { download: d } }: Status) => (d.all ? `Getting ready, ${Math.floor(100 * d.done / d.all)}%` : 'Getting ready')
 
 /** The passage's place in words of the window: "page 3" of twelve. */
@@ -109,7 +109,7 @@ export const DOES: Record<Does, string> = {
 export const KEYS_AT_FIRST: Record<Does, string> = KEYS
 export const keyOf = (d: Does): string => config.now?.look.keys[d] ?? KEYS[d]
 
-const mac = window.crowl.platform === 'darwin'
+const mac = window.crowler.platform === 'darwin'
 /** Keys as the user's keyboard names them. */
 export function keys(k: string): string {
   const names: Record<string, string> = mac
