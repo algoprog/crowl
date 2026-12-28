@@ -2,7 +2,7 @@
   "name": "crowl",
   "productName": "Crowl",
   "desktopName": "com.hydor.crowl.desktop",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Finds anything on your computer and in your accounts, by words, by meaning and by picture.",
   "license": "AGPL-3.0-only",
   "type": "module",

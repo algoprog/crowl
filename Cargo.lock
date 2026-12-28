@@ -803,7 +803,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "crowl-apps"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -832,7 +832,7 @@ dependencies = [
 
 [[package]]
 name = "crowl-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "fs4 1.1.1",
@@ -857,7 +857,7 @@ dependencies = [
 
 [[package]]
 name = "crowl-crawl"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chardetng",
@@ -882,7 +882,7 @@ dependencies = [
 
 [[package]]
 name = "crowl-embed"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "fast_image_resize",
@@ -896,7 +896,7 @@ dependencies = [
 
 [[package]]
 name = "crowl-engine"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -931,7 +931,7 @@ dependencies = [
 
 [[package]]
 name = "crowl-files"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "block2",
@@ -978,7 +978,7 @@ dependencies = [
 
 [[package]]
 name = "crowl-page"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "crowl-core",

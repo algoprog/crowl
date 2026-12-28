@@ -2,7 +2,7 @@
 
 Each version of Crowl, newest first. A release takes its notes from the first part.
 
-## 0.3.0 · not out yet
+## 0.3.0 · 28 December 2026
 
 Crowl stays quick however much it has to look through, from a few thousand things to many millions.
 
