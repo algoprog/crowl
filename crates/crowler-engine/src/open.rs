@@ -4,10 +4,10 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Result, anyhow, bail};
 use crowler_core::Kind;
 use crowler_core::config::{self, real};
-use crowler_files::{Asked, FilesReader, kind_of};
+use crowler_files::{Asked, FilesReader, Stands, kind_of};
 
 use crate::assistants::Closed;
 use crate::collections::{SYSTEM, below_home};
@@ -46,20 +46,23 @@ impl<'a> Open<'a> {
     /// The file or folder that an assistant names; the folder it works in when it names none. What cannot be had is said,
     /// with what can.
     pub fn place(&self, typed: &str) -> Result<PathBuf> {
+        let closed = &self.closed.collections;
         let open = || {
-            let all: Vec<String> = self.reader.folders().iter().map(|f| short(f)).collect();
-            format!("It can look in {}. The user can add more in Crowler's settings, under What is searched or Collections.", all.join(", "))
+            let all: Vec<String> = self.reader.folders(closed).into_iter().map(short).collect();
+            let all = if all.is_empty() { "nothing now".into() } else { all.join(", ") };
+            format!("It can look in {all}. The user can add more in Crowler's settings, under What is searched or Collections.")
         };
-        let known = |p: &Path| self.reader.folders().iter().any(|f| p.starts_with(f));
         let typed = placed(typed, self.here.as_deref()).ok_or_else(|| anyhow!("Say in `path` which folder to look in, by its whole path or one that begins with ~. {}", open()))?;
-        let at = match real(&typed) {
-            Some(at) if known(&at) => at,
-            // (that there is nothing is only said of what is open to it)
-            None if known(&typed) => return Err(anyhow!("There is no file or folder {}.", short(&typed))),
-            _ => return Err(anyhow!("{} is not among the folders that Crowler reads. {}", short(&typed), open())),
-        };
-        ensure!(!at.is_dir() || !self.reader.leaves_out(&at), "{} is left out of what Crowler reads, by the user's settings or by a .gitignore.", short(&at));
-        Ok(at)
+        let at = real(&typed);
+        // the folder it is in, or would be in. Only of one that is open is it said that there is nothing
+        let near = typed.ancestors().find_map(real).unwrap_or_default();
+        let dir = if near.is_dir() { &near } else { near.parent().unwrap_or(&near) };
+        match self.reader.stands(dir, closed) {
+            Stands::Open => at.ok_or_else(|| anyhow!("There is no file or folder {}.", short(&typed))),
+            Stands::Closed => bail!("The user keeps {} closed to assistants. They can open it in Crowler's settings, under Collections.", short(&typed)),
+            Stands::Out if self.reader.folders(&[]).iter().any(|f| dir.starts_with(f)) => bail!("{} is left out of what Crowler reads, by the user's settings or by a .gitignore.", short(&typed)),
+            Stands::Out => bail!("{} is not among the folders that Crowler reads. {}", short(&typed), open()),
+        }
     }
 
     /// Whether a file may be looked into.

@@ -78,9 +78,10 @@ You can also have it set them up. Switch on **Let them set up collections** in S
 - can add only folders below your home folder, none that are hidden or that belong to the system or to programs,
 - can add only websites on the internet, none in your own network,
 - cannot have hidden files read, nor files or folders that you or a `.gitignore` leave out,
+- cannot take out of Everything what you find there today,
 - cannot open to assistants what you closed to them.
 
-A collection that is not open to assistants is not found, not listed and not named to them, and neither are its parts.
+A collection that is not open to assistants is not found, not listed and not named to them, and neither are its parts. When they find nothing, or ask for a folder in it, they hear that you keep something closed, so that they can tell you.
 
 ## The web
 

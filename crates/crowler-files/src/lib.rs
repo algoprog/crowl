@@ -42,7 +42,7 @@ pub use read::{Read, read_beginning, read_bytes, read_file};
 pub use shut::shut_in;
 pub use tools::{Limits, Tools};
 pub use video::key_moments;
-pub use walk::{Asked, FilesReader};
+pub use walk::{Asked, FilesReader, Stands};
 
 /// `with_context` and friends print paths; a message for people never holds what is in a file.
 pub(crate) type Res<T = ()> = anyhow::Result<T>;

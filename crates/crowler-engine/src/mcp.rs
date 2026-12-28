@@ -136,7 +136,7 @@ fn tools() -> Value {
                 "skip": names("Files and folders that are left out, as in a .gitignore, beside those that were left out before."),
                 "websites": names("Addresses of websites to read for it, such as https://docs.example.com/guide. They are added to those it has."),
                 "sources": names("Sources that belong to it as a whole, by the ids that the tool sources lists. They take the place of those it had."),
-                "apart": {"type": "boolean", "description": "True: what is in it is found only by searches in this collection, not among everything."},
+                "apart": {"type": "boolean", "description": "True: what is in it is found only by searches in this collection, not among everything. Not for what the user finds among everything already."},
                 "settings": {"type": "object", "description": "What is set otherwise for it, by group, as in Crowler's settings file: files (gitignore, kinds, most_mb), indexing (learn, passage, read_pictures, pages_as_pictures) and ranking. {\"indexing\": {\"learn\": {\"code\": true}}} has source code found by what it does as well, which takes long where there is much. null puts a setting back."},
             }),
             &["name"],

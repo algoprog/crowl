@@ -24,7 +24,7 @@ In Settings, under **Collections**. The search window has a menu to choose where
 | Left out | The same, for what does not belong to it. What is left out under Files is left out here too |
 | Apps, browsers, accounts and websites | All that is in them |
 | Found only when you look in it | Its things no longer show up in Everything |
-| Open to AI assistants | When it is off, [assistants](agents.md) neither find what is in it nor hear that it is there |
+| Open to AI assistants | When it is off, [assistants](agents.md) neither find what is in it nor hear its name |
 | Read otherwise than the rest | Its own settings, see below |
 
 ## One in another

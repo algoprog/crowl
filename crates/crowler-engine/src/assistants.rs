@@ -13,11 +13,13 @@ use anyhow::{Result, anyhow, bail, ensure};
 use base64::Engine as _;
 use crowler_core::chunk::OVERVIEW;
 use crowler_core::collections::{EVERYTHING, PART, is_folder, shown};
-use crowler_core::config::{Config, Site};
+use crowler_core::config::{self, Config, Site, real};
 use crowler_core::index::{Hit, Request};
 use crowler_core::query::Filter;
 use crowler_core::rank::in_one_line;
+use crowler_core::words::{Words, stemmed};
 use crowler_core::{Chunk, Group, Item, Kind, Media, Millis, now, said};
+use crowler_files::{FilesReader, Stands};
 use parking_lot::Mutex;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -334,7 +336,10 @@ fn search(e: &Engine, a: Search, here: Option<&Path>, closed: &Closed) -> Result
             if a.took[1] < 0.0 {
                 notes.push("Only words were compared this time: search by meaning is not ready yet. Asking again in a minute may find more.".into());
             }
-            for (typed, taken) in &a.understood.guessed {
+            // (it may be a word that only what is closed to them has)
+            let has = |piece: &String, word: &str| Words::of(piece).iter().any(|w| w.text == word || stemmed(w.text) == word);
+            let shown = |word: &str| a.results.iter().flat_map(|h| [&h.title, &h.text]).any(|p| p.iter().skip(1).step_by(2).any(|m| has(m, word)));
+            for (typed, taken) in a.understood.guessed.iter().filter(|g| shown(&g.1)) {
                 notes.push(format!("Nothing has “{typed}”; “{taken}” was taken instead."));
             }
             let all = a.groups.iter().map(|g| g.1).sum::<usize>().max(a.results.len());
@@ -637,7 +642,7 @@ fn closed_collections(closed: &Closed) -> String {
     }
 }
 /// A collection in a few lines, with what is as usual left out.
-fn one_collection(e: &Engine, id: &str, closed: &Closed) -> Result<String> {
+fn one_collection(e: &Engine, id: &str, closed: &Closed, reader: &FilesReader) -> Result<String> {
     let v = collections::one(e, id, &closed.groups)?.unwrap_or_default();
     let mut short = collections::short(&v);
     let mut out = format!("{id}: {} things", v["items"]);
@@ -656,6 +661,16 @@ fn one_collection(e: &Engine, id: &str, closed: &Closed) -> Result<String> {
     if short.get("path") == short.get("name") {
         short.remove("path");
     }
+    // nor do they hear of a folder that is closed to them, or that the user leaves out
+    let open = |f: &Value| f.as_str().map(|f| config::expand(f.trim())).is_none_or(|at| !at.is_absolute() || reader.stands(&real(&at).unwrap_or(at), &closed.collections) == Stands::Open);
+    for k in ["folders", "skip", "missing"] {
+        if let Some(all) = short.get_mut(k).and_then(Value::as_array_mut) {
+            all.retain(open);
+            if all.is_empty() {
+                short.remove(k);
+            }
+        }
+    }
     // the names and places are the user's own words
     quote(&mut out, &Value::Object(short).to_string());
     Ok(out)
@@ -665,8 +680,9 @@ fn all_collections(e: &Engine, closed: &Closed) -> Result<Told> {
     const FOLDERS: usize = 24;
     let c = e.ix.config();
     let mut out = String::from("What Crowler keeps, by collections. A thing can be in several, and is in “everything” unless its collection is kept `apart`. One can be `part_of` another: who looks in that one looks in its parts too. Name them in `collections` of a search.\n");
+    let reader = FilesReader::of((*c).clone(), e.tools.clone());
     for id in std::iter::once(EVERYTHING).chain(c.laid_out().iter().map(|(_, c)| c.id.as_str()).filter(|id| !closed.collections.iter().any(|c| c == id))) {
-        out.push_str(&one_collection(e, id, closed)?);
+        out.push_str(&one_collection(e, id, closed, &reader)?);
     }
     out.push_str(&closed_collections(closed));
     let least = c.look.folders_from as usize;
@@ -718,7 +734,7 @@ fn set_collection(e: &Arc<Engine>, mut with: Value, closed: &Closed) -> Result<T
         None => (collections::add(e, with, &may)?, "Made"),
     };
     let mut out = format!("{done}. What is new in it is read in the background, and can be found within a moment for a few files, after minutes for thousands.\n");
-    out.push_str(&one_collection(e, &id, closed)?);
+    out.push_str(&one_collection(e, &id, closed, &FilesReader::of((*e.ix.config()).clone(), e.tools.clone()))?);
     Ok(Told::text(out, name, None))
 }
 fn remove_collection(e: &Arc<Engine>, a: Removed, closed: &Closed) -> Result<Told> {

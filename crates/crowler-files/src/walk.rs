@@ -97,6 +97,17 @@ pub struct Asked(Mutex<HashMap<PathBuf, Here>>);
 /// Files with many scanned pages, which are read after all others.
 type Scans = Mutex<VecDeque<Seen>>;
 
+/// What a folder is to somebody who is kept from some collections.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stands {
+    /// It is read, for everything or for a collection, and for none of those.
+    Open,
+    /// It lies in one of those.
+    Closed,
+    /// The user or a .gitignore leaves it out, or it lies in no folder that is read.
+    Out,
+}
+
 /// How something is read, by the settings of the collections it is in.
 struct How {
     collections: Vec<String>,
@@ -493,9 +504,22 @@ impl FilesReader {
         self.areas.iter().any(|a| a.cfg.skip.iter().any(whole) || a.roots.iter().any(by_name))
     }
 
-    /// The folders that are read, without those that lie in another.
-    pub fn folders(&self) -> &[PathBuf] {
-        &self.roots
+    /// What a folder is to somebody who is kept from the collections `closed`.
+    pub fn stands(&self, dir: &Path, closed: &[String]) -> Stands {
+        let mut known = HashMap::new();
+        let in_one = |here: &Here| here.iter().any(|r| self.area(r).of.as_ref().is_some_and(|c| closed.contains(c)));
+        let here = self.into(dir, &mut known);
+        if !here.is_empty() && !in_one(&here) {
+            return Stands::Open;
+        }
+        // (what is left out in one that is closed is not told apart from the rest of it)
+        if dir.ancestors().any(|d| in_one(&self.into(d, &mut known))) { Stands::Closed } else { Stands::Out }
+    }
+    /// The folders that somebody chose and that are open to one who is kept from the collections `closed`, without those that
+    /// lie in another.
+    pub fn folders(&self, closed: &[String]) -> Vec<&Path> {
+        let open: Vec<&PathBuf> = self.starts.iter().filter(|s| self.stands(s, closed) == Stands::Open).collect();
+        open.iter().filter(|s| !open.iter().any(|o| o != *s && s.starts_with(o))).map(|s| s.as_path()).collect()
     }
     /// Whether a file is read for everything or for a collection, and for none of the collections `closed`. That goes by
     /// where it is and how it is called, not by what is in the index.

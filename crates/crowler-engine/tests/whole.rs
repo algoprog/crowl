@@ -908,6 +908,14 @@ fn assistants_keep_to_collections_and_make_them_when_they_may() {
     }
     let (t, wrong) = call("search", json!({"query": "berth", "collections": ["Private"]}));
     assert!(wrong && t.contains("There is no collection “Private”. There is only everything."), "{t}");
+    // nor do they hear a word of it that is like one they looked for, or its folder where everything has that too
+    assert_eq!(e.post("/v1/search", json!({"text": "berht"}))["understood"]["guessed"], json!([["berht", "berth"]]));
+    assert!(!call("search", json!({"query": "berht"})).0.contains("berth"));
+    let all = e.get("/v1/settings")["files"]["folders"].clone();
+    e.send("PATCH", "/v1/settings", Some(json!({"files": {"folders": [all[0], "~/Private"], "skip": ["*.old", "~/.secret"]}})));
+    let (t, _) = call("collections", json!({}));
+    assert!(t.contains("*.old") && t.contains("files") && !t.contains("rivate") && !t.contains("secret"), "{t}");
+    e.send("PATCH", "/v1/settings", Some(json!({"files": {"folders": all, "skip": []}})));
     let (t, wrong) = call("read", json!({"id": letter}));
     assert!(wrong && t.contains("keeps the collection this is in closed"), "{t}");
 
@@ -917,12 +925,21 @@ fn assistants_keep_to_collections_and_make_them_when_they_may() {
     assert!(wrong && t.contains("has not let assistants make and change collections") && t.contains("under AI assistants"), "{t}");
     assert!(call("remove_collection", json!({"name": "Private"})).1);
     e.send("PATCH", "/v1/settings", Some(json!({"assistants": {"collections": true}})));
-    let (t, wrong) = call("set_collection", notes);
+    let (t, wrong) = call("set_collection", notes.clone());
     assert!(!wrong && t.starts_with("Made.") && t.contains("notes: ") && t.contains("> {"), "{t}");
-    e.until("the notes", |_| call("search", json!({"query": "berth", "collections": "notes"})).0.contains("> berth.md\n"));
-    let (t, wrong) = call("set_collection", json!({"name": "notes", "apart": true, "only": ["*.md"]}));
-    assert!(!wrong && t.starts_with("Changed.") && t.contains("\"apart\":true"), "{t}");
-    e.until("the change", |_| call("search", json!({"query": "berth"})).0.contains("Nothing found"));
+    let there = || call("search", json!({"query": "berth", "collections": "notes"})).0.contains("> berth.md\n");
+    e.until("the notes", |_| there());
+    let (t, wrong) = call("set_collection", json!({"name": "notes", "only": ["*.md"]}));
+    assert!(!wrong && t.starts_with("Changed.") && t.contains("\"only\":[\"*.md\"]"), "{t}");
+    // what the user finds without asking for it stays so. Only something new may be apart
+    let (t, wrong) = call("set_collection", json!({"name": "notes", "apart": true}));
+    assert!(wrong && t.contains("is found among everything until now, and only the user can change that"), "{t}");
+    assert!(!call("remove_collection", json!({"name": "notes"})).1);
+    e.until("the notes to be gone", |e| e.titles("berth") == ["letter.md"]);
+    let (t, wrong) = call("set_collection", json!({"name": "Notes", "folders": notes["folders"], "only": ["*.md"], "apart": true}));
+    assert!(!wrong && t.starts_with("Made.") && t.contains("\"apart\":true"), "{t}");
+    e.until("the notes once more", |_| there());
+    assert!(call("search", json!({"query": "berth"})).0.contains("Nothing found"));
     let id = |t: &str| t.split("\nid ").nth(1).and_then(|r| r.split(' ').next()?.parse::<u64>().ok());
     let found = id(&call("search", json!({"query": "berth", "collections": ["Notes"]})).0).unwrap();
     assert!(call("read", json!({"id": found})).0.contains("free on Friday"), "what is kept apart is read when it was found");
@@ -1017,12 +1034,16 @@ fn assistants_find_lines_where_the_user_works_and_in_what_crowler_reads() {
     assert!(t.contains("> tide.md\n> 1:The tide is late.") && !t.contains("early"), "{t}");
     let (t, _) = a.call("grep", json!({"pattern": "boat", "path": d.path().join("files")}));
     assert!(t.contains("> ferry.txt\n> 1:The boat"), "{t}");
-    let (t, _) = a.call("grep", json!({"pattern": "tide", "path": "~/Private"}));
-    assert!(!t.contains("took") && t.contains("keeps a collection closed"), "{t}");
-    // nowhere else, whether there is something or not
+    assert!(a.call("grep", json!({"pattern": "tide", "path": "~/Notes/tides.md"})).0.contains("There is no file or folder"));
+    // of what is closed it hears no more than that, whether there is something or not
+    for path in ["~/Private", "~/Private/letter.md", "~/Private/nothing.md", "~/Private/no/where"] {
+        let (t, wrong) = a.call("grep", json!({"pattern": "tide", "path": path}));
+        assert!(wrong && t.starts_with("The user keeps ") && t.contains(" closed to assistants. They can open it"), "{path}: {t}");
+    }
+    // nowhere else
     for path in ["~/other", "~/other/tide.md", "~/nowhere", "~/diary"] {
         let (t, wrong) = a.call("grep", json!({"pattern": "tide", "path": path}));
-        assert!(wrong && t.contains("is not among the folders that Crowler reads. It can look in ") && t.contains("Notes"), "{path}: {t}");
+        assert!(wrong && t.contains("is not among the folders that Crowler reads. It can look in ") && t.contains("Notes") && !t.contains("Private"), "{path}: {t}");
     }
     // what the user leaves out stays so, and a home folder is no project
     for f in ["diary", ""] {
@@ -1428,7 +1449,7 @@ fn things_like_any_file_are_found_and_nothing_of_it_stays() {
     assert_eq!((code("how.txt"), code("trip.html").len()), (vec!["moor.rs".into()], 0));
     // to look again among other things it is not read again, until it changes
     assert_eq!(read.lock().unwrap().texts.iter().filter(|t| t.contains("trip.html")).count(), 1);
-    std::fs::write(other.join("trip.html"), "<p>The tenant pays the rent to the landlord each month, and the lease ends in May.</p>").unwrap();
+    std::fs::write(other.join("trip.html"), "<p>The lease says when the rent is due: 940 euros, on the first working day of each month.</p>").unwrap();
     assert_eq!(like(json!({"path": other.join("trip.html")}))[0], "lease.md");
     std::fs::write(other.join("trip.html"), trip).unwrap();
     // one that is kept is not like itself, whether it changed meanwhile or not

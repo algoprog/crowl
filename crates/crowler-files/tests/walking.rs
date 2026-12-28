@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crowler_core::Kind;
 use crowler_core::config::{AppSource, Collection, Config, Files, Indexing};
 use crowler_core::source::{Access, Done, Reader, Tray};
-use crowler_files::{FilesReader, Tools};
+use crowler_files::{FilesReader, Stands, Tools};
 use make::*;
 
 fn put(root: &Path, name: &str, b: impl AsRef<[u8]>) -> PathBuf {
@@ -162,6 +162,13 @@ fn a_collection_that_is_a_part_of_another_takes_its_rules() {
     for (at, out) in [("taxes", false), ("taxes/2025", false), ("taxes/private", true), ("taxes/2025/private", true), ("old/private", true), ("old", false), ("elsewhere", false)] {
         assert_eq!(r.leaves_out(&root.join(at)), out, "{at}");
     }
+    // for somebody who is kept from one, all that lies in it is closed, also what is left out there
+    let stands = |at: &str, closed: &[&str]| r.stands(&root.join(at), &closed.iter().map(|c| c.to_string()).collect::<Vec<_>>());
+    for (at, all, some) in [("taxes", Stands::Open, Stands::Closed), ("taxes/2025", Stands::Open, Stands::Closed), ("taxes/private", Stands::Out, Stands::Closed), ("old", Stands::Open, Stands::Open), ("old/private", Stands::Out, Stands::Out), ("elsewhere", Stands::Out, Stands::Out)] {
+        assert_eq!((stands(at, &[]), stands(at, &["taxes"])), (all, some), "{at}");
+    }
+    let open = |closed: &[String]| r.folders(closed).into_iter().map(|f| f.strip_prefix(&root).unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+    assert_eq!((open(&[]), open(&["taxes".into()])), (["nowhere", "old", "taxes"].map(String::from).into(), ["nowhere", "old"].map(String::from).into()));
 }
 
 #[test]

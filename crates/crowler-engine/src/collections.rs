@@ -2,7 +2,7 @@
 //! user lets them. What a collection is, `crowler_core::collections` says.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -218,10 +218,29 @@ fn check_left_out(before: &Config, now: &Config) -> Result<()> {
     }
     Ok(())
 }
+/// Nor may it keep out of a search in everything what the user has found there until now.
+fn check_apart(before: &Config, now: &Config, new: &[Site]) -> Result<()> {
+    let apart = |c: &Config| c.with_parts(|id| c.collection(id).is_some_and(|c| c.apart));
+    let at = |f: &String| { let at = config::expand(f.trim()); real(&at).unwrap_or(at) };
+    // the folders of these collections, with which files alone are wanted there, and their sources
+    let places = |c: &Config, of: &dyn Fn(&str) -> bool| -> (BTreeSet<(PathBuf, Vec<String>)>, BTreeSet<String>) {
+        let some: Vec<&Collection> = c.collections.iter().filter(|c| of(&c.id)).collect();
+        (some.iter().flat_map(|x| c.folders_of(x).iter().map(|f| (at(f), c.only_of(x).to_vec()))).collect(), some.iter().flat_map(|x| x.sources.iter().cloned()).collect())
+    };
+    let (was, is) = (apart(before), apart(now));
+    let ((had, knew), (has, knows)) = (places(before, &|id| was.iter().any(|w| w == id)), places(now, &|id| is.iter().any(|i| i == id)));
+    let found: Vec<PathBuf> = places(before, &|id| !was.iter().any(|w| w == id)).0.into_iter().map(|f| f.0).chain(before.files.folders.iter().map(at)).collect();
+    let folder = has.difference(&had).map(|f| &f.0).find(|f| found.iter().any(|o| f.starts_with(o) || o.starts_with(f))).map(|f| config::short(&f.to_string_lossy()));
+    match folder.or_else(|| knows.difference(&knew).find(|s| !new.iter().any(|n| **s == format!("web:{}", n.id))).cloned()) {
+        Some(what) => Err(Unfit(format!("What is in {what} is found among everything until now, and only the user can change that, in Crowler's settings, under Collections. Leave out `apart`.")).into()),
+        None => Ok(()),
+    }
+}
 /// What an assistant may not do is seen best by what comes of it: these are the settings before a change and with it, and
 /// the websites that are new.
 pub fn check_change(e: &Engine, before: &Config, now: &Config, new: &[Site]) -> Result<()> {
     check_left_out(before, now)?;
+    check_apart(before, now, new)?;
     let folders = |c: &Config| c.collections.iter().flat_map(|c| c.folders.iter().cloned()).collect::<BTreeSet<_>>();
     let (had, reader) = (folders(before), FilesReader::of(before.clone(), e.tools.clone()));
     if let Some(f) = folders(now).iter().find(|f| !had.contains(*f) && reader.leaves_out(&config::expand(f.trim()))) {
@@ -302,5 +321,35 @@ mod tests {
         refused(change("ferry", json!({"part_of": ""})), "“private/” is left out there");
         let mut now = c.clone();
         assert!(now.remove_collection("work") && check_left_out(&c, &now).is_err());
+    }
+
+    #[test]
+    fn an_assistant_cannot_hide_what_the_user_finds() {
+        let mut c = Config::default();
+        c.files.folders = vec!["~/Documents".into()];
+        for new in [json!({"name": "Work", "folders": ["~/Work"]}), json!({"name": "Drafts", "folders": ["~/Drafts", "~/Documents/old"], "only": ["*.md"], "apart": true})] {
+            c.add_collection(serde_json::from_value(new).unwrap()).unwrap();
+        }
+        let docs = Site { id: "docs".into(), ..Default::default() };
+        let checked = |now: &Config| check_apart(&c, now, std::slice::from_ref(&docs)).map_err(|e| e.to_string());
+        let make = |new: Value| { let mut now = c.clone(); now.add_collection(serde_json::from_value(new).unwrap()).unwrap(); checked(&now) };
+        let change = |id: &str, patch: Value| { let mut now = c.clone(); now.change_collection(id, &patch).unwrap(); checked(&now) };
+        // what nobody has read so far, and what is apart already
+        for fine in [json!({"name": "New", "folders": ["~/New"], "sources": ["web:docs"], "apart": true}), json!({"name": "All", "folders": ["~/Documents"], "sources": ["mail"]}), json!({"name": "Old", "part_of": "drafts"})] {
+            assert_eq!(make(fine), Ok(()));
+        }
+        assert_eq!((change("drafts", json!({"about": "x", "folders": ["~/Drafts", "~/Letters"]})), change("drafts", json!({"apart": false}))), (Ok(()), Ok(())));
+        for (r, what) in [
+            (make(json!({"name": "New", "folders": ["~/Documents/taxes"], "apart": true})), "Documents/taxes"),
+            (make(json!({"name": "New", "folders": ["~"], "apart": true})), "~"),
+            (make(json!({"name": "New", "sources": ["mail"], "apart": true})), "mail"),
+            (make(json!({"name": "New", "only": ["*.pdf"], "apart": true})), "Documents"),
+            (make(json!({"name": "New", "folders": ["~/Work/ferry"], "part_of": "drafts"})), "Work/ferry"),
+            (change("work", json!({"apart": true})), "Work"),
+            (change("work", json!({"part_of": "drafts"})), "Work"),
+            (change("drafts", json!({"only": []})), "Documents/old"),
+        ] {
+            assert!(r.as_ref().is_err_and(|e| e.starts_with("What is in ") && e.split(" is found").next().unwrap().replace('\\', "/").ends_with(what)), "{what}: {r:?}");
+        }
     }
 }
