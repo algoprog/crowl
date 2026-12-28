@@ -325,15 +325,20 @@ mod tests {
 
     #[test]
     fn an_assistant_cannot_hide_what_the_user_finds() {
+        // (not in the home folder of whoever runs this, where some of these may be: here “~” is a folder with nothing in it)
+        let d = tempfile::tempdir().unwrap();
+        let home = real(d.path()).unwrap().to_string_lossy().replace('\\', "/");
+        let its_name = home.rsplit('/').next().unwrap();
+        let here = |v: Value| -> Value { serde_json::from_str(&v.to_string().replace('~', &home)).unwrap() };
         let mut c = Config::default();
-        c.files.folders = vec!["~/Documents".into()];
+        c.files.folders = vec![format!("{home}/Documents")];
         for new in [json!({"name": "Work", "folders": ["~/Work"]}), json!({"name": "Drafts", "folders": ["~/Drafts", "~/Documents/old"], "only": ["*.md"], "apart": true})] {
-            c.add_collection(serde_json::from_value(new).unwrap()).unwrap();
+            c.add_collection(serde_json::from_value(here(new)).unwrap()).unwrap();
         }
         let docs = Site { id: "docs".into(), ..Default::default() };
         let checked = |now: &Config| check_apart(&c, now, std::slice::from_ref(&docs)).map_err(|e| e.to_string());
-        let make = |new: Value| { let mut now = c.clone(); now.add_collection(serde_json::from_value(new).unwrap()).unwrap(); checked(&now) };
-        let change = |id: &str, patch: Value| { let mut now = c.clone(); now.change_collection(id, &patch).unwrap(); checked(&now) };
+        let make = |new: Value| { let mut now = c.clone(); now.add_collection(serde_json::from_value(here(new)).unwrap()).unwrap(); checked(&now) };
+        let change = |id: &str, patch: Value| { let mut now = c.clone(); now.change_collection(id, &here(patch)).unwrap(); checked(&now) };
         // what nobody has read so far, and what is apart already
         for fine in [json!({"name": "New", "folders": ["~/New"], "sources": ["web:docs"], "apart": true}), json!({"name": "All", "folders": ["~/Documents"], "sources": ["mail"]}), json!({"name": "Old", "part_of": "drafts"})] {
             assert_eq!(make(fine), Ok(()));
@@ -341,7 +346,7 @@ mod tests {
         assert_eq!((change("drafts", json!({"about": "x", "folders": ["~/Drafts", "~/Letters"]})), change("drafts", json!({"apart": false}))), (Ok(()), Ok(())));
         for (r, what) in [
             (make(json!({"name": "New", "folders": ["~/Documents/taxes"], "apart": true})), "Documents/taxes"),
-            (make(json!({"name": "New", "folders": ["~"], "apart": true})), "~"),
+            (make(json!({"name": "New", "folders": ["~"], "apart": true})), its_name),
             (make(json!({"name": "New", "sources": ["mail"], "apart": true})), "mail"),
             (make(json!({"name": "New", "only": ["*.pdf"], "apart": true})), "Documents"),
             (make(json!({"name": "New", "folders": ["~/Work/ferry"], "part_of": "drafts"})), "Work/ferry"),

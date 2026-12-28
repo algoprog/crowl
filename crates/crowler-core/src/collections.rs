@@ -390,6 +390,9 @@ mod tests {
         serde_json::from_value(v).unwrap()
     }
 
+    /// A folder that is not there, as somebody may write it, and as the index names it.
+    const NOWHERE: (&str, &str) = if cfg!(windows) { ("Q:/nowhere/at/all", r"Q:\nowhere\at\all\") } else { ("/nowhere/at/all", "/nowhere/at/all/") };
+
     #[test]
     fn ids_come_from_names_and_are_never_the_same() {
         let mut c = Config::default();
@@ -474,7 +477,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let at = real(d.path()).unwrap().to_string_lossy().into_owned();
         assert_eq!(bare(&folder(&d.path().to_string_lossy())), at);
-        assert_eq!(folder(" /nowhere/at/all "), "/nowhere/at/all/");
+        let (typed, named) = NOWHERE;
+        assert_eq!(folder(&format!(" {typed} ")), named);
         assert_eq!((folder("https://example.com/docs?x=1#y"), bare("/"), bare("/a/b/"), bare(r"C:\")), ("https://example.com/docs/".into(), "/", "/a/b", r"C:\"));
         assert_eq!(shown(&format!("{}{}", crate::config::home().join("Work").display(), std::path::MAIN_SEPARATOR)), format!("~{}Work", std::path::MAIN_SEPARATOR));
         assert_eq!(["/a/b c/d.md", "/d.md", r"C:\a\d.md", r"\\nas\a\d.md"].map(folder_of), [("/a/b c/", "d.md"), ("/", "d.md"), (r"C:\a\", "d.md"), (r"\\nas\a\", "d.md")].map(Some));
@@ -526,6 +530,6 @@ mod tests {
         assert_eq!(c.collections.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["my-papers", "work", "my-papers-2"]);
         assert_eq!(["work", "HARBOUR", " my papers", "my-papers-2", "Everything"].map(|n| called(&c, n, &[]).unwrap().remove(0)), ["work", "work", "my-papers", "my-papers-2", "everything"]);
         assert_eq!(called(&c, "harbour", &["work"]).unwrap_err(), "There is no collection “harbour”. There are everything, my-papers, my-papers-2.");
-        assert_eq!(called(&c, "/nowhere/at/all", &[]).unwrap(), ["/nowhere/at/all/"]);
+        assert_eq!(called(&c, NOWHERE.0, &[]).unwrap(), [NOWHERE.1]);
     }
 }
