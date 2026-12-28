@@ -227,8 +227,8 @@ unsafe fn differ_avx2<const V: usize, const B: usize>(ask: &[u8], _: usize, rows
             let mut n = [_mm256_setzero_si256(); B];
             for j in 0..V {
                 let r = _mm256_loadu_si256(row.add(j * 32).cast());
-                for l in 0..B {
-                    n[l] = _mm256_add_epi8(n[l], count(_mm256_xor_si256(r, _mm256_loadu_si256(ask.as_ptr().add((l * V + j) * 32).cast()))));
+                for (l, n) in n.iter_mut().enumerate() {
+                    *n = _mm256_add_epi8(*n, count(_mm256_xor_si256(r, _mm256_loadu_si256(ask.as_ptr().add((l * V + j) * 32).cast()))));
                 }
             }
             let mut sum = 0;
