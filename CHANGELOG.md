@@ -2,7 +2,7 @@
 
 Each version of Crowler, newest first. A release takes its notes from the first part.
 
-## 0.4.0 · not out yet
+## 0.4.0 · 28 December 2026
 
 Crowl is called Crowler now. It has collections to search in, reads scans several times faster, finds lines in code sooner for you and your coding agents, and can search the web, too.
 
