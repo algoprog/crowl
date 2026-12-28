@@ -187,6 +187,21 @@ fn goes_on_at_once_after_a_pause() {
 }
 
 #[test]
+fn leaves_room_on_the_disk_and_goes_on_once_there_is_some() {
+    // no disk has as much free as this
+    let d = folder(json!({"indexing": {"keep_free_mb": 1u64 << 40}}));
+    let e = Running::start(&d.path().join("data"));
+    let files = || e.get("/v1/sources").as_array().unwrap().iter().find(|s| s["id"] == "files").cloned().unwrap();
+    e.until("the reason", |_| files()["error"].as_str().unwrap().contains("takes in nothing new"));
+    let (s, said) = e.send("POST", "/v1/ingest/plants", Some(json!({"items": [{"id": "1", "title": "Quince"}]})));
+    assert!(s != 200 && said.to_string().contains("takes in nothing new"), "{s} {said}");
+    assert!(e.titles("rent").is_empty() && e.titles("quince").is_empty());
+    e.send("PATCH", "/v1/settings", Some(json!({"indexing": {"keep_free_mb": 1}})));
+    e.send("PATCH", "/v1/source/files", Some(json!({"do": "read"})));
+    e.until("the files", |e| e.titles("rent") == ["lease.md"] && files()["error"] == "");
+}
+
+#[test]
 fn no_change_of_settings_is_lost() {
     let d = folder(json!({}));
     let e = Running::start(&d.path().join("data"));
