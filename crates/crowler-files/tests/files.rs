@@ -332,6 +332,10 @@ fn damaged_files_do_no_harm() {
     }
     let tools = Tools::new(pdfium(), None).limited(Limits { seconds: 10, ..Default::default() });
     let ix = Indexing { read_pictures: false, ..Default::default() };
+    // for its first PDF pdfium looks at every font of the computer, and a busy one takes its time over that
+    if let Some((name, b)) = all.iter().find(|f| f.0 == "a.pdf") {
+        read_bytes(b, name, "", &tools, &ix).unwrap();
+    }
     let mut n = 0;
     for (name, b) in &all {
         let mut cases: Vec<Vec<u8>> = (1..8).map(|k| b[..b.len() * k / 8].to_vec()).collect();
