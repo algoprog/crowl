@@ -209,6 +209,10 @@ impl Walk<'_> {
 /// Files found by name only that one thread takes at a time.
 const BATCH: usize = 64;
 
+/// So many new files are listed before the first of them is read. In a folder with very many more the others wait, since
+/// the list of all would take too much memory.
+const LISTED: usize = if cfg!(test) { 10 } else { 1 << 18 };
+
 /// Not the version the walk sees: what stood in the way may be gone the next time, and the file still the same.
 const AGAIN: &str = "-again";
 
@@ -664,11 +668,10 @@ impl Reader for FilesReader {
             }
         }
         let stop = AtomicBool::new(false);
-        let mut new: Vec<Seen> = vec![];
-        let mut same = 0u64;
+        let (mut same, mut listed, mut done) = (0u64, 0u64, 0u64);
         let (to, from) = sync_channel::<Step>(64);
-        let uses = std::thread::scope(|t| {
-            let uses = t.spawn(|| used::all(&roots));
+        std::thread::scope(|t| -> Res {
+            let mut asked = Some(t.spawn(|| used::all(&roots)));
             t.spawn(|| {
                 let w = Walk { me: self, to, stop: &stop };
                 // waiting for the disk, not work: more of them than cores helps little, all cores is much
@@ -683,47 +686,69 @@ impl Reader for FilesReader {
                     });
                 }
             });
-            let mut known: Vec<String> = vec![];
-            for step in from {
-                match step {
-                    Step::Found(v) => {
-                        for s in v {
-                            let ext = s.path().to_string_lossy().into_owned();
-                            if out.version(&ext).as_deref() == Some(&self.version(&s)) {
-                                out.same(&ext);
-                                same += 1;
-                                known.push(ext);
-                            } else {
-                                new.push(s);
+            let (mut uses, mut from, mut more) = (Uses::new(), from.into_iter(), true);
+            while more {
+                let mut new = vec![];
+                more = loop {
+                    let Some(step) = from.next() else { break false };
+                    match step {
+                        Step::Found(v) => {
+                            for s in v {
+                                let ext = s.path().to_string_lossy().into_owned();
+                                if out.version(&ext).as_deref() == Some(&self.version(&s)) {
+                                    out.same(&ext);
+                                    same += 1;
+                                } else {
+                                    new.push(s);
+                                    listed += 1;
+                                }
                             }
                         }
+                        Step::Closed(p) => out.warn(format!("The folder {} may not be opened, so what is in it is not found.", config::short(&p.to_string_lossy()))),
                     }
-                    Step::Closed(p) => out.warn(format!("The folder {} may not be opened, so what is in it is not found.", config::short(&p.to_string_lossy()))),
+                    out.progress(same + done, same + listed);
+                    if out.stop() {
+                        stop.store(true, Ordering::Relaxed);
+                    }
+                    if new.len() >= LISTED {
+                        break true;
+                    }
+                };
+                if let Some(a) = asked.take() {
+                    uses = a.join().unwrap_or_default();
+                    // opened since the last time, and otherwise maybe the same
+                    for (path, u) in uses.iter().filter(|(_, u)| u.last.is_none_or(|l| l >= last)) {
+                        let ext = path.to_string_lossy();
+                        if out.version(&ext).is_some() {
+                            out.uses(&ext, u.times, u.last);
+                        }
+                    }
                 }
-                out.progress(same, same + new.len() as u64);
-                if out.stop() {
-                    stop.store(true, Ordering::Relaxed);
-                }
+                self.read_these(new, &uses, &stop, (same + done, same + listed), out)?;
+                done = listed;
             }
-            let uses = uses.join().unwrap_or_default();
-            // opened since the last time, and otherwise the same
-            for ext in known {
-                if let Some(u) = uses.get(Path::new(&ext)).filter(|u| u.last.is_none_or(|l| l >= last)) {
-                    out.uses(&ext, u.times, u.last);
-                }
-            }
-            uses
-        });
-        // names first, then documents, then pictures, each from the newest on: what people look for comes soon
+            Ok(())
+        })?;
+        if stop.load(Ordering::Relaxed) {
+            return Ok(Done::Part);
+        }
+        out.set_cursor(&began.to_string());
+        Ok(if whole { Done::Whole } else { Done::Part })
+    }
+}
+
+impl FilesReader {
+    /// Reads these files and hands them in: names first, then documents, then pictures, each from the newest on, since
+    /// what people look for is to come soon. `so_far`: how many are done, and how many there are.
+    fn read_these(&self, mut new: Vec<Seen>, uses: &Uses, stop: &AtomicBool, so_far: (u64, u64), out: &mut dyn Sink) -> Res {
         new.sort_by_cached_key(|s| (self.turn(s), Reverse(s.modified)));
-        let all = same + new.len() as u64;
-        let mut done = same;
+        let (mut done, all) = so_far;
         let next = Mutex::new(new.into_iter());
         let (to, from) = sync_channel(32);
         let mut failed = None;
         std::thread::scope(|t| {
             for i in 0..self.threads() {
-                let (to, next, stop, uses) = (to.clone(), &next, &stop, &uses);
+                let (to, next) = (to.clone(), &next);
                 let work = move || {
                     no_downloads(false);
                     step_back(&self.ix.speed);
@@ -769,20 +794,77 @@ impl Reader for FilesReader {
                 }
             }
         });
-        if let Some(e) = failed {
-            return Err(e);
-        }
-        if stop.load(Ordering::Relaxed) {
-            return Ok(Done::Part);
-        }
-        out.set_cursor(&began.to_string());
-        Ok(if whole { Done::Whole } else { Done::Part })
+        failed.map_or(Ok(()), Err)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crowl_core::source::Tray;
+
+    /// Has no room for more than so many. Notes how far it is said to be.
+    struct Full(Tray, usize, (u64, u64));
+    impl Sink for Full {
+        fn version(&mut self, ext: &str) -> Option<String> {
+            self.0.version(ext)
+        }
+        fn put(&mut self, item: Found) -> Res {
+            anyhow::ensure!(self.0.items.len() < self.1, "The disk is full.");
+            self.0.put(item)
+        }
+        fn same(&mut self, ext: &str) {
+            self.0.same(ext)
+        }
+        fn gone(&mut self, ext: &str) {
+            self.0.gone(ext)
+        }
+        fn uses(&mut self, ext: &str, uses: u32, used: Option<Millis>) {
+            self.0.uses(ext, uses, used)
+        }
+        fn cursor(&self) -> String {
+            self.0.cursor()
+        }
+        fn set_cursor(&mut self, cursor: &str) {
+            self.0.set_cursor(cursor)
+        }
+        fn keep(&mut self, name: &str, bytes: &[u8]) -> Res<Media> {
+            self.0.keep(name, bytes)
+        }
+        fn stop(&self) -> bool {
+            false
+        }
+        fn progress(&mut self, done: u64, all: u64) {
+            assert!(done <= all);
+            self.2 = (done, all);
+        }
+        fn warn(&mut self, what: String) {
+            self.0.warn(what)
+        }
+    }
+
+    #[test]
+    fn a_very_large_folder_is_read_in_portions() {
+        let dir = tempfile::Builder::new().prefix("crowl").tempdir().unwrap();
+        let root = real(dir.path()).unwrap();
+        // more folders than the walk may be ahead of the reading
+        for i in 0..150 {
+            let f = root.join(format!("f{i}"));
+            std::fs::create_dir(&f).unwrap();
+            ["a.txt", "b.txt"].iter().for_each(|n| std::fs::write(f.join(n), "words").unwrap());
+        }
+        let r = FilesReader::new(Files { folders: vec![root.to_string_lossy().into()], apps: false, ..Default::default() }, Indexing::default(), Arc::new(Tools::new(None, None)));
+        let how = AppSource::default();
+        let mut t = Full(Tray::new(), 1000, (0, 0));
+        assert_eq!((r.read(&how, &mut t).unwrap(), t.0.items.len(), t.2, t.0.cursor.is_empty()), (Done::Whole, 450, (450, 450), false));
+        std::fs::write(root.join("f7/a.txt"), "other words").unwrap();
+        assert_eq!((r.read(&how, &mut t).unwrap(), t.0.same.len(), t.2), (Done::Whole, 449, (450, 450)));
+        // told to stop, or nobody can keep them: it ends in the middle
+        let mut t = Tray { most: Some(25), ..Default::default() };
+        assert!(r.read(&how, &mut t).unwrap() == Done::Part && (25..60).contains(&t.items.len()));
+        let mut t = Full(Tray::new(), 25, (0, 0));
+        assert!(r.read(&how, &mut t).unwrap_err().to_string().contains("full") && t.0.items.len() == 25 && t.0.cursor.is_empty());
+    }
 
     #[test]
     fn what_is_left_out_by_its_whole_path() {
