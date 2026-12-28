@@ -17,6 +17,8 @@ use tempfile::TempDir;
 use crate::here::{beside, stamp};
 
 const PREFIX: &str = "crowler-reading-";
+/// The time of a file moves by steps, of up to 16 ms.
+const STEP: Duration = Duration::from_millis(20);
 
 pub struct Db {
     con: Connection,
@@ -109,10 +111,19 @@ pub fn mark(file: &Path) -> String {
     format!("{}+{}", stamp(file), stamp(&beside(file, "-wal")))
 }
 
+/// Whether another change could still bear the same time as the last one.
+fn just_changed(file: &Path) -> bool {
+    fs::metadata(file).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t < STEP)
+}
+
 fn copy_to(file: &Path, dir: &Path, name: &str) -> Result<PathBuf> {
     let to = dir.join(name);
     // the app may write in the middle of the copy: then it is made again
     for _ in 0..4 {
+        // or what the app wrote right after the copy could have the same mark, and be found only once it writes again
+        if just_changed(file) || just_changed(&beside(file, "-wal")) {
+            std::thread::sleep(STEP);
+        }
         let before = mark(file);
         fs::copy(file, &to).map_err(|e| anyhow::anyhow!(plain(&e)))?;
         let (wal, wal_to) = (beside(file, "-wal"), beside(&to, "-wal"));
@@ -224,6 +235,22 @@ mod tests {
         let copy = db._copy.path().to_path_buf();
         drop(db);
         assert!(!copy.exists());
+    }
+
+    #[test]
+    fn what_changes_right_after_it_was_read_has_another_mark() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("live.db");
+        let live = Connection::open(&f).unwrap();
+        live.execute_batch("PRAGMA synchronous = OFF; CREATE TABLE t(a); INSERT INTO t VALUES (0);").unwrap();
+        for i in 1..=30 {
+            live.execute("UPDATE t SET a = ?1", [i]).unwrap();
+            let before = mark(&f);
+            assert_eq!(Db::open(&f).unwrap().query_row("SELECT a FROM t", [], |r| r.get::<_, i64>(0)).unwrap(), i);
+            assert!(!just_changed(&f), "round {i}");
+            live.execute("UPDATE t SET a = -1", []).unwrap();
+            assert_ne!(mark(&f), before, "round {i}");
+        }
     }
 
     #[test]
