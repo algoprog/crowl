@@ -3,6 +3,7 @@
 mod ahead;
 mod best;
 pub mod chunk;
+pub mod collections;
 pub mod config;
 pub mod facts;
 pub mod index;

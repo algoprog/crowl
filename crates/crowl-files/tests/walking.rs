@@ -5,7 +5,7 @@ mod make;
 use std::path::{Path, PathBuf};
 
 use crowl_core::Kind;
-use crowl_core::config::{AppSource, Files, Indexing};
+use crowl_core::config::{AppSource, Collection, Config, Files, Indexing};
 use crowl_core::source::{Access, Done, Reader, Tray};
 use crowl_files::{FilesReader, Tools};
 use make::*;
@@ -72,6 +72,92 @@ fn what_is_found_and_what_is_left_out() {
     let mut t = Tray::new();
     t.read(&reader(c), &AppSource::default()).unwrap();
     assert_eq!(names(&t, &root), [".hidden/c.txt", "Old.pages", "a.txt", "big.txt", "deep/er/b.md", "work/important.log", "work/keep.txt", "work/notes.log", "work/out/c.txt", "🌊 sea.txt"]);
+}
+
+/// Reads for everything and for these collections. "@" in their folders stands for `root`.
+fn collecting(root: &Path, files: Files, some: serde_json::Value) -> FilesReader {
+    let mut collections: Vec<Collection> = serde_json::from_value(some).unwrap();
+    let at = |f: &mut String| *f = f.replacen('@', &root.to_string_lossy(), 1).replace('/', std::path::MAIN_SEPARATOR_STR);
+    collections.iter_mut().for_each(|c| c.folders.iter_mut().for_each(at));
+    let c = Config { files, collections, ..Config::default() };
+    c.check_collections().unwrap();
+    FilesReader::of(c, tools())
+}
+/// Each name below the folder, with the collections it is in.
+fn sorted(t: &Tray, root: &Path) -> Vec<String> {
+    names(t, root).into_iter().map(|n| format!("{n}: {}", t.items[&*root.join(n.replace('/', std::path::MAIN_SEPARATOR_STR)).to_string_lossy()].collections.join(" "))).collect()
+}
+
+#[test]
+fn one_walk_says_of_each_file_which_collections_it_is_in() {
+    let (_d, root) = folder();
+    let all = ["docs/a.txt", "docs/a.log", "docs/work/b.txt", "docs/work/b.log", "docs/work/.plan.txt", "docs/work/deep/c.md", "docs/node_modules/x/d.js", "docs/node_modules/y/d.js", "extra/e.txt", "extra/out/f.txt"].map(|f| put(&root, f, "words"));
+    put(&root, "extra/.gitignore", "out/");
+    let mut c = cfg(&root.join("docs"));
+    c.skip.push("*.log".into());
+    let some = serde_json::json!([
+        // in a folder of everything, with rules of its own
+        {"id": "work", "name": "Work", "folders": ["@/docs/work"], "settings": {"files": {"skip": [], "hidden": true}}},
+        // only some files, in two folders
+        {"id": "notes", "name": "Notes", "folders": ["@/docs", "@/extra"], "only": ["*.md", "/e.txt"]},
+        // twice the same folder, and one in it, that nobody else reads
+        {"id": "extra", "name": "Extra", "folders": ["@/extra", "@/extra/", "@/extra/out"], "settings": {"files": {"gitignore": false}}},
+        // a folder that is left out for everybody else
+        {"id": "x", "name": "X", "folders": ["@/docs/node_modules/x"]},
+    ]);
+    let r = collecting(&root, c.clone(), some.clone());
+    let mut t = Tray::new();
+    assert_eq!(t.read(&r, &AppSource::default()).unwrap(), Done::Whole);
+    let found = [
+        "docs/a.txt: ", "docs/node_modules/x/d.js: x", "docs/work: ", "docs/work/.plan.txt: work", "docs/work/b.log: work", "docs/work/b.txt: work", "docs/work/deep: work", "docs/work/deep/c.md: work notes", "extra/e.txt: notes extra", "extra/out: extra",
+        "extra/out/f.txt: extra",
+    ];
+    assert_eq!(sorted(&t, &root), found);
+    assert_eq!(r.watch(), [root.join("docs"), root.join("extra")]);
+    // a watcher that names each of them, or the folders they are in, leads to the same
+    let mut each = Tray::new();
+    assert!(r.touch(&all, &mut each));
+    assert_eq!(sorted(&each, &root), found.into_iter().filter(|f| f.contains('.')).collect::<Vec<_>>());
+    let mut folders = Tray::new();
+    r.touch(&["docs/work", "docs/node_modules", "extra/out", "docs/a.txt", "extra/e.txt"].map(|f| root.join(f)), &mut folders);
+    assert_eq!(sorted(&folders, &root), found);
+    for (p, heard) in [("docs/a.log", false), ("docs/work/b.log", true), ("docs/work/.plan.txt", true), ("docs/.plan.txt", false), ("docs/node_modules/x/d.js", true), ("docs/node_modules/y/d.js", false), ("extra/e.txt", true)] {
+        assert_eq!(r.hears(&root.join(p)), heard, "{p}");
+    }
+    // other collections: nothing is read again, and each file is where it belongs now
+    let mut some: Vec<serde_json::Value> = serde_json::from_value(some).unwrap();
+    some[0]["folders"] = serde_json::json!(["@/docs/work/deep"]);
+    some[1]["only"] = serde_json::json!([]);
+    some.remove(2);
+    assert_eq!(t.read(&collecting(&root, c, some.into()), &AppSource::default()).unwrap(), Done::Whole);
+    // (the folder "work" is in "notes" too, now that it has more than files)
+    assert_eq!(t.same.len(), 7);
+    let now = sorted(&t, &root);
+    for f in ["docs/a.txt: notes", "docs/work: notes", "docs/work/b.txt: notes", "docs/work/deep/c.md: work notes", "extra/e.txt: notes"] {
+        assert!(now.contains(&f.into()), "{f} in {now:?}");
+    }
+}
+
+#[test]
+fn a_collection_reads_its_files_by_its_own_settings() {
+    let (_d, root) = folder();
+    let long = put(&root, "docs/long.txt", vec![b'x'; 3 << 20]).to_string_lossy().into_owned();
+    let picture = put(&root, "docs/a.jpg", jpeg(&photo(64, 48))).to_string_lossy().into_owned();
+    let some = |own: serde_json::Value| serde_json::json!([{"id": "docs", "name": "Docs", "folders": ["@/docs"], "settings": own}, {"id": "other", "name": "Other", "folders": ["@/docs"], "settings": {"files": {"most_mb": 9}}}]);
+    let versions = |own| {
+        let mut t = Tray::new();
+        t.read(&collecting(&root, cfg(&root), some(own)), &AppSource::default()).unwrap();
+        (t.items[&long].parts.len(), t.items[&picture].version.clone())
+    };
+    let (usual, read) = versions(serde_json::json!({}));
+    let (none, not_read) = versions(serde_json::json!({"files": {"most_mb": 2}, "indexing": {"read_pictures": false}}));
+    // (the first of them that says so decides)
+    assert_eq!((usual > 0, none), (true, 0));
+    assert_eq!((read.strip_suffix("-1").unwrap(), true), (not_read.strip_suffix("-0").unwrap(), true));
+    // switched off is off, whoever wants the folders
+    let mut t = Tray::new();
+    assert_eq!(t.read(&collecting(&root, Files { on: false, ..cfg(&root) }, some(serde_json::json!({}))), &AppSource::default()).unwrap(), Done::Part);
+    assert!(t.items.is_empty());
 }
 
 #[test]
@@ -224,9 +310,22 @@ fn a_folder_that_is_not_there_loses_nothing() {
     c.folders.push(root.join("in").to_string_lossy().into());
     let r = reader(c);
     let mut t = Tray::new();
-    assert_eq!(t.read(&r, &AppSource::default()).unwrap(), Done::Part);
-    assert_eq!((t.items.len(), t.warnings.len()), (2, 1));
-    assert_eq!((r.access(), r.watch()), (Access::Ready, vec![root]));
+    // the rest was seen as a whole: what is gone from there can go
+    assert_eq!(t.read(&r, &AppSource::default()).unwrap(), Done::Whole);
+    let below = |p: &std::path::Path| p.join("").to_string_lossy().into_owned();
+    assert_eq!((t.items.len(), t.warnings.len(), t.stays), (2, 1, vec![below("/nowhere/at/all".as_ref())]));
+    assert_eq!((r.access(), r.watch()), (Access::Ready, vec![root.clone()]));
+
+    // a link to a disk that is not plugged in now: what was there is known by its own path
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("disk/films"), root.join("films")).unwrap();
+        let mut c = cfg(&root);
+        c.folders = vec![root.join("films").to_string_lossy().into()];
+        let mut t = Tray::new();
+        assert_eq!(t.read(&reader(c), &AppSource::default()).unwrap(), Done::Whole);
+        assert_eq!(t.stays, [below(&root.join("disk/films")), below(&root.join("films"))]);
+    }
 }
 
 #[test]

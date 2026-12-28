@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { Group, Hit, Remark, Source, Told } from '@shared/types'
+import type { Collected, Group, Hit, Remark, Source, Told } from '@shared/types'
 import { api, app, away, config, engine, get, settled, status, trouble, troubles, update, useLook, useTold, wrong } from '../lib/app'
 import { type Does, GROUPS, day, is, isFile, keyOf, keys, many, pressed, readying } from '../lib/say'
 import { Icon, Over } from '../parts/bits'
@@ -13,6 +13,7 @@ import { OPEN, type Sieve, Wall } from './Wall'
 
 type Mode = 'find' | 'ask' | 'wall'
 interface Pasted { id: string; url: string; name: string }
+const NONE: never[] = []
 
 export function Search() {
   useLook()
@@ -22,6 +23,7 @@ export function Search() {
   const [tab, setTab] = useState<Group | null>(null)
   const [time, setTime] = useState<Time | null>(null)
   const [source, setSource] = useState<string | null>(null)
+  const [chosen, setChosen] = useState<string[]>([])
   const [picture, setPicture] = useState<Pasted | null>(null)
   const [like, setLike] = useState<{ hit: Hit; hits: Hit[] } | null>(null)
   const [about, setAbout] = useState<Hit | null>(null)
@@ -29,18 +31,21 @@ export function Search() {
   const [acts, setActs] = useState<{ x: number; y: number } | true | null>(null)
   const [note, setNote] = useState('')
   const [sieve, setSieve] = useState<Sieve>(OPEN)
+  // one that was removed meanwhile is looked in no more
+  const collections = c?.collections ?? NONE, within = useMemo(() => chosen.filter(id => collections.some(x => x.id === id)), [chosen, collections])
+  const inIt = within.map(id => collections.find(x => x.id === id)!.name).join(', ')
   const field = useRef<HTMLInputElement>(null)
   const shape = useRef<number[][]>([])
   const talk = useTalk()
 
-  const found = useFind({ text: like ? '' : text, tab: mode === 'wall' ? null : tab, time, source, picture: picture?.id ?? null, only: [], looks: mode === 'wall', limit: mode === 'wall' ? 600 : 60 }, mode !== 'ask' && !like)
+  const found = useFind({ text: like ? '' : text, tab: mode === 'wall' ? null : tab, time, source, within, picture: picture?.id ?? null, only: [], looks: mode === 'wall', limit: mode === 'wall' ? 600 : 60 }, mode !== 'ask' && !like)
   const hits = like?.hits ?? found.answer?.results ?? []
   const at = hits.findIndex(h => h.item.id === sel)
   const hit = hits[at] ?? null
-  const bare = mode === 'find' && !text && !picture && !like && c?.look.start_with === 'nothing' && !tab && !time && !source
+  const bare = mode === 'find' && !text && !picture && !like && c?.look.start_with === 'nothing' && !tab && !time && !source && !within.length
 
   // a new question starts at its first result; the same one, asked again, stays where the user is
-  const asked = JSON.stringify([text, tab, time?.id, source, picture?.id, like?.hit.item.id, mode === 'wall'])
+  const asked = JSON.stringify([text, tab, time?.id, source, within, picture?.id, like?.hit.item.id, mode === 'wall'])
   const before = useRef({ asked: '', half: false, moved: false })
   const pick = useCallback((id: number | null) => { before.current.moved = true; setSel(id) }, [])
   useEffect(() => {
@@ -54,7 +59,7 @@ export function Search() {
   useLayoutEffect(() => { void app.size(mode === 'wall' ? 'wall' : bare ? 'bar' : 'full') }, [mode, bare])
   useEffect(() => { if (!note) return; const t = setTimeout(() => setNote(''), 3500); return () => clearTimeout(t) }, [note])
 
-  const clear = useCallback(() => { setText(''); setTab(null); setTime(null); setSource(null); setPicture(null); setLike(null); setAbout(null); setActs(null); setSieve(OPEN); setMode('find'); talk.clear() }, [talk])
+  const clear = useCallback(() => { setText(''); setTab(null); setTime(null); setSource(null); setChosen([]); setPicture(null); setLike(null); setAbout(null); setActs(null); setSieve(OPEN); setMode('find'); talk.clear() }, [talk])
   useTold(useCallback((t: Told) => {
     if (t.what === 'shown') {
       if (!t.value.again) clear()
@@ -94,8 +99,8 @@ export function Search() {
     return s ? { name: s.name || s.key, url: s.url.replaceAll('{q}', encodeURIComponent(m[2]!)), q: m[2]! } : null
   }, [text, c])
   const similar = useCallback(async (h: Hit) => {
-    try { const got = await get<Hit[]>(`/v1/item/${h.item.id}/similar`); setLike({ hit: h, hits: got }); setText(''); setTab(null); setPicture(null) } catch (e) { trouble(e) }
-  }, [])
+    try { const got = await get<Hit[]>(`/v1/item/${h.item.id}/similar?collection=${encodeURIComponent(within.join(','))}`); setLike({ hit: h, hits: got }); setText(''); setTab(null); setPicture(null) } catch (e) { trouble(e) }
+  }, [within])
   const askAbout = useCallback((only: number) => { const h = hits.find(x => x.item.id === only) ?? null; talk.clear(); setAbout(h); setText(''); setMode('ask'); field.current?.focus() }, [hits, talk])
   const list: Act[] = useMemo(() => (hit ? actsFor(hit, text, { ask: askAbout, similar, changed: () => setNote(hit.item.pinned ? 'Unpinned' : 'Pinned'), say: setNote }) : []), [hit, text, askAbout, similar])
   const open = useCallback((id: number, how: 'open' | 'folder' = 'open') => { app.open(id, how, text).then(bad => { if (bad) setNote(bad) }, trouble) }, [text])
@@ -104,8 +109,8 @@ export function Search() {
     if (!q.trim()) { setMode('ask'); return }
     setMode('ask')
     setText('')
-    void talk.ask(q.trim(), { ...(about ? { only: [about.item.id] } : {}), filter: { ...(source ? { sources: [source] } : {}), ...(time?.id ? { after: time.after, before: time.before } : {}) } })
-  }, [talk, about, source, time])
+    void talk.ask(q.trim(), { ...(about ? { only: [about.item.id] } : {}), filter: { ...(source ? { sources: [source] } : {}), ...(within.length ? { collections: within } : {}), ...(time?.id ? { after: time.after, before: time.before } : {}) } })
+  }, [talk, about, source, within, time])
 
   const tabs = tabsOf(found)
   const turn = (by: number) => { const all: (Group | null)[] = [null, ...tabs]; setTab(all[(all.indexOf(tab) + by + all.length) % all.length] ?? null) }
@@ -127,6 +132,8 @@ export function Search() {
     if (e.nativeEvent.isComposing) return
     const does = (d: Does, f: () => void) => { if (!is(e, d)) return false; e.preventDefault(); f(); return true }
     if (does('settings', () => void app.settings()) || does('wall', () => setMode(mode === 'wall' ? 'find' : 'wall'))) return
+    // everything, then one collection after the other
+    if (collections.length && does('collection', () => { const all = ['', ...collections.map(x => x.id)], next = all[(all.indexOf(within.at(-1) ?? '') + 1) % all.length]; setChosen(next ? [next] : []) })) return
     if (does('close', () => {
       if (acts) setActs(null)
       else if (mode === 'ask' && talk.turns.at(-1)?.done === false) talk.halt()
@@ -166,6 +173,7 @@ export function Search() {
         <div className="field">
           {picture && <span className="chip"><img src={picture.url} alt="" />{picture.name}<button type="button" aria-label="Take the picture away" onClick={() => setPicture(null)}><Glyph of="close" size={13} /></button></span>}
           {like && <span className="chip">Like {like.hit.item.title}<button type="button" aria-label="Back to the search" onClick={() => setLike(null)}><Glyph of="close" size={13} /></button></span>}
+          {inIt && mode !== 'find' && <span className="chip"><Glyph of="stack" size={15} />{inIt}<button type="button" aria-label="Look in everything" onClick={() => setChosen([])}><Glyph of="close" size={13} /></button></span>}
           {mode === 'ask' && <span className="chip ask"><Glyph of="ask" size={15} />{about ? about.item.title : 'Ask'}<button type="button" aria-label="Back to the search" onClick={() => { setAbout(null); setMode('find') }}><Glyph of="close" size={13} /></button></span>}
           <input
             ref={field} autoFocus value={text} placeholder={hint} aria-label={hint} role="combobox" aria-expanded={hits.length > 0} aria-controls="results" aria-activedescendant={at >= 0 ? `r${at}` : undefined}
@@ -184,6 +192,7 @@ export function Search() {
               {(tabs.length ? tabs : tab ? [tab] : []).map(g => <button type="button" role="tab" key={g} aria-selected={tab === g} className={tab === g ? 'on' : ''} onClick={() => setTab(tab === g ? null : g)}>{GROUPS[g]}<em>{found.groups.find(x => x[0] === g)?.[1] ?? 0}</em></button>)}
             </div>
             <Remarks of={found.answer?.understood.remarks ?? []} guessed={found.answer?.understood.guessed ?? []} />
+            {collections.length > 0 && <Within name={inIt} now={within} set={setChosen} />}
             <Narrow time={time} setTime={setTime} source={source} setSource={setSource} />
           </div>
           {hits.length || web ? (
@@ -202,7 +211,7 @@ export function Search() {
                 </Preview>
               ) : <div className="prev" />)}
             </div>
-          ) : like ? <Alone title={like.hit.item.title} back={() => setLike(null)} /> : found.answer || found.error ? <Nothing text={text} error={found.error} narrowed={!!(tab || time || source)} widen={() => { setTab(null); setTime(null); setSource(null) }} ask={() => ask(text)} /> : <div className="cols" />}
+          ) : like ? <Alone title={like.hit.item.title} back={() => setLike(null)} /> : found.answer || found.error ? <Nothing text={text} error={found.error} narrowed={!!(tab || time || source || inIt)} widen={() => { setTab(null); setTime(null); setSource(null); setChosen([]) }} ask={() => ask(text)} /> : <div className="cols" />}
         </>
       )}
       {mode === 'ask' && <AskView turns={talk.turns} ask={ask} halt={talk.halt} />}
@@ -220,6 +229,32 @@ function Remarks({ of, guessed }: { of: Remark[]; guessed: [string, string][] })
     <div className="remarks">
       {of.filter(r => r.from !== null && r.to !== null).map(r => <span key={r.said} title={`“${r.said}” comes first`}><Glyph of="clock" size={13} />{day(r.from!)}{r.to! - r.from! > 100_000_000 && ` to ${day(r.to! - 1)}`}</span>)}
       {guessed.slice(0, 1).map(([said, meant]) => <span key={said}>“{said}” read as “{meant}”</span>)}
+    </div>
+  )
+}
+
+/** Which collections are looked in. It is not there before the user has made one. */
+function Within({ name, now, set }: { name: string; now: string[]; set: (ids: string[]) => void }) {
+  const [open, setOpen] = useState(false)
+  const [all, setAll] = useState<Collected[]>([])
+  useEffect(() => { if (open) get<Collected[]>('/v1/collections').then(setAll, trouble) }, [open])
+  const pick = (id: string, more: boolean) => {
+    if (id === 'everything') set([])
+    else set(!more ? [id] : now.includes(id) ? now.filter(x => x !== id) : [...now, id])
+    if (!more) setOpen(false)
+  }
+  return (
+    <div className="narrow within">
+      <button type="button" data-over className={name ? 'set' : ''} aria-expanded={open} title={`Where to look (${keys(keyOf('collection'))} for the next)`} onClick={() => setOpen(!open)}><Glyph of="stack" size={15} /><span>{name || 'Everything'}</span><Glyph of="down" size={14} /></button>
+      {open && (
+        <Over onClose={() => setOpen(false)} className="narrower">
+          <div>
+            <h4>Look in</h4>
+            {all.map(x => <button type="button" key={x.id} aria-pressed={x.id === 'everything' ? !now.length : now.includes(x.id)} className={(x.id === 'everything' ? !now.length : now.includes(x.id)) ? 'on' : ''} title={x.about || undefined} onClick={e => pick(x.id, e.metaKey || e.ctrlKey)}><span>{x.name}</span><em>{x.items.toLocaleString()}</em></button>)}
+            {all.length > 2 && <p>{keys('Mod')} and a click: several at once</p>}
+          </div>
+        </Over>
+      )}
     </div>
   )
 }

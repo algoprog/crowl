@@ -15,6 +15,7 @@ use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
+use crowl_core::collections::EVERYTHING;
 use crowl_core::config::{Config, EXPLAINED, Llm as LlmSettings};
 use crowl_core::index::Request;
 use crowl_core::query::Filter;
@@ -29,6 +30,7 @@ use tokio_stream::wrappers::{BroadcastStream, UnboundedReceiverStream};
 use crate::answer::{self, Ask};
 use crate::assistants::{self, Call};
 use crate::batch::{Batch, Unfit};
+use crate::collections;
 use crate::engine::{Engine, Place, Whose};
 use crate::guests::{Guests, Unknown, Wishes};
 use crate::host::{Around, Listening};
@@ -170,6 +172,8 @@ fn for_the_user() -> Router<Arc<Engine>> {
         .route("/v1/settings/explained", get(async || Json(json!({"groups": EXPLAINED, "plain": Config::default()}))))
         .route("/v1/key/{name}", get(has_key).put(set_key))
         .route("/v1/source/{id}", patch(source_do))
+        .route("/v1/collections", get(async |State(e): E| -> Got { Ok(Json(json!(apart(move || collections::list(&e)).await?))) }).post(add_collection))
+        .route("/v1/collections/{id}", get(collection).patch(change_collection).delete(remove_collection))
         .route("/v1/site/{id}", get(async |State(e): E, Path(id): Path<String>| -> Got { Ok(Json(json!(apart(move || e.crawler()?.status(&id)).await?))) }))
         .route("/v1/connect", post(connect))
         .route("/v1/assistants", get(async |State(e): E| -> Got { Ok(Json(apart(move || Ok(assistants::state(&e))).await?)) }))
@@ -306,8 +310,22 @@ async fn embeddings(State(e): E, Extension(w): Extension<Whose>, Json(r): Json<E
 
 // ---- searching
 
-async fn search(a: Asks, Json(r): Json<Request>) -> Got {
-    Ok(Json(json!(a.apart(move |e, p| e.search(p, &r, Duration::from_millis(if r.typing { 250 } else { 4000 }))).await?)))
+async fn search(a: Asks, Json(mut r): Json<Request>) -> Got {
+    let found = a.apart(move |e, p| {
+        named(p, &mut r.filter)?;
+        e.search(p, &r, Duration::from_millis(if r.typing { 250 } else { 4000 }))
+    });
+    Ok(Json(json!(found.await?)))
+}
+/// The user's collections go by their names too, and one that is not there is said. An app knows its own.
+fn named(p: &Place, f: &mut Filter) -> anyhow::Result<()> {
+    if let Place::User(e) = p {
+        let c = e.ix.config();
+        for some in [&mut f.collections, &mut f.not_in].into_iter().filter(|some| !some.is_empty()) {
+            *some = c.collections_called(some, &[]).map_err(|err| Unfit(said(&err)))?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Default, Deserialize)]
@@ -317,11 +335,15 @@ struct ByAddress {
     kind: String,
     group: String,
     source: String,
+    collection: String,
     limit: usize,
 }
-async fn search_by_address(who: Asks, Query(a): Query<ByAddress>) -> Got {
+fn by_address(a: &ByAddress) -> Filter {
     let list = |s: &str| s.split(',').filter(|x| !x.is_empty()).map(String::from).collect::<Vec<_>>();
-    let filter = Filter { kinds: list(&a.kind).iter().filter_map(|k| Kind::from_id(k)).collect(), groups: list(&a.group).iter().filter_map(|g| Group::from_id(g)).collect(), sources: list(&a.source), ..Default::default() };
+    Filter { kinds: list(&a.kind).iter().filter_map(|k| Kind::from_id(k)).collect(), groups: list(&a.group).iter().filter_map(|g| Group::from_id(g)).collect(), sources: list(&a.source), collections: list(&a.collection), ..Default::default() }
+}
+async fn search_by_address(who: Asks, Query(a): Query<ByAddress>) -> Got {
+    let filter = by_address(&a);
     search(who, Json(Request { text: a.q, filter, limit: a.limit, ..Default::default() })).await
 }
 
@@ -335,7 +357,8 @@ async fn complete(a: Asks, Query(t): Query<Typed>) -> Got {
     Ok(Json(json!(a.apart(move |_, p| p.ix().complete(&t.text, if t.most == 0 { 6 } else { t.most.min(50) })).await?)))
 }
 
-async fn ask(State(e): E, Json(a): Json<Ask>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+async fn ask(State(e): E, Json(mut a): Json<Ask>) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, Wrong> {
+    named(&Place::User(&e), &mut a.filter)?;
     let (to, from) = tokio::sync::mpsc::unbounded_channel::<Value>();
     tokio::spawn(async move {
         let out = to.clone();
@@ -344,7 +367,36 @@ async fn ask(State(e): E, Json(a): Json<Ask>) -> Sse<impl Stream<Item = Result<E
             _ = to.send(json!({"error": said(&err)}));
         }
     });
-    Sse::new(UnboundedReceiverStream::new(from).map(|v| Ok(Event::default().data(v.to_string())))).keep_alive(KeepAlive::default())
+    Ok(Sse::new(UnboundedReceiverStream::new(from).map(|v| Ok(Event::default().data(v.to_string())))).keep_alive(KeepAlive::default()))
+}
+
+// ---- collections
+
+async fn collection(State(e): E, Path(id): Path<String>) -> Got {
+    apart(move || collections::one(&e, &id, &[])).await?.map(Json).ok_or_else(|| none("collection"))
+}
+async fn add_collection(State(e): E, Json(new): Json<Value>) -> Got {
+    let made = apart(move || {
+        let id = collections::add(&e, new, |_| Ok(()))?;
+        collections::one(&e, &id, &[])
+    });
+    Ok(Json(json!(made.await?)))
+}
+async fn change_collection(State(e): E, Path(id): Path<String>, Json(p): Json<Value>) -> Got {
+    if id != EVERYTHING && e.ix.config().collection(&id).is_none() {
+        return Err(none("collection"));
+    }
+    let now = apart(move || {
+        collections::change(&e, &id, p, |_| Ok(()))?;
+        collections::one(&e, &id, &[])
+    });
+    Ok(Json(json!(now.await?)))
+}
+async fn remove_collection(State(e): E, Path(id): Path<String>) -> Got {
+    if id == EVERYTHING {
+        return Err(bad("“everything” cannot be removed: it is all that Crowl keeps."));
+    }
+    if apart(move || collections::remove(&e, &id)).await? { Ok(Json(json!({}))) } else { Err(none("collection")) }
 }
 
 // ---- items
@@ -368,8 +420,13 @@ async fn item(a: Asks, Path(id): Path<u32>, Query(w): Query<Which>) -> Got {
     .ok_or_else(|| none("item"))
 }
 
-async fn similar(a: Asks, Path(id): Path<u32>) -> Got {
-    Ok(Json(json!(a.apart(move |_, p| p.ix().similar(id, &Filter::default(), 30)).await?)))
+async fn similar(a: Asks, Path(id): Path<u32>, Query(w): Query<ByAddress>) -> Got {
+    let mut filter = by_address(&w);
+    let found = a.apart(move |_, p| {
+        named(p, &mut filter)?;
+        p.ix().similar(id, &filter, if w.limit == 0 { 30 } else { w.limit.min(200) })
+    });
+    Ok(Json(json!(found.await?)))
 }
 
 #[derive(Default, Deserialize)]
@@ -457,7 +514,7 @@ async fn marks(State(e): E, Path((id, n)): Path<(u32, u32)>, Query(w): Query<Wor
 // ---- settings and sources
 
 async fn set(State(e): E, Json(p): Json<Value>) -> Got {
-    e.ix.config().patched(&p).map_err(|e| bad(said(&e)))?;
+    e.ix.config().patched(&p).and_then(|c| if p["collections"].is_null() { Ok(()) } else { c.check_collections() }).map_err(|e| bad(said(&e)))?;
     Ok(Json(json!(*apart(move || e.change_settings(&p)).await?)))
 }
 
@@ -520,12 +577,19 @@ async fn forget(a: Asks, Path(id): Path<String>) -> Got {
 }
 
 /// Other programs hand in items of their own.
-async fn ingest(a: Asks, Path(source): Path<String>, Json(b): Json<Batch>) -> Got {
+async fn ingest(a: Asks, Path(source): Path<String>, Json(mut b): Json<Batch>) -> Got {
     if source.is_empty() || source.len() > 60 || !source.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)) {
         return Err(bad("The name of a source has only letters, digits, and - _ ."));
     }
     let (warnings, _, taken) = a
         .apart(move |e, p| {
+            if let Place::User(e) = p {
+                let c = e.ix.config();
+                for i in b.items.iter_mut().filter(|i| !i.collections.is_empty()) {
+                    i.collections = c.collections_called(&i.collections, &[]).map_err(|err| Unfit(said(&err)))?;
+                    i.collections.retain(|id| id != EVERYTHING);
+                }
+            }
             let stop = AtomicBool::new(false);
             let mut out = Intake::into(e, p.ix(), &source, &p.ix().source_name(&source), &stop)?;
             let how = Ok(b.end().unwrap_or(Done::Part));

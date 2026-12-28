@@ -59,6 +59,8 @@ export interface Hit {
   why: Why[]
   /** The same thing found elsewhere too: item number and where. */
   also: [number, string][]
+  /** The collections it is in, by id. */
+  collections?: string[]
 }
 
 export interface Filter {
@@ -69,6 +71,8 @@ export interface Filter {
   people?: string[]
   places?: string[]
   categories?: string[]
+  /** By id. None: everything, but for what is kept apart. */
+  collections?: string[]
   after?: number | null
   before?: number | null
   pinned?: boolean
@@ -198,6 +202,28 @@ export interface Look {
 export interface Llm { on: boolean; service: string; base_url: string; model: string; label_model: string; key: string; vision: boolean; temperature: number; context: number; answer: number; extra: Record<string, unknown> }
 export interface AppSource { on: boolean; days: number; skip: string[]; with: Record<string, unknown> }
 export interface Site { id: string; name: string; on: boolean; start: string[]; keep: string[]; skip: string[]; depth: number; pages: number; every_hours: number; at_once: number; pause_ms: number; robots: boolean; javascript: string; pictures: boolean; screenshots: boolean; signed_in: string }
+/** A part of all that is kept, with places and settings of its own. */
+export interface Collection {
+  id: string
+  name: string
+  about: string
+  folders: string[]
+  skip: string[]
+  only: string[]
+  /** Whole sources, by id: "slack:work", "web:handbook". */
+  sources: string[]
+  /** Found only when it is looked in. */
+  apart: boolean
+  assistants: boolean
+  /** What it has otherwise than the rest. */
+  settings: {
+    files?: { hidden?: boolean; gitignore?: boolean; kinds?: string[]; most_mb?: number }
+    indexing?: { read_pictures?: boolean; learn?: Record<string, boolean> } & Record<string, unknown>
+    ranking?: Record<string, unknown>
+  }
+}
+/** The same with what is in it now, and those of its folders that are not there. */
+export interface Collected extends Collection { items: number; kinds: Partial<Record<Kind, number>>; reading: boolean; missing: string[] }
 export interface Account { id: string; service: string; name: string; on: boolean; every_minutes: number; days: number; keep: string[]; skip: string[]; with: Record<string, unknown> }
 export interface Action { name: string; kinds: Kind[]; run: string[]; open: string; key: string }
 export interface WebSearch { key: string; name: string; url: string }
@@ -213,13 +239,15 @@ export interface Config {
   apps: Record<string, AppSource>
   sites: Site[]
   accounts: Account[]
+  collections: Collection[]
   llm: Llm
   labels: { with: string; categories: Category[]; keywords: boolean; summary: boolean; kinds: string[] }
   ask: Record<string, unknown>
   actions: Action[]
   web_searches: WebSearch[]
-  /** `find`: by tab, whether they may have what is in it. What is not named is open to them. */
-  assistants: { on: boolean; find: Record<string, boolean> }
+  /** `find`: by tab, whether they may have what is in it. What is not named is open to them. `collections`: they may make,
+   * change and remove collections. */
+  assistants: { on: boolean; find: Record<string, boolean>; collections: boolean }
   updates: { automatic: boolean }
 }
 /** A part of a settings change: objects are merged, `null` puts the default back. */

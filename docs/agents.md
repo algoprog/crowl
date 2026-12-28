@@ -1,6 +1,6 @@
 # Crowl for AI assistants
 
-Claude, Codex and other assistants on your computer can use Crowl to find what is yours: files and what is in them, pictures, videos, notes, web pages you visited, what you talked about with an assistant last month. They search as you do, by words and by meaning, and read only what fits, instead of going through folders and guessing names. They can change nothing.
+Claude, Codex and other assistants on your computer can use Crowl to find what is yours: files and what is in them, pictures, videos, notes, web pages you visited, what you talked about with an assistant last month. They search as you do, by words and by meaning, and read only what fits, instead of going through folders and guessing names. They change none of your things.
 
 It is off until you connect one.
 
@@ -43,8 +43,22 @@ The command is there as soon as assistants are switched on in Settings, and stay
 | `read` | The text of a result, in parts, or only the passages about one thing |
 | `view` | A photo, a page of a PDF, a picture in a document, or a moment of a video, as a picture |
 | `sources` | What Crowl has read, and what you keep closed |
+| `collections` | Your [collections](collections.md), and what is in each |
+| `set_collection`, `remove_collection` | Makes a collection, changes or removes one. [Only once you allow it](#collections) |
 
 Answers are short, so that they take little of the room an assistant has.
+
+## Collections
+
+A [collection](collections.md) keeps an assistant to one project or one topic: *“Look in my tax papers: what did I pay for the train last year?”* It sees which ones there are, and what you wrote they are about.
+
+You can also have it set them up. Switch on **Let them set up collections** in Settings, AI assistants, then ask: *“Make a collection of ~/Code/ferry and the docs at docs.example.com, with the code found by what it does.”* It is off at first, since a new folder or website is then read and found. Even then an assistant
+
+- can add only folders below your home folder, none that are hidden or that belong to the system or to programs,
+- can add only websites on the internet, none in your own network,
+- cannot have hidden files read, and cannot open to assistants what you closed to them.
+
+A collection that is not open to assistants is not found, not listed and not named to them.
 
 ## What it may find
 
@@ -61,7 +75,7 @@ Two things these switches cannot do:
 
 ## For an agent of your own
 
-The tools speak the [Model Context Protocol](https://modelcontextprotocol.io) over standard input and output: its version of 2026-07-28, and those since 2024-11-05 that begin with a greeting. Without it, the same four are one request away, with the port and the secret word from [`engine.json`](scripts.md#over-http):
+The tools speak the [Model Context Protocol](https://modelcontextprotocol.io) over standard input and output: its version of 2026-07-28, and those since 2024-11-05 that begin with a greeting. Without it, the same tools are one request away, with the port and the secret word from [`engine.json`](scripts.md#over-http):
 
 ```python
 answer = ask("/v1/assistants/ask", {"who": "my-agent", "tool": "search", "with": {"query": "how long is my notice period", "limit": 3}})

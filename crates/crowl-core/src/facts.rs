@@ -1,4 +1,4 @@
-//! What ordering and filters need to know of every item, however many there are: 20 bytes each, in a file where an item
+//! What ordering and filters need to know of every item, however many there are: 24 bytes each, in a file where an item
 //! is found by its number. Nothing of it has to be read when Crowl starts, or to fit in memory. What holds for each
 //! thousand neighbours together is kept as well, so that whole thousands can be passed over.
 //!
@@ -31,6 +31,9 @@ pub struct Brief {
     opened: u32,
     pub uses: u16,
     pub opens: u16,
+    /// The number of the set of collections it is in.
+    pub set: u16,
+    _rest: u16,
 }
 pub const STARRED: u8 = 1;
 pub const PINNED: u8 = 2;
@@ -59,10 +62,15 @@ impl Brief {
             opened: (opened / MINUTE).clamp(0, u32::MAX as i64) as u32,
             uses: uses.min(u16::MAX as u32) as u16,
             opens: opens.min(u16::MAX as u32) as u16,
+            ..Brief::default()
         }
     }
     pub fn with(self, flags: u8) -> Brief {
         Brief { flags: self.flags | flags, ..self }
+    }
+    /// The same in the set of collections with this number.
+    pub fn within(self, set: u16) -> Brief {
+        Brief { set, ..self }
     }
     pub fn live(&self) -> bool {
         self.flags & LIVE != 0
@@ -92,9 +100,10 @@ pub const UNDATED: f32 = 0.4;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Zone {
-    /// A bit for each kind there is, and for each source; some sources share one.
+    /// A bit for each kind there is, and for each source and each set of collections; some of these share one.
     pub kinds: u32,
     pub sources: u32,
+    pub sets: u32,
     /// In minutes.
     oldest: i32,
     newest: i32,
@@ -119,6 +128,7 @@ impl Zone {
         for b in all.iter().filter(|b| b.live()) {
             z.kinds |= 1 << (b.kind & 31);
             z.sources |= 1 << (b.src & 31);
+            z.sets |= 1 << (b.set & 31);
             z.oldest = z.oldest.min(b.date);
             z.newest = z.newest.max(b.date);
             z.last = z.last.max(b.used).max(b.opened);
@@ -159,7 +169,7 @@ fn level(times: f32, at: u32, days: f32) -> f32 {
     times.log2() + at as f32 / 1440.0 / days + 1e-3
 }
 
-const MAGIC: u32 = 0x4346_4131; // "CFA1"
+const MAGIC: u32 = 0x4346_4132; // "CFA2"
 const HEAD: usize = 64;
 const BRIEF: usize = std::mem::size_of::<Brief>();
 const WIDE: usize = std::mem::size_of::<Zone>();
@@ -205,7 +215,7 @@ const UNKNOWN: u32 = u32::MAX;
 impl View {
     pub fn brief(&self, item: u32) -> Option<Brief> {
         let i = item as usize;
-        (i < self.room * ZONE).then(|| self.each.read::<Brief, 5>(HEAD + i * BRIEF)).filter(Brief::live)
+        (i < self.room * ZONE).then(|| self.each.read::<Brief, 6>(HEAD + i * BRIEF)).filter(Brief::live)
     }
     /// These items will be asked for soon.
     pub fn expect(&self, items: impl Iterator<Item = u32>, asked: &Asked) {
@@ -223,7 +233,7 @@ impl View {
         self.room
     }
     pub fn zone(&self, n: usize) -> Zone {
-        self.zones.read::<Zone, 9>(HEAD + n * WIDE)
+        self.zones.read::<Zone, 10>(HEAD + n * WIDE)
     }
     /// By how many times an item of this zone is lifted at most. 0: there is none in it.
     pub fn most(&self, n: usize) -> f32 {
@@ -249,11 +259,14 @@ impl View {
     }
     /// The items of a zone.
     pub fn each(&self, zone: usize) -> impl Iterator<Item = (u32, Brief)> + '_ {
-        (zone * ZONE..(zone + 1) * ZONE).map(|i| (i as u32, self.each.read::<Brief, 5>(HEAD + i * BRIEF))).filter(|(_, b)| b.live())
+        (zone * ZONE..(zone + 1) * ZONE).map(|i| (i as u32, self.each.read::<Brief, 6>(HEAD + i * BRIEF))).filter(|(_, b)| b.live())
+    }
+    fn by(&self, lifts: Lifts) -> Arc<View> {
+        Arc::new(View { each: self.each.clone(), zones: self.zones.clone(), room: self.room, lifts: Arc::new(lifts), most: unknown(self.room), highest: AtomicU64::new(UNKNOWN as u64) })
     }
     fn reckon(&self, zone: usize) {
-        let all: Vec<Brief> = (zone * ZONE..(zone + 1) * ZONE).map(|i| self.each.read::<Brief, 5>(HEAD + i * BRIEF)).collect();
-        self.zones.write::<Zone, 9>(HEAD + zone * WIDE, &Zone::of(&all));
+        let all: Vec<Brief> = (zone * ZONE..(zone + 1) * ZONE).map(|i| self.each.read::<Brief, 6>(HEAD + i * BRIEF)).collect();
+        self.zones.write::<Zone, 10>(HEAD + zone * WIDE, &Zone::of(&all));
         self.most[zone].store(UNKNOWN, Ordering::Relaxed);
         _ = self.highest.fetch_update(Ordering::AcqRel, Ordering::Relaxed, |h| Some(((h >> 32) + 1) << 32 | UNKNOWN as u64));
     }
@@ -299,6 +312,10 @@ impl Facts {
     pub fn view(&self) -> Arc<View> {
         self.now.read().clone()
     }
+    /// The same for one search that lifts things otherwise.
+    pub fn view_by(&self, lifts: Lifts) -> Arc<View> {
+        self.view().by(lifts)
+    }
 
     /// Takes in what `all` says of the items, by their numbers, in place of all that was there. The store is to be told the
     /// stamp only once this is done.
@@ -311,7 +328,7 @@ impl Facts {
         v.each.at(HEAD, v.room * ZONE * BRIEF / 4).par_iter().with_min_len(1 << 16).filter(|a| a.load(Ordering::Relaxed) != 0).for_each(|a| a.store(0, Ordering::Relaxed));
         all(&mut |id, b| {
             if (id as usize) < v.room * ZONE {
-                v.each.write::<Brief, 5>(HEAD + id as usize * BRIEF, &b);
+                v.each.write::<Brief, 6>(HEAD + id as usize * BRIEF, &b);
             }
         })?;
         (0..v.room).into_par_iter().for_each(|z| v.reckon(z));
@@ -327,7 +344,7 @@ impl Facts {
         let _one = self.writing.lock();
         let (b, zone) = (is()?, id as usize / ZONE);
         let v = self.room_for(zone + 1)?;
-        v.each.write::<Brief, 5>(HEAD + id as usize * BRIEF, &b);
+        v.each.write::<Brief, 6>(HEAD + id as usize * BRIEF, &b);
         v.reckon(zone);
         Ok(())
     }
@@ -335,8 +352,8 @@ impl Facts {
     /// Lifts are reckoned anew: by other settings, or because time passed.
     pub fn lift(&self, lifts: Lifts) {
         let _one = self.writing.lock();
-        let v = self.view();
-        *self.now.write() = Arc::new(View { each: v.each.clone(), zones: v.zones.clone(), room: v.room, lifts: Arc::new(lifts), most: unknown(v.room), highest: AtomicU64::new(UNKNOWN as u64) });
+        let v = self.view().by(lifts);
+        *self.now.write() = v;
     }
 
     /// Writes everything down to the disk.
@@ -385,7 +402,7 @@ mod tests {
         let flags = [0, 0, 0, STARRED, PINNED, LOOKS][rng.random_range(0..6)];
         let (uses, opens) = (rng.random_range(0..4u32) * rng.random_range(0..40), rng.random_range(0..3));
         let used = if rng.random_range(0..5) == 0 { 0 } else { ago(rng, 300) };
-        Brief::new(kind, rng.random_range(1..3), flags, ago(rng, 3000), uses, used, opens, if opens > 0 { ago(rng, 90) } else { 0 })
+        Brief::new(kind, rng.random_range(1..3), flags, ago(rng, 3000), uses, used, opens, if opens > 0 { ago(rng, 90) } else { 0 }).within(rng.random_range(0..40))
     }
 
     #[test]
@@ -440,7 +457,7 @@ mod tests {
             assert!(v.most(z) >= most * 0.99999, "{} is less than {most}", v.most(z));
             close += (v.most(z) < most * 1.28) as usize;
             let (one, all) = (v.zone(z), v.each(z).collect::<Vec<_>>());
-            assert!(all.iter().all(|(_, b)| one.kinds >> b.kind & 1 == 1 && one.sources >> b.src & 1 == 1 && b.date() >= one.oldest() && b.date() <= one.newest() && b.used().max(b.opened()) <= one.last()));
+            assert!(all.iter().all(|(_, b)| one.kinds >> b.kind & 1 == 1 && one.sources >> b.src & 1 == 1 && one.sets >> (b.set & 31) & 1 == 1 && b.date() >= one.oldest() && b.date() <= one.newest() && b.used().max(b.opened()) <= one.last()));
         }
         assert!(close > 80, "{close}");
         // what is lifted by other settings

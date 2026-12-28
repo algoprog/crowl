@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::ahead::Asked;
 use crate::best;
 use crate::chunk::{self, Form, OVERVIEW, Sizes};
-use crate::config::{About, Config};
+use crate::collections::EVERYTHING;
+use crate::config::{About, Collection, Config};
 use crate::facts::{Brief, Facts, LOOKS, PINNED, STARRED, View, ZONE, Zone};
 use crate::items::{Items, Sieve};
 use crate::lexical::{Lexical, Lift, Meant, Place};
@@ -26,6 +27,44 @@ use crate::store::{Cut, Put, Store, Todo, Whole, damaged, older};
 use crate::vectors::{Found as Near, Late, New, Only, Shape, Vectors};
 use crate::worth::{self, Passage};
 
+/// What is in some collections: by the number of a set of them, and by that of a source which one of them has as a whole.
+#[derive(Default)]
+struct In {
+    sets: Vec<bool>,
+    sources: Vec<bool>,
+}
+impl In {
+    fn has(&self, src: u16, set: u16) -> bool {
+        self.sets.get(set as usize) == Some(&true) || self.sources.get(src as usize) == Some(&true)
+    }
+    fn is_empty(&self) -> bool {
+        !self.sets.contains(&true) && !self.sources.contains(&true)
+    }
+}
+/// Which collections are looked in.
+struct Scope {
+    /// Those that were asked for, and a bit for each of their sets and sources as a zone has them.
+    some: In,
+    bits: [u32; 2],
+    /// Also all that no collection keeps apart.
+    all: bool,
+    apart: In,
+    /// Nothing that is in these.
+    not: In,
+}
+impl Scope {
+    fn has(&self, src: u16, set: u16) -> bool {
+        (self.some.has(src, set) || self.all && !self.apart.has(src, set)) && !self.not.has(src, set)
+    }
+    fn zone(&self, z: &Zone) -> bool {
+        self.all || z.sets & self.bits[0] != 0 || z.sources & self.bits[1] != 0
+    }
+}
+/// A bit for each of these that is wanted, which some share.
+fn bits(wanted: &[bool]) -> u32 {
+    wanted.iter().enumerate().filter(|(_, may)| **may).fold(0, |bits, (i, _)| bits | 1 << (i & 31))
+}
+
 /// The items a search may find, with what each is lifted by.
 struct Allowed {
     facts: Arc<View>,
@@ -34,11 +73,14 @@ struct Allowed {
     sources: Option<Vec<bool>>,
     /// Those as a zone has them: a bit each, which some share.
     bits: u32,
+    /// None: in all collections, and none keeps anything apart.
+    scope: Option<Scope>,
     after: Millis,
     before: Millis,
     pinned: bool,
     looks: bool,
-    /// Those that pass what the word index tells (people, places, categories, endings), or that were named one by one.
+    /// Those that pass what the word index tells (people, places, categories, endings), that are in a small collection, or
+    /// that were named one by one.
     only: Option<Arc<Items>>,
     /// Where their passages are in the word index.
     places: Option<Arc<Vec<Place>>>,
@@ -54,7 +96,8 @@ impl Allowed {
     }
     /// What kind and source do not say.
     fn late(&self, item: u32, b: &Brief) -> bool {
-        (self.after == Millis::MIN || b.date() >= self.after)
+        self.scope.as_ref().is_none_or(|s| s.has(b.src, b.set))
+            && (self.after == Millis::MIN || b.date() >= self.after)
             && (self.before == Millis::MAX || b.date() < self.before)
             && (!self.pinned || b.flags & (PINNED | STARRED) != 0)
             && (!self.looks || b.flags & LOOKS != 0)
@@ -66,7 +109,7 @@ impl Allowed {
     }
     /// Whether it is something that has to be looked up for each.
     fn asks_each(&self) -> bool {
-        self.after != Millis::MIN || self.before != Millis::MAX || self.pinned || self.looks
+        self.scope.is_some() || self.after != Millis::MIN || self.before != Millis::MAX || self.pinned || self.looks
     }
     /// Whether an item may pass, as far as can be told without looking it up.
     fn likely(&self, item: u32) -> bool {
@@ -81,6 +124,7 @@ impl Allowed {
         z.live > 0
             && z.kinds & self.kinds != 0
             && z.sources & self.bits != 0
+            && self.scope.as_ref().is_none_or(|s| s.zone(z))
             && (self.after == Millis::MIN || z.newest() >= self.after)
             && (self.before == Millis::MAX || z.oldest() < self.before)
             && (!self.pinned || z.flags & (PINNED | STARRED) != 0)
@@ -147,6 +191,8 @@ const FACTS: &str = "facts";
 const CHANGES: usize = 50_000;
 /// The vectors are sorted when so many came in since the last time.
 const TO_SORT: usize = 1 << 15;
+/// So many items that a filter lets through are looked up one by one.
+const NAMED: usize = 2000;
 
 pub struct Index {
     dir: PathBuf,
@@ -155,6 +201,8 @@ pub struct Index {
     of_app: bool,
     anew: bool,
     config: RwLock<Arc<Config>>,
+    /// Settings as they are with those of some collections, by their number and that of a source, made of these settings.
+    own: Mutex<(Arc<Config>, HashMap<(u16, u16), Arc<Config>>)>,
     pub store: Store,
     words: Lexical,
     vectors: RwLock<Option<Arc<Vectors>>>,
@@ -233,6 +281,9 @@ pub struct Hit {
     pub item: Item,
     pub group: Group,
     pub source_name: String,
+    /// The collections it is in, by id.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub collections: Vec<String>,
     /// Pieces of the title and of the text; every second one is a match.
     pub title: Vec<String>,
     pub text: Vec<String>,
@@ -297,6 +348,13 @@ pub fn describe(item: &Item, source: &str, about: &About, tz: &jiff::tz::TimeZon
     s
 }
 
+/// The rule by which things are learned, with the collections' own.
+fn rule(c: &Config) -> String {
+    let own: Vec<String> = c.collections.iter().filter_map(|x| Some(format!("{} {} {:?}", x.id, x.settings.get("indexing")?.get("learn")?, x.sources))).collect();
+    let all = worth::rule(&c.indexing.learn);
+    if own.is_empty() { all } else { format!("{all} {own:?}") }
+}
+
 /// What a file really takes on the disk: it may be laid out larger than it is filled.
 fn takes(m: std::fs::Metadata) -> u64 {
     #[cfg(unix)]
@@ -354,6 +412,7 @@ impl Index {
         let sources: Vec<(u16, String)> = store.sources()?.into_iter().map(|s| (s.0, s.1)).collect();
         let stamp = store.get(FACTS)?.and_then(|s| s.parse().ok()).unwrap_or(0);
         let (facts, there) = Facts::open(dir, stamp, Lifts::new(&config.ranking, &sources, now()))?;
+        let config = Arc::new(config);
         let i = Index {
             dir: dir.to_path_buf(),
             of_app,
@@ -363,7 +422,8 @@ impl Index {
             changed_since: AtomicUsize::new(0),
             behind: AtomicBool::new(false),
             kept_size: Mutex::new(None),
-            config: RwLock::new(Arc::new(config)),
+            own: Mutex::new((config.clone(), HashMap::new())),
+            config: RwLock::new(config),
             store,
             words,
             vectors: RwLock::new(None),
@@ -425,7 +485,7 @@ impl Index {
         }
         // of very many items the rest follows with their words
         self.store.go_on(Duration::from_secs(1))?;
-        if old.indexing.learn != new.indexing.learn {
+        if rule(&old) != rule(&new) {
             self.gone_over.store(false, Ordering::Relaxed);
         }
         self.changed();
@@ -475,8 +535,106 @@ impl Index {
         }
         Some(may)
     }
-    fn known(&self) -> Vec<Known> {
-        self.sources.read().iter().map(|(_, id)| (id.clone(), self.source_name(id))).collect()
+    fn known(&self) -> Known {
+        Known {
+            sources: self.sources.read().iter().map(|(_, id)| (id.clone(), self.source_name(id))).collect(),
+            collections: self.config().collections.iter().map(|c| (c.id.clone(), c.name.clone())).chain([(EVERYTHING.into(), EVERYTHING.into())]).collect(),
+        }
+    }
+
+    // ---- collections
+
+    /// What is in those of the collections that `has` names by id. An app names its own as it hands things in, and no
+    /// settings know of them.
+    fn in_those(&self, c: &Config, has: impl Fn(&str) -> bool) -> In {
+        let those: Vec<&Collection> = c.collections.iter().filter(|c| has(&c.id)).collect();
+        let mut sources = vec![];
+        for (n, _) in self.sources.read().iter().filter(|(_, id)| those.iter().any(|c| c.has_source(id))) {
+            sources.resize(sources.len().max(*n as usize + 1), false);
+            sources[*n as usize] = true;
+        }
+        In { sets: self.store.sets().iter().map(|s| s.iter().any(|id| has(id))).collect(), sources }
+    }
+    /// None: all there is may be found.
+    fn scope(&self, f: &Filter) -> Option<Scope> {
+        let c = self.config();
+        let all = f.collections.is_empty() || f.collections.iter().any(|c| c == EVERYTHING);
+        let among = |some: &[String], id: &str| some.iter().any(|c| c == id);
+        let some = self.in_those(&c, |id| among(&f.collections, id));
+        let apart = if all { self.in_those(&c, |id| c.collection(id).is_some_and(|c| c.apart)) } else { In::default() };
+        let not = self.in_those(&c, |id| among(&f.not_in, id));
+        (!all || !apart.is_empty() || !not.is_empty()).then(|| Scope { bits: [bits(&some.sets), bits(&some.sources)], some, all, apart, not })
+    }
+    /// The settings for what comes from a source and is in the collections of this set.
+    pub fn config_for(&self, source: &str, set: u16) -> Arc<Config> {
+        let c = self.config();
+        if c.collections.iter().all(|c| c.settings.is_empty()) {
+            return c;
+        }
+        let src = self.sources.read().iter().find(|s| s.1 == source).map_or(0, |s| s.0);
+        let mut own = self.own.lock();
+        if !Arc::ptr_eq(&own.0, &c) {
+            *own = (c.clone(), HashMap::new());
+        }
+        own.1.entry((src, set)).or_insert_with(|| {
+            let sets = self.store.sets();
+            let of = sets.get(set as usize).cloned().unwrap_or_default();
+            c.with_own(|x| of.contains(&x.id) || x.has_source(source)).map_or(c, Arc::new)
+        }).clone()
+    }
+    /// The settings by which what is found is put in order: those of a collection, when it alone is looked in.
+    fn ranked_by(&self, f: &Filter) -> Arc<Config> {
+        let c = self.config();
+        let own = if let [one] = &f.collections[..] { c.with_own(|x| x.id == *one) } else { None };
+        own.map_or(c, Arc::new)
+    }
+    /// The collections something is in, by id.
+    pub fn collections_of(&self, item: &Item) -> Vec<String> {
+        let c = self.config();
+        if c.collections.is_empty() && !self.of_app {
+            return vec![];
+        }
+        let sets = self.store.sets();
+        let of = sets.get(item.set as usize).cloned().unwrap_or_default();
+        if self.of_app {
+            return of.to_vec();
+        }
+        c.collections.iter().filter(|x| of.contains(&x.id) || x.has_source(&item.source)).map(|x| x.id.clone()).collect()
+    }
+    /// How many things of each kind are in the collections, and of the sources, that a filter names.
+    pub fn counts_in(&self, f: &Filter) -> Result<Vec<(Kind, usize)>> {
+        let (scope, may) = (self.scope(f), self.searched(&f.sources));
+        let mut all: std::collections::BTreeMap<u8, usize> = Default::default();
+        for (src, kind, set, n) in self.store.tally()? {
+            if scope.as_ref().is_none_or(|s| s.has(src, set)) && may.as_ref().is_none_or(|m| m.get(src as usize) == Some(&true)) && !f.without.contains(&Kind::from_u8(kind).group()) {
+                *all.entry(kind).or_default() += n;
+            }
+        }
+        Ok(all.into_iter().map(|(k, n)| (Kind::from_u8(k), n)).collect())
+    }
+    /// These items are in other collections now: those of the set with this number. What is learned otherwise there is
+    /// gone over.
+    pub fn moved(&self, items: &[(u32, u16)]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let facts = self.facts.view();
+        let before: HashMap<u32, u16> = items.iter().filter_map(|(i, _)| Some((*i, facts.brief(*i)?.set))).collect();
+        let moved = {
+            let _together = self.changing.read();
+            let moved = self.store.moved(items)?;
+            moved.iter().try_for_each(|i| self.note(*i))?;
+            moved
+        };
+        if self.config().collections.iter().any(|c| c.settings.contains_key("indexing")) {
+            for some in moved.chunks(500) {
+                let mut all = self.store.with_learned(some)?;
+                all.retain(|(i, _)| before.get(&i.id).is_some_and(|set| self.config_for(&i.source, *set).indexing.learn != self.config_for(&i.source, i.set).indexing.learn));
+                self.judge(&all)?;
+            }
+        }
+        self.changed();
+        Ok(())
     }
 
     // ---- what is known of all items
@@ -545,7 +703,7 @@ impl Index {
     }
     pub fn items(&self) -> usize {
         let of = self.searched(&[]);
-        self.store.tally().unwrap_or_default().iter().filter(|t| of.as_ref().is_none_or(|may| may.get(t.0 as usize) == Some(&true))).map(|t| t.2).sum()
+        self.store.tally().unwrap_or_default().iter().filter(|t| of.as_ref().is_none_or(|may| may.get(t.0 as usize) == Some(&true))).map(|t| t.3).sum()
     }
 
     // ---- taking in
@@ -557,18 +715,20 @@ impl Index {
     /// The same for several at once, all of them or none: for a hundred together the disk writes about as much as for
     /// ten one by one.
     pub fn put_all(&self, src: u16, scan: i64, found: Vec<Found>) -> Result<Vec<Put>> {
-        let c = self.config();
         let free = fs4::available_space(&self.dir).map_or(u64::MAX, |b| b >> 20);
-        ensure!(free >= c.indexing.keep_free_mb, "The disk has only {free} MB left, and Crowl takes in nothing new until there is more room on it.");
-        let sizes = Sizes { most: c.indexing.passage, overlap: c.indexing.overlap, built: c.indexing.passages != "length", ..Sizes::default() };
+        ensure!(free >= self.config().indexing.keep_free_mb, "The disk has only {free} MB left, and Crowl takes in nothing new until there is more room on it.");
+        let source = self.sources.read().iter().find(|s| s.0 == src).map_or(String::new(), |s| s.1.clone());
         let cut = |mut found: Found| {
+            let set = self.store.set_of(&found.collections)?;
+            let c = self.config_for(&source, set);
+            let sizes = Sizes { most: c.indexing.passage, overlap: c.indexing.overlap, built: c.indexing.passages != "length", ..Sizes::default() };
             let kind = found.kind.unwrap_or(Kind::File);
             let pieces = chunk::pieces(std::mem::take(&mut found.parts), Form::of(kind, &found.mime), sizes);
             let all: Vec<Passage> = pieces.iter().map(|p| Passage { text: &p.text, place: &p.place, picture: p.media.is_some() }).collect();
             let learn = worth::learned(kind, &found.title, &found.mime, &all, &c.indexing.learn);
-            Cut { found, kind, pieces, learn }
+            Ok(Cut { found, kind, pieces, learn, set })
         };
-        let all: Vec<Cut> = found.into_iter().map(cut).collect();
+        let all: Vec<Cut> = found.into_iter().map(cut).collect::<Result<_>>()?;
         let _together = self.changing.read();
         let done = self.store.put(src, scan, &all)?;
         if let Some(v) = &*self.vectors.read() {
@@ -738,8 +898,7 @@ impl Index {
         if self.gone_over.load(Ordering::Relaxed) {
             return Ok(false);
         }
-        let c = self.config();
-        let rule = worth::rule(&c.indexing.learn);
+        let rule = rule(&self.config());
         let at = match self.store.get(GONE_OVER)? {
             Some(s) if s == rule => {
                 self.gone_over.store(true, Ordering::Relaxed);
@@ -748,8 +907,17 @@ impl Index {
             s => s.and_then(|s| s.strip_prefix(&rule)?.trim().parse().ok()).unwrap_or(0),
         };
         let some = self.store.gone_over(at, most)?;
+        self.judge(&some)?;
+        // the settings may have changed meanwhile: it then begins again by itself, since the rule is another
+        self.store.set(GONE_OVER, &some.last().map_or(rule.clone(), |(i, _)| format!("{rule} {}", i.id)))?;
+        Ok(true)
+    }
+    /// Sees to it that of these items just what is worth learning is learned. Each comes with its passages, and with whether
+    /// they are now.
+    fn judge(&self, some: &[(Item, Vec<(Chunk, Option<bool>)>)]) -> Result<()> {
         let (mut learn, mut leave) = (vec![], vec![]);
-        for (item, chunks) in &some {
+        for (item, chunks) in some {
+            let c = self.config_for(&item.source, item.set);
             let all: Vec<Passage> = chunks.iter().map(|(c, _)| Passage { text: &c.text, place: &c.place, picture: c.media.is_some() }).collect();
             for (want, (c, is)) in worth::learned(item.kind, &item.title, &item.mime, &all, &c.indexing.learn).into_iter().zip(chunks) {
                 match is {
@@ -764,9 +932,7 @@ impl Index {
         if let Some(v) = self.vectors() {
             v.remove(&leave);
         }
-        // the settings may have changed meanwhile: it then begins again by itself, since the rule is another
-        self.store.set(GONE_OVER, &some.last().map_or(rule.clone(), |(i, _)| format!("{rule} {}", i.id)))?;
-        Ok(true)
+        Ok(())
     }
     /// What the meaning model is given for a passage: what it is part of, then its text.
     pub fn passage(&self, t: &Todo) -> String {
@@ -865,14 +1031,25 @@ impl Index {
             kinds &= !(1 << *k as u8);
         }
         let sources = self.searched(&f.sources);
-        let bits = sources.as_ref().map_or(u32::MAX, |s| s.iter().enumerate().filter(|(_, may)| **may).fold(0, |bits, (i, _)| bits | 1 << (i & 31)));
+        let bits = sources.as_ref().map_or(u32::MAX, |s| bits(s));
         let known = found.then(|| crate::lexical::Known {
             kinds,
             sources: sources.as_ref().map(|may| self.sources.read().iter().filter(|(n, _)| may.get(*n as usize) == Some(&true)).map(|(_, id)| id.clone()).collect()),
         });
-        let (only, places) = self.words.passing(f, known.as_ref())?.unzip();
-        let facts = self.facts.view();
-        Ok(Allowed { asked: facts.asking(), facts, kinds, sources, bits, after: f.after.unwrap_or(Millis::MIN), before: f.before.unwrap_or(Millis::MAX), pinned: f.pinned, looks: f.looks, only, places })
+        let (mut only, places) = self.words.passing(f, known.as_ref())?.unzip();
+        let scope = self.scope(f);
+        // what is in a small collection is soon named one by one, and then nothing else has to be looked at
+        if let Some(s) = scope.as_ref().filter(|s| !s.all) {
+            let numbers = |of: &[bool]| of.iter().enumerate().filter(|(_, may)| **may).map(|(i, _)| i as u16).collect::<Vec<_>>();
+            let n: usize = self.store.tally()?.iter().filter(|t| s.some.has(t.0, t.2)).map(|t| t.3).sum();
+            if n <= NAMED && only.as_ref().is_none_or(|o: &Arc<Items>| o.len() > n) {
+                let these: Items = self.store.items_in(&numbers(&s.some.sets), &numbers(&s.some.sources))?.into_iter().collect();
+                only = Some(Arc::new(only.map_or(these.clone(), |o| o.and(&these))));
+            }
+        }
+        let lifts = self.ranked_by(f);
+        let facts = if lifts.ranking == self.config().ranking { self.facts.view() } else { self.facts.view_by(Lifts::new(&lifts.ranking, &self.sources.read(), now())) };
+        Ok(Allowed { asked: facts.asking(), facts, kinds, sources, bits, scope, after: f.after.unwrap_or(Millis::MIN), before: f.before.unwrap_or(Millis::MAX), pinned: f.pinned, looks: f.looks, only, places })
     }
 
     fn read(&self, r: &Request) -> Query {
@@ -904,7 +1081,7 @@ impl Index {
         if browsed {
             return self.browse(&q, filter, &allowed, limit);
         }
-        let c = self.config();
+        let c = self.ranked_by(&filter);
         let most = (limit * 4).max(300);
 
         let meant = self.words.meant(&q);
@@ -947,8 +1124,6 @@ impl Index {
         // the more of all may be found, the sooner the nearest of them are; the more there are of them, the longer it takes
         // to compare each. For about so many both take the same
         let most = ((all as f64).sqrt() as usize * 2).max(2000);
-        // in the store they are looked up one by one
-        const ITEMS: usize = 2000;
         let Some(only) = &allowed.only else { return Ok(None) };
         let passes = |i: u32| Some(i) != but && allowed.facts.brief(i).is_some_and(|b| allowed.passes(i, &b));
         if let Some(places) = allowed.places.as_ref().filter(|p| p.iter().map(|p| p.passages.len()).sum::<usize>() <= most)
@@ -957,7 +1132,8 @@ impl Index {
             allowed.facts.expect(all.iter().map(|p| p.0), &allowed.asked);
             return Ok(Some(all.into_iter().filter(|p| passes(p.0)).map(|p| p.1).collect()));
         }
-        if only.len() > ITEMS {
+        // in the store they are looked up one by one
+        if only.len() > NAMED {
             return Ok(None);
         }
         allowed.facts.expect(only.iter(), &allowed.asked);
@@ -1172,6 +1348,7 @@ impl Index {
         Hit {
             group: item.kind.group(),
             source_name: self.source_name(&item.source),
+            collections: self.collections_of(&item),
             title: vec![],
             text,
             chunk: piece.map_or(0, |p| p.id),
@@ -1236,7 +1413,7 @@ impl Index {
 
     /// Nothing to look for, only filters (or nothing at all): the newest, or the most used.
     fn browse(&self, q: &Query, filter: Filter, allowed: &Allowed, limit: usize) -> Result<Answer> {
-        let c = self.config();
+        let c = self.ranked_by(&filter);
         let newest = !filter.is_empty() || c.look.start_with == "recent";
         let bare = filter.is_empty();
         if filter.is_empty() && c.look.start_with == "nothing" {
@@ -1249,7 +1426,7 @@ impl Index {
             .filter_map(|(s, id)| {
                 let item = items.remove(&id)?;
                 let times = item.uses + item.opens;
-                Some(Hit { group: item.kind.group(), source_name: self.source_name(&item.source), title: vec![item.title.clone()], text: vec![], chunk: 0, ord: 0, place: String::new(), picture: item.kind == Kind::Image, date: item.date(), score: s as f32, fits: s as f32, why: if times > 1 { vec![Why::Used { times, last: item.used.max(item.opened) }] } else { vec![] }, also: vec![], item })
+                Some(Hit { group: item.kind.group(), source_name: self.source_name(&item.source), collections: self.collections_of(&item), title: vec![item.title.clone()], text: vec![], chunk: 0, ord: 0, place: String::new(), picture: item.kind == Kind::Image, date: item.date(), score: s as f32, fits: s as f32, why: if times > 1 { vec![Why::Used { times, last: item.used.max(item.opened) }] } else { vec![] }, also: vec![], item })
             })
             .collect();
         let mut hits = if self.of_app { hits } else { once(hits) };
@@ -1711,6 +1888,134 @@ mod tests {
         while ix.write_words(100).unwrap() > 0 {}
         assert_eq!(titles(&ix, "ferry"), ["Note 1.md"]);
     }
+    /// Settings with these collections, named as their ids.
+    fn with(mut collections: Value) -> Config {
+        collections.as_array_mut().unwrap().iter_mut().for_each(|c| c["name"] = c["id"].clone());
+        let c = Config::default().patched(&json!({"collections": collections})).unwrap();
+        c.check_collections().unwrap();
+        c
+    }
+    fn within(f: Found, collections: &[&str]) -> Found {
+        Found { collections: collections.iter().map(|c| c.to_string()).collect(), ..f }
+    }
+
+    #[test]
+    fn what_is_in_several_collections_is_kept_once_and_found_in_each() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = with(json!([{"id": "home"}, {"id": "travel", "sources": ["mail:trips"]}, {"id": "drafts", "apart": true}]));
+        let ix = Index::open(d.path(), c.clone()).unwrap();
+        ix.set_model("test", 64).unwrap();
+        let (files, trips) = (ix.source("files", "Files").unwrap(), ix.source("mail:trips", "Trips").unwrap());
+        let lease = item(Kind::Document, "/d/lease.pdf", "Lease", "The tenant pays rent for the apartment, and the boat house.");
+        ix.put(files, 1, within(lease.clone(), &["home", "travel"])).unwrap();
+        ix.put(files, 1, within(item(Kind::Document, "/d/ferry.md", "Ferry", "The boat to the island leaves at nine."), &["travel"])).unwrap();
+        ix.put(files, 1, within(item(Kind::Document, "/d/draft.md", "Draft", "A boat, or no boat? I am not sure."), &["drafts", "travel"])).unwrap();
+        ix.put(files, 1, item(Kind::Document, "/d/cat.md", "Cat", "The cat is afraid of the boat.")).unwrap();
+        ix.put(trips, 1, item(Kind::Mail, "m1", "Your tickets", "The boat is booked for two.")).unwrap();
+        settle(&ix);
+        assert_eq!((ix.items(), ix.vectors().unwrap().len()), (5, 5));
+        let find = |text: &str, by_meaning: bool| {
+            let r = Request { text: text.into(), ..Default::default() };
+            let mut all: Vec<String> = ix.search(&r, by_meaning.then(|| meaning("boat island")).as_deref()).unwrap().results.into_iter().map(|h| h.item.title).collect();
+            all.sort();
+            all
+        };
+        for by_meaning in [false, true] {
+            assert_eq!(find("boat", by_meaning), ["Cat", "Ferry", "Lease", "Your tickets"]);
+            assert_eq!(find("boat in:home", by_meaning), ["Lease"]);
+            assert_eq!(find("boat collection:travel", by_meaning), ["Draft", "Ferry", "Lease", "Your tickets"]);
+            assert_eq!((find("boat collection:drafts", by_meaning), find("boat collection:none", by_meaning).len()), (vec!["Draft".to_string()], 0));
+            assert_eq!(find("boat collection:everything in:drafts", by_meaning).len(), 5);
+        }
+        // the same without a word, and what each is in
+        assert_eq!((find("in:home", false), find("", false).len()), (vec!["Lease".to_string()], 4));
+        let hit = ix.search(&Request { text: "lease".into(), ..Default::default() }, None).unwrap().results.remove(0);
+        assert_eq!(hit.collections, ["home", "travel"]);
+        assert_eq!(ix.counts_in(&Filter { collections: vec!["travel".into()], ..Default::default() }).unwrap(), [(Kind::Document, 3), (Kind::Mail, 1)]);
+        assert_eq!(ix.counts_in(&Filter::default()).unwrap(), [(Kind::Document, 3), (Kind::Mail, 1)]);
+
+        // in others now: nothing is read, written or learned for it
+        let (id, set) = (hit.item.id, ix.store.set_of(&["home".into()]).unwrap());
+        ix.moved(&[(id, set)]).unwrap();
+        assert_eq!((find("boat in:travel", true), ix.store.waiting().unwrap()), (vec!["Draft".to_string(), "Ferry".into(), "Your tickets".into()], (5, 0, 0)));
+        assert_eq!(ix.put(files, 1, within(lease, &["home", "travel"])).unwrap(), Put::Same);
+        assert_eq!((find("boat in:travel", true).len(), ix.store.waiting().unwrap()), (4, (5, 0, 0)));
+        // one is removed: what was in it is in the others, and in everything
+        c.collections.retain(|x| x.id != "drafts");
+        ix.set_config(c.clone()).unwrap();
+        ix.store.empty_collection("drafts").unwrap();
+        assert_eq!((find("boat", true).len(), find("boat in:travel", true).len(), ix.items()), (5, 4, 5));
+        c.collections.clear();
+        ix.set_config(c).unwrap();
+        assert!(ix.scope(&Filter::default()).is_none() && ix.search(&Request { text: "lease".into(), ..Default::default() }, None).unwrap().results[0].collections.is_empty());
+        // and so it is when it is opened again, also by the files beside the store
+        agrees(&ix);
+        drop(ix);
+        let ix = Index::open(d.path(), with(json!([{"id": "home"}]))).unwrap();
+        ix.set_model("test", 64).unwrap();
+        agrees(&ix);
+        assert_eq!(titles(&ix, "boat in:home"), ["Lease"]);
+    }
+
+    #[test]
+    fn an_app_names_collections_as_it_hands_things_in() {
+        let d = tempfile::tempdir().unwrap();
+        let ix = Index::open_of_app(d.path(), Config::default()).unwrap();
+        ix.set_model("test", 64).unwrap();
+        let src = ix.source("entries", "Entries").unwrap();
+        ix.put_all(src, 1, vec![within(item(Kind::Note, "1", "Quince", "By the wall."), &["garden", "fruit"]), within(item(Kind::Note, "2", "Fern", "In the hall."), &["house"]), item(Kind::Note, "3", "Moss", "Anywhere.")]).unwrap();
+        settle(&ix);
+        let find = |some: &[&str]| {
+            let r = Request { filter: Filter { collections: some.iter().map(|s| s.to_string()).collect(), ..Default::default() }, ..Default::default() };
+            let mut all: Vec<(String, Vec<String>)> = ix.search(&r, None).unwrap().results.into_iter().map(|h| (h.item.title, h.collections)).collect();
+            all.sort();
+            all
+        };
+        assert_eq!(find(&["garden"]), [("Quince".to_string(), vec!["fruit".to_string(), "garden".into()])]);
+        assert_eq!((find(&["fruit", "house"]).len(), find(&[]).len(), find(&["none"]).len()), (2, 3, 0));
+    }
+
+    #[test]
+    fn a_collection_has_settings_of_its_own() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = with(json!([
+            {"id": "engine", "settings": {"indexing": {"learn": {"code": true}, "passage": 300}}},
+            {"id": "old", "settings": {"indexing": {"learn": {"code": false, "document": false}}, "ranking": {"kinds": {"code": 2}}}},
+        ]));
+        let ix = Index::open(d.path(), c.clone()).unwrap();
+        ix.set_model("test", 64).unwrap();
+        let src = ix.source("files", "Files").unwrap();
+        let code = |i: u32, of: &[&str]| within(item(Kind::Code, &format!("/{i}.rs"), &format!("moor{i}.rs"), "/// Ties the boat to the quay and keeps it there.\nfn moor(boat: &Boat) { boat.stop(); }"), of);
+        let long = item(Kind::Document, "/log.txt", "Log.txt", &(0..20).map(|i| format!("On day {i} the boat left the harbour and came back with fish.\n\n")).collect::<String>());
+        ix.put_all(src, 1, vec![code(1, &["engine"]), code(2, &[]), code(3, &["old"]), code(4, &["old", "engine"]), within(long.clone(), &["engine"]), within(Found { ext: "/b.txt".into(), ..long }, &["old"])]).unwrap();
+        settle(&ix);
+        let learned = |ix: &Index| (1..=6).map(|i| ix.store.chunks_of(i, 0, 99).unwrap().iter().filter(|c| ix.vectors().unwrap().vector(c.id).is_some()).count()).collect::<Vec<_>>();
+        // where both say something of code, the first one does
+        let of = learned(&ix);
+        assert!(of[..4] == [1, 0, 0, 1] && of[4] > 3 && of[5] == 0, "{of:?}");
+        assert!(ix.store.chunks_of(5, 0, 99).unwrap().len() > ix.store.chunks_of(6, 0, 99).unwrap().len() * 2, "cut shorter there");
+        // moved: only what is learned otherwise there is gone over
+        let set = |ids: &[&str]| ix.store.set_of(&ids.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
+        ix.moved(&[(1, 0), (2, set(&["engine"])), (3, 0)]).unwrap();
+        assert_eq!(ix.store.waiting().unwrap().1, 1);
+        settle(&ix);
+        assert_eq!(learned(&ix)[..4], [0, 1, 0, 1]);
+        // searched alone, its own order counts; beside others the general one
+        let first = |f: &[&str]| ix.search(&Request { text: "boat".into(), filter: Filter { collections: f.iter().map(|s| s.to_string()).collect(), ..Default::default() }, ..Default::default() }, None).unwrap().results[0].item.kind;
+        assert_eq!((first(&["old"]), first(&["old", "engine"]) == first(&["everything"])), (Kind::Code, true));
+        // the settings of one change: all that is in it follows, and nothing is gone over twice
+        while ix.go_over(2).unwrap() {}
+        c.change_collection("engine", &json!({"settings": {"indexing": {"learn": null}}})).unwrap();
+        ix.set_config(c.clone()).unwrap();
+        while ix.go_over(2).unwrap() {}
+        settle(&ix);
+        let of = learned(&ix);
+        assert!(of[..4] == [0; 4] && of[4] > 3 && of[5] == 0, "{of:?}");
+        ix.set_config(c).unwrap();
+        assert!(!ix.go_over(2).unwrap());
+        agrees(&ix);
+    }
+
     fn filled() -> (tempfile::TempDir, Index) {
         let d = tempfile::tempdir().unwrap();
         let ix = Index::open(d.path(), Config::default()).unwrap();
@@ -1831,11 +2136,13 @@ mod tests {
         use std::collections::BTreeSet;
         const DAY: Millis = 86_400_000;
         let d = tempfile::tempdir().unwrap();
-        let ix = Index::open(&d.path().join("index"), Config::default()).unwrap();
+        let ix = Index::open(&d.path().join("index"), with(json!([{"id": "boats"}, {"id": "few"}, {"id": "work", "sources": ["mail:work"]}, {"id": "private", "apart": true, "sources": ["notes\tof mine"]}]))).unwrap();
         ix.set_model("test", 64).unwrap();
         let names = ["files", "mail:home", "mail:work", "notes\tof mine"];
         let sources = names.map(|s| ix.source(s, s).unwrap());
         let t = now();
+        // the collections each is in, beside those that have its source
+        let within = std::cell::RefCell::new(HashMap::<String, Vec<String>>::new());
         // `again`: what is known of it is another, its words are the same
         let put = |i: u64, again: u64| {
             let same = |n: u64, of: u64| crate::model::hash64(&[&format!("{i} {n}")]) % of;
@@ -1850,6 +2157,8 @@ mod tests {
             if kind == Kind::Image {
                 f.parts.push(Part::Picture { media: Media::File(format!("/n/{i}")), place: String::new(), words: String::new(), page: false });
             }
+            f.collections = [("boats", 2), ("few", 60), ("work", 9), ("private", 12)].iter().enumerate().filter(|(n, (_, of))| h(20 + *n as u64, *of) == 0).map(|(_, (id, _))| id.to_string()).collect();
+            within.borrow_mut().insert(f.ext.clone(), f.collections.clone());
             ix.put(sources[same(10, 4) as usize], 1, f).unwrap()
         };
         let check = |seed: u64| {
@@ -1880,9 +2189,20 @@ mod tests {
                 if h(13, 5) == 0 {
                     f.extra = json!({"level": [1, 3]}).as_object().unwrap().clone();
                 }
+                let some = |n: u64| ["boats", "few", "work", "private", "everything", "none"][n as usize].to_string();
+                if h(14, 2) == 0 {
+                    f.collections = (0..1 + h(15, 2)).map(|k| some(h(16 + k, 6))).collect();
+                }
+                if h(18, 4) == 0 {
+                    f.not_in = vec![some(h(19, 4))];
+                }
                 let fits = |i: &&Item| {
                     let date = i.date() / 60_000 * 60_000;
-                    (f.kinds.is_empty() || f.kinds.contains(&i.kind))
+                    let is_in = |c: &str| within.borrow()[&i.ext].iter().any(|x| x == c) || (c, i.source.as_str()) == ("work", "mail:work") || (c, i.source.as_str()) == ("private", names[3]);
+                    let all = f.collections.is_empty() || f.collections.iter().any(|c| c == "everything");
+                    (f.collections.iter().any(|c| is_in(c)) || all && !is_in("private"))
+                        && !f.not_in.iter().any(|c| is_in(c))
+                        && (f.kinds.is_empty() || f.kinds.contains(&i.kind))
                         && (f.groups.is_empty() || f.groups.contains(&i.kind.group()))
                         && f.sources.iter().all(|s| i.source == *s || i.source.starts_with(&format!("{s}:")))
                         && f.after.is_none_or(|a| date >= a)
@@ -1896,7 +2216,9 @@ mod tests {
                 let found: BTreeSet<u32> = ix.search(&Request { text: "harbour".into(), filter: f.clone(), limit: 2000, ..Default::default() }, None).unwrap().results.iter().map(|h| h.item.id).collect();
                 assert_eq!(found, want, "{f:?}");
                 let allowed = ix.allowed(&f, true).unwrap();
-                asked += (f.people.is_empty() && f.extra.is_empty() && allowed.only.is_some()) as usize;
+                asked += (f.people.is_empty() && f.extra.is_empty() && allowed.places.is_some()) as usize;
+                let counted: usize = ix.counts_in(&Filter { collections: f.collections.clone(), not_in: f.not_in.clone(), ..Default::default() }).unwrap().iter().map(|c| c.1).sum();
+                assert!(counted >= want.len() && (allowed.asks() || f.kinds.len() + f.groups.len() + f.sources.len() > 0 || counted == want.len()));
                 if !f.looks {
                     let near = ix.near(&ix.vectors().unwrap(), &meaning("harbour"), 2000, &allowed, None).unwrap();
                     assert_eq!(near.texts.iter().map(|h| h.item).collect::<BTreeSet<_>>(), want, "{f:?}");

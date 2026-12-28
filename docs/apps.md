@@ -68,7 +68,7 @@ A web page cannot connect, only a program on the computer.
 
 ## Hand in
 
-`POST /v1/ingest/NAME` takes things into a collection. The name is yours: use one per sort of thing, such as `entries` and `plants`.
+`POST /v1/ingest/NAME` takes things into a source. The name is yours: use one per sort of thing, such as `entries` and `plants`.
 
 ```json
 {
@@ -78,16 +78,17 @@ A web page cannot connect, only a program on the computer.
 }
 ```
 
-An item needs an `id`, and a `title` or a `text`. All the rest is up to you: `kind`, `url`, `place`, `author`, `people`, `created`, `modified`, long things in `parts`, pictures and documents in `keep`. They are the same as [in scripts](scripts.md#hand-crowl-things-to-find). Four things are worth knowing:
+An item needs an `id`, and a `title` or a `text`. All the rest is up to you: `kind`, `url`, `place`, `author`, `people`, `created`, `modified`, long things in `parts`, pictures and documents in `keep`. They are the same as [in scripts](scripts.md#hand-crowl-things-to-find). Five things are worth knowing:
 
 - **`extra`** holds anything you want to have back or to filter by.
+- **`collections`** is a list of names of your own: `["2026", "shared with Ben"]`. An item can be in as many as you like, is kept only once, and a search can look in some of them alone. What an item is in goes with it each time you hand it in.
 - **`"learn": false`** leaves an item to its words. Learning what a text means takes far longer than reading it, so say it for what comes in great numbers and says little, such as lines of a log. Of everything else an app hands in, Crowl learns the meaning, code too.
-- **`done`**: `"whole"` says these are all there are in this collection, and takes out the others. `"part"` leaves the others.
+- **`done`**: `"whole"` says these are all there are in this source, and takes out the others. `"part"` leaves the others.
 - **Only what changed**: `POST /v1/known` with `{"source": "entries", "ids": ["7", "8"]}` gives back the `version` of each that is there. Hand in the others, and name the unchanged ones under `same` if you say `"whole"`.
 
 The answer is `{"taken": 1, "warnings": []}`. From then on the item is found by its words. Its meaning is learned in the background, some twenty passages a second. An item that Crowl cannot take gets a `400`, and `error` says what is wrong with it.
 
-Send large collections in pieces of a few hundred items. `DELETE /v1/source/NAME` takes out a whole collection.
+Send very many in pieces of a few hundred items. `DELETE /v1/source/NAME` takes out all of a source.
 
 ## Search
 
@@ -99,7 +100,7 @@ Send large collections in pieces of a few hundred items. `DELETE /v1/source/NAME
 | `typing` | `true` while the user is still typing: the last word may be the beginning of one, and the answer comes at once |
 | `as_is` | `true`: quotes, a minus and `from:` have no special meaning. Best for a search field that does not explain them |
 | `limit` | How many, 40 if you do not say |
-| `filter` | Any of `sources` (your collections), `kinds`, `people`, `places`, `after` and `before` (milliseconds), `pinned`, and `extra`: `{"extra": {"bed": ["south", "west"]}}` finds what has one of these there |
+| `filter` | Any of `sources` (the names you handed things in under), `collections`, `kinds`, `people`, `places`, `after` and `before` (milliseconds), `pinned`, and `extra`: `{"extra": {"bed": ["south", "west"]}}` finds what has one of these there |
 
 **`people` and `places`** go by whole words that stand side by side, and only the last may be the beginning of one: `anna` and `anna ro` find Anna Rossi, `nna` does not. `south bed` finds the place `Garden / South bed`. What is under **`extra`** has to be the same in full. Of several in one list one is enough, and everything the filter names has to hold.
 

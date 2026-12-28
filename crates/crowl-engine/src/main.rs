@@ -7,6 +7,7 @@ mod assistants;
 mod background;
 mod batch;
 mod cli;
+mod collections;
 mod connect;
 mod engine;
 mod frames;

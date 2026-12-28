@@ -13,12 +13,17 @@ use crate::take;
 
 const HELP: &str = "Crowl finds what is on this computer and in your accounts.
 
-  crowl search WORDS...       find things (add --json, --limit N, --kind mail,document, --source slack)
+  crowl search WORDS...       find things (add --json, --limit N, --kind mail,document, --source slack, --collection work)
   crowl ask QUESTION...       answer a question from your own things
   crowl show NUMBER           the text of a result
   crowl status                what is kept, and what is being read
   crowl sources               what can be read, and what is switched on
   crowl read SOURCE           read a source now
+  crowl collections           your collections, and what is in each
+  crowl collection NAME       makes a collection, or changes the one of that name. Any of these, as often as needed:
+                              --folder PATH, --only '*.pdf', --skip PATTERN, --website ADDRESS, --source ID add to it,
+                              --about TEXT, --set apart=true, --set settings.indexing.learn.code=true change it,
+                              and --remove takes it away
   crowl set PATH VALUE        change a setting: crowl set look.theme '\"dark\"'
   crowl pause [MINUTES]       stop indexing for a while; `crowl resume` goes on
   crowl connect [NAME]        let an AI assistant search with Crowl, such as claude-code or codex; without a name, which
@@ -26,7 +31,7 @@ const HELP: &str = "Crowl finds what is on this computer and in your accounts.
   crowl mcp                   what an assistant starts to talk with Crowl (Model Context Protocol)
   crowl serve                 run without the app
 
-In the words: \"exact phrase\", -without, in:slack, from:anna, type:pdf, before:2024-05, after:monday.";
+In the words: \"exact phrase\", -without, in:slack, in:work (a collection), from:anna, type:pdf, before:2024-05, after:monday.";
 
 /// The running Crowl, as other programs reach it.
 pub struct Crowl {
@@ -61,6 +66,26 @@ impl Crowl {
     pub async fn post(&self, path: &str, body: Value) -> Result<Value> {
         self.json(self.web.post(format!("{}{path}", self.base)).json(&body)).await
     }
+    async fn patch(&self, path: &str, body: Value) -> Result<Value> {
+        self.json(self.web.patch(format!("{}{path}", self.base)).json(&body)).await
+    }
+}
+
+/// `look.theme=dark` as a change of settings. What is not JSON is a text.
+fn set(path: &str, value: &str) -> Value {
+    let value: Value = serde_json::from_str(value).unwrap_or(json!(value));
+    path.rsplit('.').fold(value, |v, k| json!({k: v}))
+}
+/// Adds a change to others: what lies in both is put together.
+fn beside(all: &mut Value, more: Value) {
+    match (all, more) {
+        (Value::Object(a), Value::Object(b)) => b.into_iter().for_each(|(k, v)| beside(a.entry(k).or_insert(Value::Null), v)),
+        (a, b) => *a = b,
+    }
+}
+/// All values of an option that may be given several times.
+fn take_all(a: &mut Vec<String>, name: &str) -> Vec<String> {
+    std::iter::from_fn(|| take(a, name)).collect()
 }
 
 pub fn run(dir: &Path, mut a: Vec<String>) -> Result<()> {
@@ -73,7 +98,11 @@ pub fn run(dir: &Path, mut a: Vec<String>) -> Result<()> {
         return Ok(());
     }
     let raw = a.iter().position(|x| x == "--json").map(|i| a.remove(i)).is_some();
-    let (limit, kind, source) = (take(&mut a, "--limit"), take(&mut a, "--kind"), take(&mut a, "--source"));
+    if a.first().is_some_and(|w| w == "collection") {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        return rt.block_on(collection(&Crowl::here(dir, web()?)?, a.split_off(1), raw));
+    }
+    let (limit, kind, source, within) = (take(&mut a, "--limit"), take(&mut a, "--kind"), take(&mut a, "--source"), take(&mut a, "--collection"));
     let what = a.remove(0);
     let words = a.join(" ");
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
@@ -85,7 +114,7 @@ pub fn run(dir: &Path, mut a: Vec<String>) -> Result<()> {
         match what.as_str() {
             "search" | "find" => {
                 let list = |s: &Option<String>| s.as_deref().unwrap_or("").split(',').filter(|x| !x.is_empty()).map(String::from).collect::<Vec<_>>();
-                let v = ask.post("/v1/search", json!({"text": words, "limit": limit.and_then(|l| l.parse::<usize>().ok()).unwrap_or(10), "filter": {"kinds": list(&kind), "sources": list(&source)}})).await?;
+                let v = ask.post("/v1/search", json!({"text": words, "limit": limit.and_then(|l| l.parse::<usize>().ok()).unwrap_or(10), "filter": {"kinds": list(&kind), "sources": list(&source), "collections": list(&within)}})).await?;
                 if raw { println!("{}", serde_json::to_string_pretty(&v)?) } else { results(&v) }
             }
             "ask" => answer(&ask, &words).await?,
@@ -122,14 +151,18 @@ pub fn run(dir: &Path, mut a: Vec<String>) -> Result<()> {
                     println!("{:<16} {:<28} {:>7}  {how}", s["id"].as_str().unwrap_or(""), s["name"].as_str().unwrap_or(""), s["items"]);
                 }
             }
-            "read" => {
-                ask.json(ask.web.patch(format!("{}/v1/source/{words}", ask.base)).json(&json!({"do": "read"}))).await?;
+            "read" => _ = ask.patch(&format!("/v1/source/{words}"), json!({"do": "read"})).await?,
+            "collections" => {
+                let v = ask.get("/v1/collections").await?;
+                if raw {
+                    println!("{}", serde_json::to_string_pretty(&v)?);
+                    return Ok(());
+                }
+                v.as_array().into_iter().flatten().for_each(told);
             }
             "set" => {
                 let (path, value) = words.split_once(' ').context("crowl set PATH VALUE")?;
-                let value: Value = serde_json::from_str(value).unwrap_or(json!(value));
-                let patch = path.rsplit('.').fold(value, |v, k| json!({k: v}));
-                ask.json(ask.web.patch(format!("{}/v1/settings", ask.base)).json(&patch)).await?;
+                ask.patch("/v1/settings", set(path, value)).await?;
             }
             "pause" => _ = ask.post("/v1/pause", json!({"minutes": words.parse::<i64>().unwrap_or(-1)})).await?,
             "resume" => _ = ask.post("/v1/pause", json!({"minutes": 0})).await?,
@@ -137,6 +170,82 @@ pub fn run(dir: &Path, mut a: Vec<String>) -> Result<()> {
         }
         Ok(())
     })
+}
+
+/// A collection in a few lines.
+fn told(c: &Value) {
+    let texts = |k: &str| c[k].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect::<Vec<_>>();
+    let missing = texts("missing");
+    println!("{:<16} {:<28} {:>7}  {}", c["id"].as_str().unwrap_or(""), c["name"].as_str().unwrap_or(""), c["items"], if c["reading"] == true { "reading" } else { "" });
+    for f in texts("folders") {
+        println!("    {f}{}", if missing.contains(&f) { "  (it is not there now)" } else { "" });
+    }
+    for (k, says) in [("sources", "from"), ("only", "only")] {
+        let all = texts(k);
+        if !all.is_empty() {
+            println!("    {says} {}", all.join(", "));
+        }
+    }
+    if c["apart"] == true {
+        println!("    found only when it is asked for");
+    }
+}
+
+/// `crowl collection NAME ...`: makes it, changes it, shows it or takes it away.
+async fn collection(ask: &Crowl, mut a: Vec<String>, raw: bool) -> Result<()> {
+    let remove = a.iter().position(|x| x == "--remove").map(|i| a.remove(i)).is_some();
+    let folder = |f: String| if f.starts_with('~') { f } else { std::path::absolute(&f).map_or(f, |p| p.to_string_lossy().into_owned()) };
+    let folders: Vec<String> = take_all(&mut a, "--folder").into_iter().map(folder).collect();
+    let more = [("folders", folders), ("only", take_all(&mut a, "--only")), ("skip", take_all(&mut a, "--skip")), ("sources", take_all(&mut a, "--source"))];
+    let (sites, about, sets) = (take_all(&mut a, "--website"), take(&mut a, "--about"), take_all(&mut a, "--set"));
+    if let Some(unknown) = a.iter().find(|x| x.starts_with("--")) {
+        bail!("“{unknown}” is not something a collection has. `crowl help` says what it has.");
+    }
+    let name = a.join(" ");
+    if name.is_empty() {
+        bail!("Say which collection: crowl collection NAME");
+    }
+    let all = ask.get("/v1/collections").await?;
+    let same = |c: &&Value, k: &str| c[k].as_str().is_some_and(|x| x.to_lowercase() == name.to_lowercase());
+    let all = all.as_array().cloned().unwrap_or_default();
+    let there = all.iter().find(|c| same(c, "id")).or_else(|| all.iter().find(|c| same(c, "name")));
+    let path = there.map(|c| format!("/v1/collections/{}", c["id"].as_str().unwrap_or("")));
+    if remove {
+        let path = path.with_context(|| format!("There is no collection “{name}”."))?;
+        ask.json(ask.web.delete(format!("{}{path}", ask.base))).await?;
+        println!("Done. What was in it stays in everything, but for files in folders that were read for it alone.");
+        return Ok(());
+    }
+    let mut new = json!({});
+    for (k, some) in more {
+        // what is named is added to what it has
+        let mut now: Vec<String> = there.and_then(|c| serde_json::from_value(c[k].clone()).ok()).unwrap_or_default();
+        let before = now.len();
+        some.into_iter().for_each(|x| if !now.contains(&x) { now.push(x) });
+        if now.len() > before {
+            new[k] = json!(now);
+        }
+    }
+    if !sites.is_empty() {
+        new["websites"] = json!(sites);
+    }
+    if let Some(about) = about {
+        new["about"] = json!(about);
+    }
+    for s in sets {
+        let (path, value) = s.split_once('=').context("crowl collection NAME --set PATH=VALUE")?;
+        beside(&mut new, set(path, value));
+    }
+    let now = match path {
+        Some(_) if new == json!({}) => there.cloned().unwrap_or_default(),
+        Some(path) => ask.patch(&path, new).await?,
+        None => {
+            new["name"] = json!(name);
+            ask.post("/v1/collections", new).await?
+        }
+    };
+    if raw { println!("{}", serde_json::to_string_pretty(&now)?) } else { told(&now) }
+    Ok(())
 }
 
 /// Connects an assistant from here, where the user's own places for settings are known.
@@ -166,7 +275,7 @@ async fn assistants(dir: &Path, id: &str, on: bool) -> Result<()> {
     connect::put(dir)?;
     connect::connect(&homes, id, Some(&c))?;
     if !open {
-        crowl.json(crowl.web.patch(format!("{}/v1/settings", crowl.base)).json(&json!({"assistants": {"on": true}}))).await?;
+        crowl.patch("/v1/settings", json!({"assistants": {"on": true}})).await?;
     }
     println!("Done. Start it anew, and ask it for something of yours.");
     Ok(())

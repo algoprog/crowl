@@ -51,6 +51,33 @@ settings! {
         actions: Vec<Action> = vec![],
         web_searches: Vec<WebSearch> = vec![],
         updates: Updates = Updates::default(),
+        /// Parts of all that is kept, each with places and settings of its own. All is in "everything", which needs no entry
+        /// here: its places and settings are those of this file.
+        collections: Vec<Collection> = vec![],
+    }
+
+    /// A part of all that is kept. What lies in several of them is read, kept and learned once.
+    Collection {
+        /// Made from its name and never changed: whoever asks for it goes by this.
+        id: String = String::new(),
+        name: String = String::new(),
+        /// What is in it, in a line: for you, and for AI assistants that choose where to look.
+        about: String = String::new(),
+        /// Folders that are read for it. "~" is the home folder.
+        folders: Vec<String> = vec![],
+        /// Left out of them, as in a .gitignore, beside what is left out everywhere.
+        skip: Vec<String> = vec![],
+        /// Only files that fit one of these, as in a .gitignore ("*.pdf"). Empty: all.
+        only: Vec<String> = vec![],
+        /// Whole sources that belong to it, by id ("web:docs", "slack", "apple-notes").
+        sources: Vec<String> = vec![],
+        /// Found only when this collection is asked for.
+        apart: bool = false,
+        /// AI assistants may find what is in it.
+        assistants: bool = true,
+        /// What is set otherwise for it, written as in this file: some of "files", "indexing" and "ranking". Of what is in
+        /// several collections, the first of them that has a setting says how it is.
+        settings: Map<String, Value> = Map::new(),
     }
 
     /// The window and its keys.
@@ -343,6 +370,9 @@ settings! {
         on: bool = false,
         /// What they find, by tab ("mail", "messages"). What is not named here is open to them.
         find: BTreeMap<String, bool> = [("mail", false), ("messages", false)].map(|(k, v)| (k.to_string(), v)).into(),
+        /// They may also make, change and remove collections, and so have Crowl read more folders in your home folder,
+        /// and websites.
+        collections: bool = false,
     }
 
     Action {
@@ -395,7 +425,11 @@ impl Config {
     /// Reads the file; where there is none, the defaults.
     pub fn load(file: &Path) -> Result<Config> {
         match std::fs::read_to_string(file) {
-            Ok(s) => serde_json::from_str(&s).with_context(|| format!("{} is not valid", file.display())),
+            Ok(s) => {
+                let mut c: Config = serde_json::from_str(&s).with_context(|| format!("{} is not valid", file.display()))?;
+                c.name_collections();
+                Ok(c)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
             Err(e) => Err(e).with_context(|| format!("cannot read {}", file.display())),
         }
@@ -440,7 +474,8 @@ fn differs(a: &Value, b: &Value) -> Option<Value> {
     }
 }
 
-fn merge(into: &mut Value, patch: &Value) {
+/// Objects are merged, `null` takes an entry out, the rest is replaced.
+pub(crate) fn merge(into: &mut Value, patch: &Value) {
     match (into, patch) {
         (Value::Object(a), Value::Object(b)) => {
             for (k, v) in b {

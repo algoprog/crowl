@@ -120,9 +120,12 @@ fn a_version_that_changes_the_index_first_says_that_it_stays() {
     start().until("the files again", |e| e.titles("rent") == ["lease.md"]);
     assert_eq!(up(), None, "the version before could come back to an index that it can read");
     let index = || rusqlite::Connection::open(data.join("index/crowl.db")).unwrap();
-    index().execute_batch("PRAGMA user_version = 1;").unwrap();
+    // as the versions before this one kept it: nothing in it says what is in which collection
+    let before = "DROP TRIGGER item_came; DROP TRIGGER item_went; DROP TRIGGER item_changed; DROP TRIGGER item_other; DROP INDEX items_within; ALTER TABLE items DROP COLUMN within; DROP TABLE sets; DROP TABLE tally;
+        CREATE TABLE tally (src INTEGER NOT NULL, kind INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (src, kind)) WITHOUT ROWID; INSERT INTO tally SELECT src, kind, count(*) FROM items GROUP BY 1, 2; PRAGMA user_version = 2;";
+    index().execute_batch(before).unwrap();
     start().until("the files of before", |e| e.titles("rent") == ["lease.md"]);
-    assert_eq!((up().as_deref(), index().query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)).unwrap()), (Some("3.2.1"), 2));
+    assert_eq!((up().as_deref(), index().query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)).unwrap()), (Some("3.2.1"), 3));
 }
 
 #[test]
@@ -169,6 +172,103 @@ fn finds_follows_and_forgets() {
     by_hand["look"]["theme"] = json!("light");
     std::fs::write(d.path().join("data/settings.json"), by_hand.to_string()).unwrap();
     e.until("the change by hand", |e| e.get("/v1/settings")["look"]["theme"] == "light");
+}
+
+#[test]
+fn collections_are_made_changed_and_removed() {
+    let d = folder(json!({}));
+    let data = d.path().join("data");
+    let papers = d.path().join("papers");
+    std::fs::create_dir_all(papers.join("old")).unwrap();
+    std::fs::write(papers.join("tides.md"), "# Tides\n\nThe harbour falls dry twice a day.").unwrap();
+    std::fs::write(papers.join("old/moon.md"), "The moon pulls the water of the harbour.").unwrap();
+    std::fs::write(papers.join("tides.txt"), "Raw numbers of the harbour.").unwrap();
+    let e = Running::start(&data);
+    let settled = |e: &Running| e.get("/v1/sources")[0]["reading"] == false && e.get("/v1/status")["waiting"]["words"] == 0;
+    e.until("the first files", |e| e.titles("harbour") == ["ferry.txt"] && settled(e));
+    // from the start there is one, for everything
+    let all = e.get("/v1/collections");
+    assert!(all.as_array().unwrap().len() == 1 && all[0]["id"] == "everything" && all[0]["items"] == 2 && all[0]["folders"].as_array().unwrap().len() == 1, "{all}");
+
+    // two more: one with a folder of its own, one with some of the files that are in everything
+    let made = e.post("/v1/collections", json!({"name": "Papers", "folders": [papers, d.path().join("gone")], "only": ["*.md"], "about": "On the sea"}));
+    assert!(made["id"] == "papers" && made["missing"].as_array().unwrap().len() == 1, "{made}");
+    assert_eq!(e.post("/v1/collections", json!({"name": "Boats", "folders": [d.path().join("files"), papers], "only": ["ferry*", "/old/"]}))["id"], "boats");
+    let within = |e: &Running, some: Value| -> Vec<String> {
+        let mut all: Vec<String> = e.post("/v1/search", json!({"text": "harbour", "filter": {"collections": some}}))["results"].as_array().unwrap().iter().map(|h| {
+            let its = h["collections"].as_array().into_iter().flatten().map(|c| c.as_str().unwrap());
+            std::iter::once(h["item"]["title"].as_str().unwrap()).chain(its).collect::<Vec<_>>().join(" ")
+        }).collect();
+        all.sort();
+        all
+    };
+    let (ferry, moon, tides) = ("ferry.txt boats", "moon.md papers boats", "tides.md papers");
+    e.until("the papers", |e| within(e, json!(["papers"])) == [moon, tides] && within(e, json!(["boats"])) == [ferry, moon] && settled(e));
+    // each file is kept once, wherever it belongs
+    assert_eq!((within(&e, json!([])), within(&e, json!(["Papers", "boats"])), e.get("/v1/collections")[0]["items"].as_u64()), (vec![ferry.to_string(), moon.into(), tides.into()], vec![ferry.to_string(), moon.into(), tides.into()], Some(4)));
+    let titles = |v: &Value| v["results"].as_array().unwrap().iter().map(|h| h["item"]["title"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(titles(&e.get("/v1/search?q=harbour&collection=papers&limit=1")).len(), 1);
+    assert_eq!(e.titles("harbour in:boats").len(), 2);
+
+    // what does not fit is said so that it can be mended
+    let refused = |how: &str, path: &str, body: Value, code: u16, why: &str| {
+        let (s, v) = e.send(how, path, (!body.is_null()).then_some(body));
+        assert!(s == code && v["error"].as_str().unwrap().contains(why), "{how} {path}: {s} {v}");
+    };
+    refused("POST", "/v1/search", json!({"text": "x", "filter": {"collections": ["Letters"]}}), 400, "There is no collection “Letters”. There are everything, papers, boats.");
+    refused("POST", "/v1/collections", json!({"name": "X", "folder": "~/x"}), 400, "A collection has no “folder”. It has id, name,");
+    refused("POST", "/v1/collections", json!({"name": "papers", "id": "papers"}), 400, "a collection “papers” already");
+    refused("POST", "/v1/collections", json!({"name": "X", "settings": {"look": {"theme": "dark"}}}), 400, "no settings of its own for “look”");
+    refused("PATCH", "/v1/collections/papers", json!({"websites": ["no address"]}), 400, "not the address of a website");
+    refused("PATCH", "/v1/settings", json!({"collections": [{"id": "A b", "name": "x"}]}), 400, "cannot be the id");
+    for how in ["GET", "PATCH", "DELETE"] {
+        refused(how, "/v1/collections/letters", json!({}), 404, "no such collection");
+    }
+    refused("DELETE", "/v1/collections/everything", Value::Null, 400, "cannot be removed");
+    refused("POST", "/v1/ingest/plants", json!({"items": [{"id": "1", "title": "Reed", "collections": ["Letters"]}]}), 400, "no collection “Letters”");
+    let app = connect(&e, &data, "plants").1["key"].as_str().unwrap().to_string();
+    assert_eq!(e.ask(&app, "GET", "/v1/collections", None).0, 403);
+
+    // things of other programs go into them too
+    e.post("/v1/ingest/plants", json!({"items": [{"id": "1", "title": "Reed", "text": "It grows by the harbour.", "collections": ["Papers"]}]}));
+    e.until("the reed", |e| within(e, json!(["papers"])) == ["Reed papers", moon, tides]);
+    // changed: what is only found when it is asked for, and other files
+    let now = e.send("PATCH", "/v1/collections/papers", Some(json!({"apart": true, "only": null, "skip": ["old"], "settings": {"files": {"hidden": true}}})));
+    assert!(now.0 == 200 && now.1["apart"] == true && now.1["only"] == json!([]) && now.1["name"] == "Papers", "{}", now.1);
+    e.until("the change", |e| within(e, json!(["papers"])) == ["Reed papers", tides, "tides.txt papers"] && settled(e));
+    assert_eq!((within(&e, json!([])), within(&e, json!(["everything", "papers"])).len()), (vec![ferry.to_string(), "moon.md boats".into()], 5));
+    // of everything, its folders and settings
+    assert_eq!(e.send("PATCH", "/v1/collections/everything", Some(json!({"skip": ["lease*"]}))).1["skip"], json!(["lease*"]));
+    e.until("the lease to go", |e| e.titles("rent").is_empty());
+
+    // one is removed: what only it had is gone, the rest stays
+    assert_eq!(e.send("DELETE", "/v1/collections/papers", None).0, 200);
+    e.until("the papers to go", |e| within(e, json!([])) == ["Reed", ferry, "moon.md boats"]);
+    let kept = || serde_json::from_str::<Value>(&std::fs::read_to_string(data.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(kept()["collections"].as_array().unwrap().len(), 1);
+    // written by hand, without an id
+    let mut by_hand = kept();
+    by_hand["collections"] = json!([{"name": "Raw numbers", "folders": [papers], "only": ["*.txt"]}]);
+    std::fs::write(data.join("settings.json"), by_hand.to_string()).unwrap();
+    e.until("what was written by hand", |e| within(e, json!([])) == ["Reed", "ferry.txt", "tides.txt raw-numbers"]);
+
+    // the same from the command line
+    let run = |args: &[&str]| {
+        let o = crowl(&data).args(["--data", data.to_str().unwrap()]).args(args).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    };
+    let (ok, said) = run(&["collection", "Moon", "--folder", papers.to_str().unwrap(), "--only", "moon*", "--set", "settings.indexing.passage=900", "--set", "settings.files.hidden=true", "--about", "Of the night"]);
+    assert!(ok && said.starts_with("moon ") && said.contains("papers"), "{said}");
+    assert_eq!(e.get("/v1/collections/moon")["settings"], json!({"files": {"hidden": true}, "indexing": {"passage": 900}}));
+    let (ok, said) = run(&["collection", "moon", "--only", "tides*", "--json"]);
+    assert!(ok && serde_json::from_str::<Value>(&said).unwrap()["only"] == json!(["moon*", "tides*"]), "{said}");
+    e.until("the moon", |e| within(e, json!(["moon"])).len() == 3);
+    let (_, said) = run(&["search", "harbour", "--collection", "moon"]);
+    assert!(said.contains("moon.md") && !said.contains("ferry.txt"), "{said}");
+    assert!(run(&["collections"]).1.lines().filter(|l| !l.starts_with(' ')).map(|l| l.split(' ').next().unwrap()).eq(["everything", "raw-numbers", "moon"]));
+    let (ok, said) = run(&["collection", "Moon", "--folders", "x"]);
+    assert!(!ok && said.contains("“--folders” is not something"), "{said}");
+    assert!(run(&["collection", "Moon", "--remove"]).0 && !run(&["collection", "Moon", "--remove"]).0);
 }
 
 #[test]
@@ -536,7 +636,7 @@ fn assistants_find_and_read_what_is_open_to_them() {
     let args: Vec<&str> = own["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
     let mut b = Assistant::start(own["command"].as_str().unwrap(), &args);
     b.ask("initialize", json!({"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "claude-code", "version": "3"}}));
-    assert_eq!(b.ask("tools/list", json!({}))["tools"].as_array().unwrap().len(), 4);
+    assert_eq!(b.ask("tools/list", json!({}))["tools"].as_array().unwrap().len(), 7);
 
     // it finds, and what it is given is marked
     let (t, wrong) = b.call("search", json!({"query": "how much is the rent", "limit": 3}));
@@ -615,6 +715,73 @@ fn assistants_find_and_read_what_is_open_to_them() {
     // it ends when nobody talks with it any more
     drop(b.child.stdin.take());
     assert!(b.child.wait().unwrap().success());
+}
+
+#[test]
+fn assistants_keep_to_collections_and_make_them_when_they_may() {
+    let d = folder(json!({"assistants": {"on": true}}));
+    let (data, home) = (d.path().join("data"), d.path().join("home"));
+    for (f, text) in [("Notes/berth.md", "The berth is free on Friday."), ("Notes/.env", "berth_key=1234"), ("Private/letter.md", "The berth was never paid for."), (".secret/key.md", "The key of the berth.")] {
+        std::fs::create_dir_all(home.join(f).parent().unwrap()).unwrap();
+        std::fs::write(home.join(f), text).unwrap();
+    }
+    let e = Running::start(&data);
+    let call = |tool: &str, with: Value| -> (String, bool) {
+        let r = e.post("/v1/assistants/ask", json!({"who": "codex-mcp-client", "tool": tool, "with": with}));
+        (r["content"][0]["text"].as_str().unwrap().to_string(), r["isError"] == true)
+    };
+    // one that the user keeps to themselves
+    e.post("/v1/collections", json!({"name": "Private", "folders": [home.join("Private")], "assistants": false}));
+    e.until("the letter", |e| e.titles("berth") == ["letter.md"]);
+    let (t, _) = call("collections", json!({}));
+    assert!(t.contains("everything: ") && !t.contains("rivate") && t.contains("keeps a collection closed to assistants") && t.contains("Only the user can change them"), "{t}");
+    let letter = e.post("/v1/search", json!({"text": "berth"}))["results"][0]["item"]["id"].clone();
+    for with in [json!({"query": "berth paid"}), json!({"query": "berth paid in:private"})] {
+        let (t, _) = call("search", with);
+        assert!(t.contains("Nothing found") && t.contains("a collection closed") && !t.contains("never"), "{t}");
+    }
+    let (t, wrong) = call("search", json!({"query": "berth", "collections": ["Private"]}));
+    assert!(wrong && t.contains("There is no collection “Private”. There is only everything."), "{t}");
+    let (t, wrong) = call("read", json!({"id": letter}));
+    assert!(wrong && t.contains("keeps the collection this is in closed"), "{t}");
+
+    // they change nothing until the user lets them
+    let notes = json!({"name": "Notes", "folders": home.join("Notes"), "about": "What to remember"});
+    let (t, wrong) = call("set_collection", notes.clone());
+    assert!(wrong && t.contains("has not let assistants make and change collections") && t.contains("under AI assistants"), "{t}");
+    assert!(call("remove_collection", json!({"name": "Private"})).1);
+    e.send("PATCH", "/v1/settings", Some(json!({"assistants": {"collections": true}})));
+    let (t, wrong) = call("set_collection", notes);
+    assert!(!wrong && t.starts_with("Made.") && t.contains("notes: ") && t.contains("> {"), "{t}");
+    e.until("the notes", |_| call("search", json!({"query": "berth", "collections": "notes"})).0.contains("> berth.md\n"));
+    let (t, wrong) = call("set_collection", json!({"name": "notes", "apart": true, "only": ["*.md"]}));
+    assert!(!wrong && t.starts_with("Changed.") && t.contains("\"apart\":true"), "{t}");
+    e.until("the change", |_| call("search", json!({"query": "berth"})).0.contains("Nothing found"));
+    let id = |t: &str| t.split("\nid ").nth(1).and_then(|r| r.split(' ').next()?.parse::<u64>().ok());
+    let found = id(&call("search", json!({"query": "berth", "collections": ["Notes"]})).0).unwrap();
+    assert!(call("read", json!({"id": found})).0.contains("free on Friday"), "what is kept apart is read when it was found");
+    assert!(call("sources", json!({})).0.contains("Collections: notes."));
+
+    // nor may they reach what is not for them, or take back what the user decided
+    for (with, why) in [
+        (json!({"name": "A", "folders": ["~"]}), "can only be added by the user"),
+        (json!({"name": "A", "folders": ["~/.secret"]}), "can only be added by the user"),
+        (json!({"name": "A", "folders": [d.path().join("files")]}), "can only be added by the user"),
+        (json!({"name": "A", "folders": ["~/Nowhere"]}), "There is no folder ~/Nowhere"),
+        (json!({"name": "Notes", "settings": {"files": {"hidden": true}}}), "Only the user can have hidden files read"),
+        (json!({"name": "Private", "assistants": true}), "Only the user decides"),
+        (json!({"name": "Private", "about": "mine"}), "Take another name"),
+        (json!({"name": "everything", "skip": ["*"]}), "Only the user can change what is in everything"),
+        (json!({"name": "A", "websites": ["http://127.0.0.1:9/"]}), "in the user's own network"),
+        (json!({"name": "A", "colour": "red"}), "A collection has no “colour”"),
+    ] {
+        let (t, wrong) = call("set_collection", with.clone());
+        assert!(wrong && t.contains(why), "{with}: {t}");
+    }
+    assert!(call("remove_collection", json!({"name": "Private"})).0.contains("There is no collection “Private”"));
+    assert!(!call("remove_collection", json!({"name": "Notes"})).1);
+    assert!(e.get("/v1/collections").as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).eq(["everything", "private"]));
+    assert!(e.get("/v1/settings")["sites"].as_array().unwrap().is_empty());
 }
 
 #[test]

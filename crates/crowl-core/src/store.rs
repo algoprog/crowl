@@ -8,11 +8,12 @@
 //! through everything does so in steps, each of which counts.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, ensure};
-use parking_lot::Mutex;
+use anyhow::{Context, Result, bail, ensure};
+use parking_lot::{Mutex, RwLock};
 use rayon::prelude::*;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, params};
 use serde_json::{Map, Value};
@@ -49,9 +50,11 @@ CREATE TABLE IF NOT EXISTS items (
   summary TEXT NOT NULL DEFAULT '',
   labelled INTEGER NOT NULL DEFAULT 0,
   extra TEXT NOT NULL,
-  scan INTEGER NOT NULL DEFAULT 0
+  scan INTEGER NOT NULL DEFAULT 0,
+  within INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS items_src ON items (src);
+CREATE INDEX IF NOT EXISTS items_within ON items (within) WHERE within > 0;
 CREATE INDEX IF NOT EXISTS items_to_label ON items (max(ifnull(used, 0), ifnull(opened, 0), added)) WHERE labelled = 0;
 CREATE TABLE IF NOT EXISTS chunks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -76,6 +79,7 @@ CREATE TABLE IF NOT EXISTS sources (
   read_at INTEGER,
   error TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS sets (id INTEGER PRIMARY KEY, names TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS picks (
   words TEXT NOT NULL,
   item INTEGER NOT NULL,
@@ -87,25 +91,25 @@ CREATE TABLE IF NOT EXISTS asked (words TEXT PRIMARY KEY, n INTEGER NOT NULL, at
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS dictionaries (id INTEGER PRIMARY KEY, data BLOB NOT NULL);
 
-CREATE TABLE IF NOT EXISTS tally (src INTEGER NOT NULL, kind INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (src, kind)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS tally (src INTEGER NOT NULL, kind INTEGER NOT NULL, within INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (src, kind, within)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS totals (id INTEGER PRIMARY KEY, passages INTEGER NOT NULL, waiting INTEGER NOT NULL, words INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS to_facts (item INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS to_vectors (chunk INTEGER PRIMARY KEY, gone INTEGER NOT NULL);
 
 CREATE TRIGGER IF NOT EXISTS item_came AFTER INSERT ON items BEGIN
-  INSERT INTO tally VALUES (new.src, new.kind, 1) ON CONFLICT DO UPDATE SET n = n + 1;
+  INSERT INTO tally VALUES (new.src, new.kind, new.within, 1) ON CONFLICT DO UPDATE SET n = n + 1;
   INSERT OR IGNORE INTO to_facts VALUES (new.id);
 END;
 CREATE TRIGGER IF NOT EXISTS item_went AFTER DELETE ON items BEGIN
-  UPDATE tally SET n = n - 1 WHERE src = old.src AND kind = old.kind;
+  UPDATE tally SET n = n - 1 WHERE src = old.src AND kind = old.kind AND within = old.within;
   INSERT OR IGNORE INTO to_facts VALUES (old.id);
 END;
-CREATE TRIGGER IF NOT EXISTS item_changed AFTER UPDATE OF kind, created, modified, uses, used, opens, opened, starred, pinned ON items BEGIN
+CREATE TRIGGER IF NOT EXISTS item_changed AFTER UPDATE OF kind, created, modified, uses, used, opens, opened, starred, pinned, within ON items BEGIN
   INSERT OR IGNORE INTO to_facts VALUES (new.id);
 END;
-CREATE TRIGGER IF NOT EXISTS item_other AFTER UPDATE OF kind ON items WHEN new.kind <> old.kind BEGIN
-  UPDATE tally SET n = n - 1 WHERE src = old.src AND kind = old.kind;
-  INSERT INTO tally VALUES (new.src, new.kind, 1) ON CONFLICT DO UPDATE SET n = n + 1;
+CREATE TRIGGER IF NOT EXISTS item_other AFTER UPDATE OF kind, within ON items WHEN new.kind <> old.kind OR new.within <> old.within BEGIN
+  UPDATE tally SET n = n - 1 WHERE src = old.src AND kind = old.kind AND within = old.within;
+  INSERT INTO tally VALUES (new.src, new.kind, new.within, 1) ON CONFLICT DO UPDATE SET n = n + 1;
 END;
 CREATE TRIGGER IF NOT EXISTS passage_came AFTER INSERT ON chunks BEGIN
   UPDATE totals SET passages = passages + 1, waiting = waiting + (new.state < 1);
@@ -126,15 +130,23 @@ const COUNT: &str = "
 DROP INDEX IF EXISTS items_labelled;
 DROP INDEX IF EXISTS chunks_todo;
 DELETE FROM tally;
-INSERT INTO tally SELECT src, kind, count(*) FROM items GROUP BY 1, 2;
+INSERT INTO tally SELECT src, kind, within, count(*) FROM items GROUP BY 1, 2, 3;
 INSERT OR REPLACE INTO totals SELECT 1, (SELECT count(*) FROM chunks), (SELECT count(*) FROM chunks WHERE state < 1), (SELECT count(*) FROM to_words);
 ";
+/// Items did not say which collections they are in before form 3: what has to go or to be added for that before the tables
+/// are looked over, and what was counted until then.
+const NO_SETS: &str = "
+ALTER TABLE items ADD COLUMN within INTEGER NOT NULL DEFAULT 0;
+DROP TRIGGER IF EXISTS item_came; DROP TRIGGER IF EXISTS item_went; DROP TRIGGER IF EXISTS item_changed; DROP TRIGGER IF EXISTS item_other;
+";
+const TALLY_AWAY: &str = "ALTER TABLE tally RENAME TO tally_before;";
+const TALLY_BACK: &str = "INSERT INTO tally SELECT src, kind, 0, n FROM tally_before; DROP TABLE tally_before;";
 
 /// Notes that the words of an item are to be written again. Each change counts, so that one which comes in while they
 /// are being written is not taken for written.
 const TO_WORDS: &str = "INSERT INTO to_words (item) VALUES (?1) ON CONFLICT DO UPDATE SET n = n + 1";
 /// The form of the tables, kept with them.
-const FORM: i32 = 2;
+const FORM: i32 = 3;
 
 // What became of a passage's vector (`chunks.state`). Below 1 it waits.
 const WAITS: u8 = 0;
@@ -175,6 +187,8 @@ pub struct Store {
     turn: AtomicUsize,
     pack: Pack,
     damaged: AtomicBool,
+    /// By the number of a set of collections, those that are in it. The first is that of what is in none.
+    sets: RwLock<Vec<Arc<[String]>>>,
 }
 
 /// Items that are still there and did not change, by number: a bit for each, so that a look through a source of millions
@@ -210,6 +224,8 @@ pub struct Cut {
     pub kind: Kind,
     pub pieces: Vec<Piece>,
     pub learn: Vec<bool>,
+    /// The number of the set of collections it is in.
+    pub set: u16,
 }
 /// What can be worked out of it before anybody has to wait for the store.
 struct Made {
@@ -257,7 +273,7 @@ fn split(s: &str) -> Vec<String> {
     s.lines().filter(|l| !l.is_empty()).map(String::from).collect()
 }
 
-const ITEM: &str = "i.id, s.name, i.ext, i.kind, i.title, i.open, i.place, i.author, i.people, i.created, i.modified, i.added, i.mime, i.size, i.uses, i.used, i.opens, i.opened, i.starred, i.pinned, i.category, i.keywords, i.summary, i.extra, i.hash";
+const ITEM: &str = "i.id, s.name, i.ext, i.kind, i.title, i.open, i.place, i.author, i.people, i.created, i.modified, i.added, i.mime, i.size, i.uses, i.used, i.opens, i.opened, i.starred, i.pinned, i.category, i.keywords, i.summary, i.extra, i.hash, i.within";
 /// CROSS: the items are found first. Of the few sources SQLite would rather go through all that is in each.
 const ITEMS: &str = "items i CROSS JOIN sources s ON s.id = i.src";
 fn item(r: &Row) -> rusqlite::Result<Item> {
@@ -278,6 +294,13 @@ fn bare(r: &Row) -> rusqlite::Result<Chunk> {
         place: r.get(4)?,
         media: r.get::<_, Option<String>>(5)?.as_deref().and_then(Media::parse),
         page: r.get(6)?,
+    })
+}
+/// Whether a name begins with one of these, however its letters are written: most disks do not mind that either.
+fn begins(name: &str, with: &[String]) -> bool {
+    with.iter().any(|w| {
+        let mut n = name.chars().flat_map(char::to_lowercase);
+        w.chars().flat_map(char::to_lowercase).all(|c| n.next() == Some(c))
     })
 }
 /// The number an item is found by.
@@ -321,7 +344,13 @@ impl Store {
         set(&write, 8192)?;
         let form: i32 = write.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(form <= FORM, "This index was made by a newer Crowl. Update Crowl to go on with it.");
-        write.execute_batch(&format!("BEGIN; {SCHEMA} {} PRAGMA user_version = {FORM}; COMMIT;", if form < FORM { COUNT } else { "" })).inspect_err(|_| _ = write.execute_batch("ROLLBACK;"))?;
+        let (before, after) = match form {
+            0 => ([""; 2], COUNT),
+            1 => ([NO_SETS, ""], COUNT),
+            2 => ([NO_SETS, TALLY_AWAY], TALLY_BACK),
+            _ => ([""; 2], ""),
+        };
+        write.execute_batch(&format!("BEGIN; {} {SCHEMA} {after} PRAGMA user_version = {FORM}; COMMIT;", before.concat())).inspect_err(|_| _ = write.execute_batch("ROLLBACK;"))?;
         // as many as can look something up at once
         let read = (0..std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(4, 16))
             .map(|_| {
@@ -335,7 +364,13 @@ impl Store {
             let (id, data) = d?;
             pack.add(id, zstd::decode_all(&data[..])?);
         }
-        Ok(Store { write: Mutex::new(write), read, turn: AtomicUsize::new(0), pack, damaged: AtomicBool::new(false) })
+        let mut sets: Vec<Arc<[String]>> = vec![Arc::default()];
+        for s in write.prepare("SELECT id, names FROM sets")?.query_map([], |r| Ok((r.get::<_, u16>(0)?, r.get::<_, String>(1)?)))? {
+            let (n, names) = s?;
+            sets.resize(sets.len().max(n as usize + 1), Arc::default());
+            sets[n as usize] = split(&names).into();
+        }
+        Ok(Store { write: Mutex::new(write), read, turn: AtomicUsize::new(0), pack, damaged: AtomicBool::new(false), sets: RwLock::new(sets) })
     }
 
     /// Whether every page of the file is as it should be. Reads all of it.
@@ -412,22 +447,86 @@ impl Store {
         self.writing(|t| Ok(t.execute("UPDATE sources SET read_at = CASE ?3 WHEN '' THEN ?2 ELSE read_at END, error = ?3 WHERE id = ?1", params![src, now(), error])?)).map(drop)
     }
 
-    // ---- items
+    // ---- sets of collections
 
-    /// The change mark kept for an item, and its number.
-    pub fn version(&self, src: u16, ext: &str) -> Result<Option<(u32, String)>> {
-        self.reading(|c| Ok(c.prepare_cached("SELECT id, version FROM items WHERE key = ?1")?.query_row([key(src, ext)], |r| Ok((r.get(0)?, r.get(1)?))).optional()?))
+    /// The number of the set of these collections, made when it is new. 0: of none.
+    pub fn set_of(&self, collections: &[String]) -> Result<u16> {
+        if collections.is_empty() {
+            return Ok(0);
+        }
+        let mut names = collections.to_vec();
+        names.sort();
+        names.dedup();
+        let there = |all: &[Arc<[String]>]| all.iter().position(|s| **s == *names).map(|n| n as u16);
+        if let Some(n) = there(&self.sets.read()) {
+            return Ok(n);
+        }
+        let mut all = self.sets.write();
+        if let Some(n) = there(&all) {
+            return Ok(n);
+        }
+        let Ok(n) = u16::try_from(all.len()) else { bail!("There are too many collections with things in common.") };
+        self.writing(|t| Ok(t.execute("INSERT INTO sets (id, names) VALUES (?1, ?2)", params![n, join(&names)])?))?;
+        all.push(names.into());
+        Ok(n)
+    }
+    /// By their number, the collections in each set.
+    pub fn sets(&self) -> Vec<Arc<[String]>> {
+        self.sets.read().clone()
+    }
+    /// Nothing is in this collection any more. Only what the sets say changes, not the items.
+    pub fn empty_collection(&self, id: &str) -> Result<()> {
+        let mut all = self.sets.write();
+        let less: Vec<(u16, Arc<[String]>)> = all.iter().enumerate().filter(|(_, s)| s.iter().any(|c| c == id)).map(|(n, s)| (n as u16, s.iter().filter(|c| *c != id).cloned().collect())).collect();
+        self.writing(|t| less.iter().try_for_each(|(n, s)| Ok(t.execute("UPDATE sets SET names = ?2 WHERE id = ?1", params![n, join(s)]).map(drop)?)))?;
+        less.into_iter().for_each(|(n, s)| all[n as usize] = s);
+        Ok(())
+    }
+    /// These items are in another set now. Returns those that were not in it.
+    pub fn moved(&self, items: &[(u32, u16)]) -> Result<Vec<u32>> {
+        self.writing(|t| {
+            let mut q = t.prepare_cached("UPDATE items SET within = ?2 WHERE id = ?1 AND within <> ?2")?;
+            let mut all = vec![];
+            for (id, set) in items {
+                if q.execute(params![id, set])? > 0 {
+                    all.push(*id);
+                }
+            }
+            Ok(all)
+        })
+    }
+    /// The items in one of these sets, or from one of these sources, in no order and some maybe twice.
+    pub fn items_in(&self, sets: &[u16], sources: &[u16]) -> Result<Vec<u32>> {
+        self.reading(|c| {
+            let mut all = vec![];
+            for (sql, which) in [("SELECT id FROM items WHERE within = ?1 AND within > 0", sets), ("SELECT id FROM items WHERE src = ?1", sources)] {
+                let mut q = c.prepare_cached(sql)?;
+                for n in which {
+                    all.extend(q.query_map([n], |r| r.get::<_, u32>(0))?.collect::<rusqlite::Result<Vec<_>>>()?);
+                }
+            }
+            Ok(all)
+        })
     }
 
-    /// Items that were neither handed in nor seen in this look through the source: they are gone from it.
-    pub fn unseen(&self, src: u16, scan: i64, seen: &Seen) -> Result<Vec<u32>> {
+    // ---- items
+
+    /// The change mark kept for an item, its number, and that of the set of collections it is in.
+    pub fn version(&self, src: u16, ext: &str) -> Result<Option<(u32, String, u16)>> {
+        self.reading(|c| Ok(c.prepare_cached("SELECT id, version, within FROM items WHERE key = ?1")?.query_row([key(src, ext)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?))
+    }
+
+    /// Items that were neither handed in nor seen in this look through the source: they are gone from it. Not those
+    /// whose names begin with one of `stays`.
+    pub fn unseen(&self, src: u16, scan: i64, seen: &Seen, stays: &[String]) -> Result<Vec<u32>> {
         self.reading(|c| {
-            let mut handed_in = c.prepare_cached("SELECT scan = ?2 FROM items WHERE id = ?1")?;
+            let mut handed_in = c.prepare_cached("SELECT scan = ?2, ext FROM items WHERE id = ?1")?;
             let (mut q, mut gone) = (c.prepare_cached("SELECT id FROM items WHERE src = ?1")?, vec![]);
             let mut all = q.query([src])?;
             while let Some(r) = all.next()? {
                 let id = r.get(0)?;
-                if !seen.has(id) && !handed_in.query_row(params![id, scan], |r| r.get::<_, bool>(0))? {
+                let is_gone = |r: &Row| Ok(!r.get::<_, bool>(0)? && (stays.is_empty() || !begins(r.get_ref(1)?.as_str()?, stays)));
+                if !seen.has(id) && handed_in.query_row(params![id, scan], is_gone)? {
                     gone.push(id);
                 }
             }
@@ -455,11 +554,11 @@ impl Store {
         }).optional()?;
         let id = match old {
             Some((id, _)) => {
-                t.prepare_cached("UPDATE items SET kind = ?2, title = ?3, open = ?4, place = ?5, author = ?6, people = ?7, created = ?8, modified = ?9, version = ?10, hash = ?11, mime = ?12, size = ?13, uses = max(uses, ?14), used = max(ifnull(used, 0), ifnull(?15, 0)), starred = ?16, extra = ?17, scan = ?18 WHERE id = ?1")?.execute(params![id, kind as u8, f.title, open, f.place, f.author, m.people, f.created, f.modified, f.version, m.hash, f.mime, f.size as i64, f.uses, f.used, f.starred, m.extra, scan])?;
+                t.prepare_cached("UPDATE items SET kind = ?2, title = ?3, open = ?4, place = ?5, author = ?6, people = ?7, created = ?8, modified = ?9, version = ?10, hash = ?11, mime = ?12, size = ?13, uses = max(uses, ?14), used = max(ifnull(used, 0), ifnull(?15, 0)), starred = ?16, extra = ?17, scan = ?18, within = ?19 WHERE id = ?1")?.execute(params![id, kind as u8, f.title, open, f.place, f.author, m.people, f.created, f.modified, f.version, m.hash, f.mime, f.size as i64, f.uses, f.used, f.starred, m.extra, scan, n.set])?;
                 id
             }
             None => {
-                t.prepare_cached("INSERT INTO items (key, src, ext, kind, title, open, place, author, people, created, modified, added, version, hash, mime, size, uses, used, starred, extra, scan) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)")?.execute(params![key(src, &f.ext), src, f.ext, kind as u8, f.title, open, f.place, f.author, m.people, f.created, f.modified, now(), f.version, m.hash, f.mime, f.size as i64, f.uses, f.used, f.starred, m.extra, scan])?;
+                t.prepare_cached("INSERT INTO items (key, src, ext, kind, title, open, place, author, people, created, modified, added, version, hash, mime, size, uses, used, starred, extra, scan, within) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)")?.execute(params![key(src, &f.ext), src, f.ext, kind as u8, f.title, open, f.place, f.author, m.people, f.created, f.modified, now(), f.version, m.hash, f.mime, f.size as i64, f.uses, f.used, f.starred, m.extra, scan, n.set])?;
                 t.last_insert_rowid() as u32
             }
         };
@@ -604,7 +703,7 @@ impl Store {
     /// Tells of all items in brief, some twice: the second time says it all.
     pub fn each_brief(&self, tell: &mut dyn FnMut(u32, Brief)) -> Result<()> {
         self.reading(|c| {
-            const ALL: &str = "SELECT id, kind, src, starred, pinned, created, modified, added, uses, ifnull(used, 0), opens, ifnull(opened, 0) FROM items i";
+            const ALL: &str = "SELECT id, kind, src, starred, pinned, created, modified, added, uses, ifnull(used, 0), opens, ifnull(opened, 0), within FROM items i";
             for (which, looks) in [("", 0), (" WHERE EXISTS (SELECT 1 FROM chunks c WHERE c.item = i.id AND c.media IS NOT NULL)", LOOKS)] {
                 let mut q = c.prepare(&format!("{ALL}{which}"))?;
                 let mut rows = q.query([])?;
@@ -622,7 +721,7 @@ impl Store {
     pub fn brief(&self, id: u32) -> Result<Brief> {
         // through the writer, which has just changed it
         let c = self.write.lock();
-        let b = c.prepare_cached("SELECT kind, src, starred, pinned, created, modified, added, uses, ifnull(used, 0), opens, ifnull(opened, 0), EXISTS (SELECT 1 FROM chunks WHERE item = ?1 AND media IS NOT NULL) FROM items WHERE id = ?1")?.query_row([id], |r| Ok(brief(r, 0)?.with(if r.get(11)? { LOOKS } else { 0 }))).optional()?;
+        let b = c.prepare_cached("SELECT kind, src, starred, pinned, created, modified, added, uses, ifnull(used, 0), opens, ifnull(opened, 0), within, EXISTS (SELECT 1 FROM chunks WHERE item = ?1 AND media IS NOT NULL) FROM items WHERE id = ?1")?.query_row([id], |r| Ok(brief(r, 0)?.with(if r.get(12)? { LOOKS } else { 0 }))).optional()?;
         Ok(b.unwrap_or_default())
     }
 
@@ -630,13 +729,13 @@ impl Store {
     pub fn listed(&self, sql: &str, args: &[String]) -> Result<Vec<Item>> {
         self.reading(|c| Ok(c.prepare(&format!("SELECT {ITEM} FROM {ITEMS} WHERE {sql}"))?.query_map(rusqlite::params_from_iter(args), item)?.collect::<rusqlite::Result<_>>()?))
     }
-    /// The same by the source's number.
-    pub fn tally(&self) -> Result<Vec<(u16, u8, usize)>> {
-        self.reading(|c| Ok(c.prepare_cached("SELECT src, kind, n FROM tally WHERE n > 0")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as usize)))?.collect::<rusqlite::Result<_>>()?))
+    /// How many there are of each source, kind and set of collections, by their numbers.
+    pub fn tally(&self) -> Result<Vec<(u16, u8, u16, usize)>> {
+        self.reading(|c| Ok(c.prepare_cached("SELECT src, kind, within, n FROM tally WHERE n > 0")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? as usize)))?.collect::<rusqlite::Result<_>>()?))
     }
     /// How many of each source and kind.
     pub fn counts(&self) -> Result<Vec<(String, Kind, u32)>> {
-        self.reading(|c| Ok(c.prepare_cached("SELECT s.name, t.kind, t.n FROM tally t JOIN sources s ON s.id = t.src WHERE t.n > 0 ORDER BY 1, 2")?.query_map([], |r| Ok((r.get(0)?, Kind::from_u8(r.get(1)?), r.get(2)?)))?.collect::<rusqlite::Result<_>>()?))
+        self.reading(|c| Ok(c.prepare_cached("SELECT s.name, t.kind, sum(t.n) FROM tally t JOIN sources s ON s.id = t.src WHERE t.n > 0 GROUP BY 1, 2 ORDER BY 1, 2")?.query_map([], |r| Ok((r.get(0)?, Kind::from_u8(r.get(1)?), r.get(2)?)))?.collect::<rusqlite::Result<_>>()?))
     }
     /// The first picture of an item, for its small picture.
     pub fn media_of(&self, item: u32) -> Result<Option<Media>> {
@@ -885,8 +984,12 @@ impl Store {
     /// will be, None those that never are because whoever handed them in said so.
     pub fn gone_over(&self, after: u32, most: u32) -> Result<Vec<(Item, Vec<(Chunk, Option<bool>)>)>> {
         let ids: Vec<u32> = self.reading(|c| Ok(c.prepare_cached("SELECT id FROM items WHERE id > ?1 ORDER BY id LIMIT ?2")?.query_map([after, most], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?))?;
+        self.with_learned(&ids)
+    }
+    /// The same for these items.
+    pub fn with_learned(&self, ids: &[u32]) -> Result<Vec<(Item, Vec<(Chunk, Option<bool>)>)>> {
         let mut all: Vec<(Item, Vec<(Chunk, Option<bool>)>)> = vec![];
-        for (id, whole) in self.whole(&ids)? {
+        for (id, whole) in self.whole(ids)? {
             let Some((item, chunks)) = whole else { continue };
             let states: std::collections::HashMap<u64, i64> = self.reading(|c| Ok(c.prepare_cached("SELECT id, state FROM chunks WHERE item = ?1")?.query_map([id], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?))?;
             let is = |c: &Chunk| states.get(&c.id).filter(|s| **s != WORDS_ONLY as i64).map(|s| *s != LEFT as i64);
@@ -1006,7 +1109,7 @@ fn brief(r: &Row, at: usize) -> rusqlite::Result<Brief> {
     let (created, modified, added): (Option<Millis>, Option<Millis>, Millis) = (r.get(at + 4)?, r.get(at + 5)?, r.get(at + 6)?);
     let flags = if r.get(at + 2)? { STARRED } else { 0 } | if r.get(at + 3)? { PINNED } else { 0 };
     let date = kind.dated(created, modified).unwrap_or(added);
-    Ok(Brief::new(kind, r.get(at + 1)?, flags, date, r.get(at + 7)?, r.get(at + 8)?, r.get(at + 9)?, r.get(at + 10)?))
+    Ok(Brief::new(kind, r.get(at + 1)?, flags, date, r.get(at + 7)?, r.get(at + 8)?, r.get(at + 9)?, r.get(at + 10)?).within(r.get(at + 11)?))
 }
 
 /// An item read from a row where its columns start later.
@@ -1037,6 +1140,7 @@ fn item_at(r: &Row, at: usize) -> rusqlite::Result<Item> {
         summary: r.get(at + 22)?,
         extra: serde_json::from_str::<Map<String, Value>>(r.get_ref(at + 23)?.as_str()?).unwrap_or_default(),
         hash: r.get::<_, i64>(at + 24)?,
+        set: r.get(at + 25)?,
     };
     match i.open.as_str() {
         "" => i.open = i.ext.clone(),
@@ -1055,7 +1159,8 @@ mod tests {
     fn put(s: &Store, src: u16, f: Found) -> PutDone {
         let kind = f.kind.unwrap_or(Kind::File);
         let pieces = pieces(f.parts.clone(), Form::of(kind, &f.mime), Sizes::default());
-        s.put(src, 1, &[Cut { found: f, kind, pieces, learn: vec![] }]).unwrap().remove(0)
+        let set = s.set_of(&f.collections).unwrap();
+        s.put(src, 1, &[Cut { found: f, kind, pieces, learn: vec![], set }]).unwrap().remove(0)
     }
     fn doc(ext: &str, title: &str, texts: &[&str]) -> Found {
         Found { parts: texts.iter().enumerate().map(|(i, t)| Part::at(*t, format!("page {}", i + 1))).collect(), ..Found::new(Kind::Document, ext, title) }
@@ -1088,9 +1193,12 @@ mod tests {
 
         // gone from the disk
         let mut seen = Seen::default();
-        assert_eq!((s.unseen(src, 1, &seen).unwrap(), s.unseen(src, 2, &seen).unwrap()), (vec![], vec![a.id]));
+        assert_eq!((s.unseen(src, 1, &seen, &[]).unwrap(), s.unseen(src, 2, &seen, &[]).unwrap()), (vec![], vec![a.id]));
+        // it may only be out of reach
+        let name = s.item(a.id).unwrap().unwrap().ext;
+        assert_eq!([&name[..1], &name.to_uppercase(), "other", &format!("{name}/")].map(|b| s.unseen(src, 2, &seen, &["z".into(), b.into()]).unwrap().len()), [0, 0, 1, 1]);
         [0, a.id, 63, 64, 511, 512, u32::MAX].iter().for_each(|i| seen.add(*i));
-        assert!(s.unseen(src, 2, &seen).unwrap().is_empty() && seen.has(u32::MAX) && [65, 510, 513, u32::MAX - 1].iter().all(|i| !seen.has(*i)));
+        assert!(s.unseen(src, 2, &seen, &[]).unwrap().is_empty() && seen.has(u32::MAX) && [65, 510, 513, u32::MAX - 1].iter().all(|i| !seen.has(*i)));
         assert_eq!(s.remove(&[a.id]).unwrap().len(), 3);
         assert!(s.item(a.id).unwrap().is_none() && s.version(src, "/a.pdf").unwrap().is_none());
         assert!(s.whole(&[s.to_words(0, 9).unwrap()[0].0]).unwrap()[0].1.is_none());
@@ -1201,22 +1309,62 @@ mod tests {
         s.words_again().unwrap();
         assert_eq!((s.go_on(Duration::ZERO).unwrap(), s.waiting().unwrap()), (0, (3, 3, 3)));
         s.remove(&[b.id]).unwrap();
-        assert_eq!((s.tally().unwrap(), s.waiting().unwrap().0), (vec![(src, Kind::Note as u8, 1)], 2));
+        assert_eq!((s.tally().unwrap(), s.waiting().unwrap().0), (vec![(src, Kind::Note as u8, 0, 1)], 2));
         drop(s);
         let s = Store::open(&file).unwrap();
         assert_eq!((s.go_on(long).unwrap(), s.go_on(long).unwrap(), s.to_words(0, 9).unwrap()), (1, 0, vec![(a.id, 2), (b.id, 1)]));
 
-        // a file of before, which did not count
-        s.write.lock().execute_batch("DROP TRIGGER item_came; DROP TRIGGER passage_came; DROP TRIGGER passage_learned; DROP TABLE tally; DROP TABLE totals; PRAGMA user_version = 1;").unwrap();
+        // a file of before, which knew nothing of collections
+        const NO_SETS_YET: &str = "DROP TRIGGER item_came; DROP TRIGGER item_went; DROP TRIGGER item_changed; DROP TRIGGER item_other; DROP INDEX items_within; ALTER TABLE items DROP COLUMN within; DROP TABLE sets; DROP TABLE tally;";
+        s.write.lock().execute_batch(&format!("{NO_SETS_YET} CREATE TABLE tally (src INTEGER NOT NULL, kind INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (src, kind)) WITHOUT ROWID; INSERT INTO tally SELECT src, kind, count(*) FROM items GROUP BY 1, 2; PRAGMA user_version = 2;")).unwrap();
+        drop(s);
+        assert!(older(&file));
+        let s = Store::open(&file).unwrap();
+        assert_eq!((s.tally().unwrap(), s.waiting().unwrap().0, s.brief(a.id).unwrap().set), (vec![(src, Kind::Note as u8, 0, 1)], 2, 0));
+        // and one of before that, which did not count
+        s.write.lock().execute_batch(&format!("{NO_SETS_YET} DROP TRIGGER passage_came; DROP TRIGGER passage_learned; DROP TABLE totals; PRAGMA user_version = 1;")).unwrap();
         s.write.lock().execute("INSERT INTO items (key, src, ext, kind, title, open, place, author, people, added, version, hash, mime, size, uses, starred, extra) SELECT 1, src, 'x', 3, title, open, place, author, people, added, version, hash, mime, size, uses, starred, extra FROM items", []).unwrap();
         s.write.lock().execute("UPDATE chunks SET state = 1 WHERE ord = 0", []).unwrap();
         drop(s);
         assert!(older(&file) && !older(&file.with_extension("none")));
         let s = Store::open(&file).unwrap();
         assert!(!older(&file));
-        assert_eq!((s.tally().unwrap(), s.waiting().unwrap()), (vec![(src, 3, 1), (src, Kind::Note as u8, 1)], (2, 1, 2)));
+        assert_eq!((s.tally().unwrap(), s.waiting().unwrap()), (vec![(src, 3, 0, 1), (src, Kind::Note as u8, 0, 1)], (2, 1, 2)));
         put(&s, src, doc("/c.md", "Moss", &["It is green."]));
         assert_eq!(s.waiting().unwrap(), (3, 2, 3));
+    }
+
+    #[test]
+    fn knows_the_collections_of_each_item() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("a.db");
+        let s = Store::open(&file).unwrap();
+        let (src, mail) = (s.source("files").unwrap(), s.source("mail").unwrap());
+        let of = |ext: &str, collections: &[&str]| Found { collections: collections.iter().map(|c| c.to_string()).collect(), ..doc(ext, "Fern", &["Water it twice a week."]) };
+        let a = put(&s, src, of("/a.md", &["plants", "garden"])).id;
+        let b = put(&s, src, of("/b.md", &["garden"])).id;
+        let c = put(&s, mail, of("/c.md", &[])).id;
+        let both = s.set_of(&["garden".into(), "plants".into(), "garden".into()]).unwrap();
+        assert_eq!((s.brief(a).unwrap().set, s.item(a).unwrap().unwrap().set, s.brief(c).unwrap().set), (both, both, 0));
+        assert_eq!(s.version(src, "/a.md").unwrap().unwrap().2, both);
+        let garden = s.set_of(&["garden".into()]).unwrap();
+        assert_eq!(s.tally().unwrap(), [(src, 1, both, 1), (src, 1, garden, 1), (mail, 1, 0, 1)]);
+        let mut all = s.items_in(&[both, garden], &[mail]).unwrap();
+        all.sort_unstable();
+        assert_eq!((all, s.items_in(&[0], &[]).unwrap()), (vec![a, b, c], vec![]));
+        // in others than before: noted, counted, and nothing else to do for it
+        s.written(false).unwrap();
+        s.words_done(&s.to_words(0, 9).unwrap()).unwrap();
+        assert_eq!((s.moved(&[(a, garden), (b, garden)]).unwrap(), s.to_facts(-1, 9).unwrap(), s.waiting().unwrap().2), (vec![a], vec![a], 0));
+        assert_eq!(s.tally().unwrap(), [(src, 1, garden, 2), (mail, 1, 0, 1)]);
+        s.moved(&[(a, both)]).unwrap();
+        // one is no more: the others of a set stay, and so it is when it is opened again
+        s.empty_collection("garden").unwrap();
+        let after = |s: &Store| [a, b, c].map(|i| s.sets()[s.brief(i).unwrap().set as usize].to_vec());
+        assert_eq!(after(&s), [vec!["plants".to_string()], vec![], vec![]]);
+        drop(s);
+        let s = Store::open(&file).unwrap();
+        assert_eq!((after(&s), s.set_of(&["plants".into()]).unwrap()), ([vec!["plants".to_string()], vec![], vec![]], both));
     }
 
     #[test]

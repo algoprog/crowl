@@ -1,7 +1,7 @@
 //! Walks the folders a person chose and hands in what is in them.
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crowl_core::config::{self, AppSource, Files, Indexing};
+use crowl_core::config::{self, AppSource, Config, Files, Indexing};
 use crowl_core::source::{Access, Done, Reader, Sink};
 use crowl_core::{Found, Kind, Media, Millis, Part};
 use ignore::Match;
@@ -53,17 +53,50 @@ pub(crate) fn millis(t: SystemTime) -> Option<Millis> {
     }
 }
 
-/// Files and folders of this computer, and its programs.
+/// Files and folders of this computer, and its programs. All folders that somebody chose, for everything or for a
+/// collection, are gone through in one walk, which sees of each file who wants it.
 pub struct FilesReader {
-    cfg: Files,
-    ix: Indexing,
+    c: Config,
+    /// Those of each collection, in their order, and last those of everything.
+    areas: Vec<Area>,
     tools: Arc<Tools>,
+    /// Each folder that somebody chose, and those of them that lie in no other.
+    starts: Vec<PathBuf>,
     roots: Vec<PathBuf>,
-    /// Of each of these folders, what the user leaves out by name, or by the whole path.
-    left_out: Vec<Arc<Rules>>,
+    /// How what is in some of the areas is read, by their numbers.
+    how: Mutex<HashMap<Vec<u16>, Arc<How>>>,
     apps: Vec<PathBuf>,
     /// Said already that PDFs cannot be read.
     no_pdf: AtomicBool,
+}
+
+/// Folders that are gone through by the same rules.
+struct Area {
+    /// The collection they were chosen for. None: for everything.
+    of: Option<String>,
+    cfg: Files,
+    roots: Vec<Root>,
+}
+/// A folder that somebody chose, what is left out in it by name or by the whole path, and what alone is wanted of it.
+struct Root {
+    at: PathBuf,
+    left_out: Arc<Rules>,
+    only: Option<Gitignore>,
+}
+/// Who reads what is in a folder: an area, from one of its roots on, and what is left out for it there.
+#[derive(Clone)]
+struct Reads {
+    area: u16,
+    root: u16,
+    rules: Arc<Rules>,
+}
+type Here = Vec<Reads>;
+
+/// How something is read, by the settings of the collections it is in.
+struct How {
+    collections: Vec<String>,
+    most_mb: u64,
+    ix: Indexing,
 }
 
 /// What is left out below one folder; what its own `.gitignore` says goes before what those above say.
@@ -92,14 +125,15 @@ struct Seen {
     size: u64,
     modified: Option<Millis>,
     made: Option<Millis>,
+    how: Arc<How>,
 }
 
 impl Seen {
     fn path(&self) -> PathBuf {
         self.dir.join(&self.name)
     }
-    fn new(dir: Arc<Path>, name: OsString, m: &Metadata, folder: bool) -> Seen {
-        Seen { dir, name, folder, away: away(m), size: if folder { 0 } else { m.len() }, modified: m.modified().ok().and_then(millis), made: m.created().ok().and_then(millis).filter(|t| *t > 0) }
+    fn new(dir: Arc<Path>, name: OsString, m: &Metadata, folder: bool, how: Arc<How>) -> Seen {
+        Seen { dir, name, folder, away: away(m), size: if folder { 0 } else { m.len() }, modified: m.modified().ok().and_then(millis), made: m.created().ok().and_then(millis).filter(|t| *t > 0), how }
     }
 }
 
@@ -159,9 +193,21 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    fn folder<'s>(&'s self, s: &rayon::Scope<'s>, dir: Arc<Path>, rules: Arc<Rules>, depth: usize) {
-        // (a folder that the user chose is read whatever it is)
-        if depth > DEEP || self.stop.load(Ordering::Relaxed) || depth > 0 && self.me.made(&dir) {
+    /// Begins in each of these folders, with those who read it.
+    fn all<'s>(&'s self, s: &rayon::Scope<'s>, from: Vec<(PathBuf, Here)>) {
+        for (dir, here) in from {
+            s.spawn(move |s| self.folder(s, dir.into(), here, 0));
+        }
+    }
+    fn folder<'s>(&'s self, s: &rayon::Scope<'s>, dir: Arc<Path>, mut above: Here, depth: usize) {
+        if depth > DEEP || self.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        // (a folder that somebody chose is read whatever it is)
+        if depth > 0 {
+            self.me.leave_made(&dir, &mut above);
+        }
+        if above.is_empty() {
             return;
         }
         let list = match std::fs::read_dir(&dir) {
@@ -173,7 +219,7 @@ impl Walk<'_> {
                 return;
             }
         };
-        let rules = self.me.rules_in(&dir, rules);
+        let here = self.me.rules_in(&dir, above);
         let mut found = vec![];
         for e in list.flatten() {
             let (Ok(t), name) = (e.file_type(), e.file_name()) else { continue };
@@ -183,18 +229,18 @@ impl Walk<'_> {
             }
             // this does not follow links, and is the one question asked about each file
             let Ok(m) = e.metadata() else { continue };
-            let label = name.to_string_lossy();
-            if !self.me.wanted(&dir.join(&name), &label, &m, t.is_dir(), &rules) {
+            let (label, path) = (name.to_string_lossy(), dir.join(&name));
+            let by = self.me.wanted(&here, &path, &label, &m, t.is_dir());
+            if by.is_empty() {
                 continue;
             }
-            let whole = t.is_dir() && bundle(&label);
-            let seen = Seen::new(dir.clone(), name.clone(), &m, t.is_dir() && !whole);
-            if seen.folder && !seen.away {
-                let (dir, rules): (Arc<Path>, _) = (seen.path().into(), rules.clone());
-                s.spawn(move |s| self.folder(s, dir, rules, depth + 1));
+            let folder = t.is_dir() && !bundle(&label);
+            if let Some(how) = self.me.how(&by, &path, &label, folder) {
+                found.push(Seen::new(dir.clone(), name.clone(), &m, folder, how));
             }
-            if self.me.kind_wanted(if seen.folder { Kind::Folder } else { kinds::kind_of(&label) }) {
-                found.push(seen);
+            // one that somebody chose is begun in by itself
+            if folder && !away(&m) && !self.me.starts.contains(&path) {
+                s.spawn(move |s| self.folder(s, path.into(), by, depth + 1));
             }
             if found.len() >= 1000 {
                 let _ = self.to.send(Step::Found(std::mem::take(&mut found)));
@@ -224,6 +270,24 @@ fn real(p: &Path) -> Option<PathBuf> {
     Some(usual.map_or(p, PathBuf::from))
 }
 
+/// How what lies in a folder that cannot be opened now may be known: by the way to it that somebody typed, or by the one
+/// path that it had when it could be. That may lead over a link to a disk that is not plugged in.
+fn known_as(folder: &Path) -> Vec<String> {
+    let there = |p: &Path| p.ancestors().skip(1).find_map(|a| real(a).zip(p.strip_prefix(a).ok())).map(|(a, rest)| a.join(rest));
+    let mut all = vec![folder.to_path_buf()];
+    all.extend(there(folder));
+    if let Ok(to) = std::fs::read_link(folder) {
+        let to = folder.parent().unwrap_or(folder).join(to);
+        all.extend(there(&to));
+        all.push(to);
+    }
+    // (with the sign that ends a folder's name)
+    let mut all: Vec<String> = all.iter().map(|p| p.join("").to_string_lossy().into_owned()).collect();
+    all.sort();
+    all.dedup();
+    all
+}
+
 /// What is left out, as a pattern for the folder it is looked for in. The whole path of a file or a folder that is there
 /// means just that one, whatever signs are in its name.
 fn within(root: &Path, typed: &str) -> String {
@@ -246,24 +310,43 @@ fn within(root: &Path, typed: &str) -> String {
     p
 }
 
-impl FilesReader {
-    pub fn new(cfg: Files, ix: Indexing, tools: Arc<Tools>) -> FilesReader {
-        // the same folder twice, or one inside another, is walked once
-        let mut roots: Vec<PathBuf> = cfg.folders.iter().filter(|f| !f.trim().is_empty()).map(|f| config::expand(f.trim())).map(|f| real(&f).unwrap_or(f)).collect();
-        roots.sort();
-        roots.dedup();
-        let all = roots.clone();
-        roots.retain(|r| !all.iter().any(|o| o != r && r.starts_with(o)));
-        let left_out = roots.iter().map(|root| {
+impl Area {
+    fn new(of: Option<String>, cfg: Files, folders: &[String], only: &[String]) -> Area {
+        let mut all: Vec<PathBuf> = folders.iter().filter(|f| !f.trim().is_empty()).map(|f| config::expand(f.trim())).map(|f| real(&f).unwrap_or(f)).collect();
+        all.sort();
+        all.dedup();
+        let patterns = |root: &Path, some: &[String]| {
             let mut b = GitignoreBuilder::new(root);
-            for s in &cfg.skip {
-                // a pattern that cannot be read leaves nothing out
+            for s in some {
+                // one that cannot be read stands for nothing
                 let _ = b.add_line(None, &within(root, s));
             }
-            Arc::new(Rules { up: None, here: b.build().unwrap_or_else(|_| Gitignore::empty()) })
-        }).collect();
-        let apps = if cfg.apps { apps::folders() } else { vec![] };
-        FilesReader { cfg, ix, tools, roots, left_out, apps, no_pdf: AtomicBool::new(false) }
+            b.build().unwrap_or_else(|_| Gitignore::empty())
+        };
+        let roots = all.into_iter().map(|at| Root { left_out: Arc::new(Rules { up: None, here: patterns(&at, &cfg.skip) }), only: (!only.is_empty()).then(|| patterns(&at, only)), at }).collect();
+        Area { of, cfg, roots }
+    }
+}
+
+impl FilesReader {
+    pub fn new(cfg: Files, ix: Indexing, tools: Arc<Tools>) -> FilesReader {
+        FilesReader::of(Config { files: cfg, indexing: ix, ..Config::default() }, tools)
+    }
+    /// With the folders of all collections.
+    pub fn of(c: Config, tools: Arc<Tools>) -> FilesReader {
+        let own = |x: &config::Collection| {
+            let mut files = c.with_own(|o| o.id == x.id).map_or_else(|| c.files.clone(), |c| c.files);
+            files.skip.extend(x.skip.iter().cloned());
+            Area::new(Some(x.id.clone()), files, &x.folders, &x.only)
+        };
+        let mut areas: Vec<Area> = c.collections.iter().map(own).collect();
+        areas.push(Area::new(None, c.files.clone(), &c.files.folders, &[]));
+        let mut starts: Vec<PathBuf> = areas.iter().flat_map(|a| a.roots.iter().map(|r| r.at.clone())).collect();
+        starts.sort();
+        starts.dedup();
+        let roots = starts.iter().filter(|r| !starts.iter().any(|o| o != *r && r.starts_with(o))).cloned().collect();
+        let apps = if c.files.apps { apps::folders() } else { vec![] };
+        FilesReader { c, areas, tools, starts, roots, how: Mutex::default(), apps, no_pdf: AtomicBool::new(false) }
     }
 
     /// Programs are looked for in these folders instead of the system's own.
@@ -280,47 +363,118 @@ impl FilesReader {
         if self.apps.iter().any(|a| path.starts_with(a)) {
             return true;
         }
-        let Some((root, rules)) = self.roots.iter().zip(&self.left_out).find(|(r, _)| path.starts_with(r)) else { return true };
         // what a .gitignore says holds for the folder it is in
         let at = if path.file_name().is_some_and(|n| n == ".gitignore") { path.parent().unwrap_or(path) } else { path };
         let secret = |p: &Path| p.components().any(|c| c.as_os_str().as_encoded_bytes().starts_with(b"."));
-        (self.cfg.hidden || !at.strip_prefix(root).is_ok_and(secret)) && !rules.here.matched_path_or_any_parents(at, false).is_ignore()
+        let mut known = false;
+        for (a, r) in self.areas.iter().flat_map(|a| a.roots.iter().map(move |r| (a, r))).filter(|(_, r)| path.starts_with(&r.at)) {
+            known = true;
+            if (a.cfg.hidden || !at.strip_prefix(&r.at).is_ok_and(secret)) && !(at.starts_with(&r.at) && r.left_out.here.matched_path_or_any_parents(at, false).is_ignore()) {
+                return true;
+            }
+        }
+        !known
     }
 
-    fn rules_in(&self, dir: &Path, up: Arc<Rules>) -> Arc<Rules> {
+    /// Who reads what is in a folder, when its own .gitignore is minded.
+    fn rules_in(&self, dir: &Path, mut here: Here) -> Here {
         // people who keep their settings in git have a ".gitignore" that leaves out all of their home folder
-        if !self.cfg.gitignore || dir == config::home() {
-            return up;
+        if dir == config::home() || !here.iter().any(|r| self.area(r).cfg.gitignore) {
+            return here;
         }
         let f = dir.join(".gitignore");
         if !f.is_file() {
-            return up;
+            return here;
         }
         // read by this same path, or "a/b" in it would mean another folder
         let mut b = GitignoreBuilder::new(dir);
         b.add(f);
-        match b.build() {
-            Ok(here) if !here.is_empty() => Arc::new(Rules { up: Some(up), here }),
-            _ => up,
+        if let Ok(own) = b.build() && !own.is_empty() {
+            for r in here.iter_mut().filter(|r| self.area(r).cfg.gitignore) {
+                r.rules = Arc::new(Rules { up: Some(r.rules.clone()), here: own.clone() });
+            }
+        }
+        here
+    }
+    fn area(&self, r: &Reads) -> &Area {
+        &self.areas[r.area as usize]
+    }
+
+    /// What is in some folders can be made or fetched again: those who mind that leave it out.
+    fn leave_made(&self, dir: &Path, here: &mut Here) {
+        if here.iter().any(|r| self.area(r).cfg.gitignore) && MADE.iter().any(|m| dir.join(m).symlink_metadata().is_ok()) {
+            here.retain(|r| !self.area(r).cfg.gitignore);
         }
     }
 
-    /// Whether what is in a folder can be made or fetched again, and so is left out.
-    fn made(&self, dir: &Path) -> bool {
-        self.cfg.gitignore && MADE.iter().any(|m| dir.join(m).symlink_metadata().is_ok())
+    /// Those of them who want something in the folder they read.
+    fn wanted(&self, here: &Here, path: &Path, name: &str, m: &Metadata, folder: bool) -> Here {
+        if name == ".git" {
+            return vec![];
+        }
+        let hidden = hidden(name, m);
+        here.iter().filter(|r| (!hidden || self.area(r).cfg.hidden) && !r.rules.out(path, folder)).cloned().collect()
     }
 
-    fn wanted(&self, path: &Path, name: &str, m: &Metadata, folder: bool, rules: &Rules) -> bool {
-        name != ".git" && (self.cfg.hidden || !hidden(name, m)) && !rules.out(path, folder)
+    /// How something is read that they want, if one of them has a use for its kind.
+    fn how(&self, by: &Here, path: &Path, name: &str, folder: bool) -> Option<Arc<How>> {
+        let kind = if folder { Kind::Folder } else { kinds::kind_of(name) };
+        let has_use = |r: &&Reads| {
+            let (kinds, only) = (&self.area(r).cfg.kinds, &self.area(r).roots[r.root as usize].only);
+            (kinds.is_empty() || kinds.iter().any(|w| w == kind.id())) && only.as_ref().is_none_or(|o| !folder && o.matched_path_or_any_parents(path, false).is_ignore())
+        };
+        let areas: Vec<u16> = by.iter().filter(has_use).map(|r| r.area).collect();
+        if areas.is_empty() {
+            return None;
+        }
+        let mut known = self.how.lock();
+        if let Some(h) = known.get(&areas) {
+            return Some(h.clone());
+        }
+        let collections: Vec<String> = areas.iter().filter_map(|a| self.areas[*a as usize].of.clone()).collect();
+        let c = self.c.with_own(|c| collections.contains(&c.id) || c.has_source(self.id())).unwrap_or_else(|| self.c.clone());
+        let how = Arc::new(How { collections, most_mb: c.files.most_mb, ix: c.indexing });
+        known.insert(areas, how.clone());
+        Some(how)
     }
 
-    fn kind_wanted(&self, k: Kind) -> bool {
-        self.cfg.kinds.is_empty() || self.cfg.kinds.iter().any(|w| w == k.id())
+    /// Who reads a folder, before its own .gitignore is minded: those who come to it from above, and those who begin there.
+    /// `known`: what is in the folders that were asked for already.
+    fn into(&self, dir: &Path, known: &mut HashMap<PathBuf, Here>) -> Here {
+        let mut here = vec![];
+        if let Some(up) = dir.parent().filter(|up| self.roots.iter().any(|r| up.starts_with(r))) {
+            let name = dir.file_name().unwrap_or_default().to_string_lossy();
+            if let Ok(m) = std::fs::symlink_metadata(dir)
+                && m.is_dir()
+                && !bundle(&name)
+            {
+                here = self.wanted(&self.inside(up, known), dir, &name, &m, true);
+                self.leave_made(dir, &mut here);
+            }
+        }
+        for (a, area) in self.areas.iter().enumerate() {
+            if let Some(n) = area.roots.iter().position(|r| r.at == dir) {
+                here.retain(|r| r.area as usize != a);
+                here.push(Reads { area: a as u16, root: n as u16, rules: area.roots[n].left_out.clone() });
+            }
+        }
+        here.sort_by_key(|r| r.area);
+        here
+    }
+    /// The same for what is in it.
+    fn inside(&self, dir: &Path, known: &mut HashMap<PathBuf, Here>) -> Here {
+        if let Some(h) = known.get(dir) {
+            return h.clone();
+        }
+        let here = self.into(dir, known);
+        let here = if here.is_empty() { here } else { self.rules_in(dir, here) };
+        known.insert(dir.into(), here.clone());
+        here
     }
 
     /// Changes with the file, and with the settings that change what is read of it.
     fn version(&self, s: &Seen) -> String {
-        let at = s.modified.unwrap_or(0);
+        let (at, ix) = (s.modified.unwrap_or(0), &s.how.ix);
         if s.folder {
             return format!("{at}");
         }
@@ -329,10 +483,10 @@ impl FilesReader {
         }
         let t = kinds::by_name(&s.name.to_string_lossy()).unwrap_or(kinds::UNKNOWN);
         let how = match t.form {
-            Form::Picture => format!("-{}", self.ix.read_pictures as u8),
-            Form::Pdf | Form::Docx | Form::Pptx | Form::Odt | Form::Odp | Form::Epub | Form::Iwork => format!("-{}{}{}", self.ix.read_pictures as u8, &self.ix.pages_as_pictures.get(..1).unwrap_or(""), self.ix.page_pictures),
+            Form::Picture => format!("-{}", ix.read_pictures as u8),
+            Form::Pdf | Form::Docx | Form::Pptx | Form::Odt | Form::Odp | Form::Epub | Form::Iwork => format!("-{}{}{}", ix.read_pictures as u8, ix.pages_as_pictures.get(..1).unwrap_or(""), ix.page_pictures),
             // one that could not be opened is tried again once there is a program for it
-            Form::Video => format!("-{}{}{}", self.ix.read_pictures as u8, self.ix.video_pictures, if self.tools.ffmpeg.is_some() { "f" } else { "" }),
+            Form::Video => format!("-{}{}{}", ix.read_pictures as u8, ix.video_pictures, if self.tools.ffmpeg.is_some() { "f" } else { "" }),
             _ => String::new(),
         };
         format!("{at}-{}-{}{how}", s.size, reader(t.form))
@@ -341,7 +495,7 @@ impl FilesReader {
     /// Whether what is in it is read too, or only its name.
     fn read_whole(&self, s: &Seen) -> bool {
         let form = kinds::by_name(&s.name.to_string_lossy()).map(|t| t.form);
-        !s.folder && !s.away && form != Some(Form::Name) && (s.size <= self.cfg.most_mb << 20 || form.is_some_and(Form::only_tags))
+        !s.folder && !s.away && form != Some(Form::Name) && (s.size <= s.how.most_mb << 20 || form.is_some_and(Form::only_tags))
     }
 
     /// Documents first, pictures (which take longer, for the words in them) after.
@@ -363,6 +517,7 @@ impl FilesReader {
         let kind = if s.folder { Kind::Folder } else { kinds::kind_of(&name) };
         let mut f = Found::new(kind, &ext, name);
         f.version = self.version(s);
+        f.collections = s.how.collections.clone();
         f.open = ext;
         f.place = config::short(&s.dir.to_string_lossy());
         (f.created, f.modified, f.size) = (s.made, s.modified, s.size);
@@ -390,7 +545,7 @@ impl FilesReader {
         if !self.read_whole(s) {
             return (f, None);
         }
-        match read_file(&s.path(), &self.tools, &self.ix) {
+        match read_file(&s.path(), &self.tools, &s.how.ix) {
             Ok(mut r) => {
                 f.kind = r.kind.or(f.kind);
                 f.mime = std::mem::take(&mut r.mime);
@@ -444,7 +599,7 @@ impl FilesReader {
 
     fn threads(&self) -> usize {
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-        match self.ix.speed.as_str() {
+        match self.c.indexing.speed.as_str() {
             "gentle" => 1,
             "fast" => cores,
             _ => cores.div_ceil(2),
@@ -455,12 +610,12 @@ impl FilesReader {
     /// cannot tell all that changed (a folder is gone, and with it files nobody named): then have `read` look over
     /// everything soon, which takes one look a file.
     pub fn touch(&self, paths: &[PathBuf], out: &mut dyn Sink) -> bool {
-        if !self.cfg.on {
+        if !self.c.files.on {
             return true;
         }
         no_downloads(false);
-        // what is left out in each folder on the way; None: all of it
-        let mut on_the_way: HashMap<PathBuf, Option<Arc<Rules>>> = HashMap::new();
+        // who reads each folder on the way
+        let mut known: HashMap<PathBuf, Here> = HashMap::new();
         let (mut sure, mut programs) = (true, false);
         let mut paths: Vec<&PathBuf> = paths.iter().collect();
         paths.sort();
@@ -483,55 +638,60 @@ impl FilesReader {
             }
             // a watcher may name a folder by another way to it ("/var" and "/private/var" on a Mac)
             let p = if self.roots.iter().any(|r| p.starts_with(r)) { p.clone() } else { p.parent().and_then(real).zip(p.file_name()).map_or(p.clone(), |(d, n)| d.join(n)) };
-            let Some((root, left_out)) = self.roots.iter().zip(&self.left_out).find(|(r, _)| p.starts_with(r)) else { continue };
+            let Some(root) = self.roots.iter().find(|r| p.starts_with(r)) else { continue };
             if p == *root {
                 sure &= root.is_dir();
                 continue;
             }
             // other files are left out now
-            sure &= !(self.cfg.gitignore && p.file_name().is_some_and(|n| n == ".gitignore"));
-            // rules from the root down, each part of the way
-            let mut rules = on_the_way.entry(root.clone()).or_insert_with(|| Some(self.rules_in(root, left_out.clone()))).clone().unwrap_or_else(|| left_out.clone());
+            sure &= !(p.file_name().is_some_and(|n| n == ".gitignore") && self.areas.iter().any(|a| a.cfg.gitignore));
+            // from the root down, each part of the way
             let mut at = root.clone();
             let steps: Vec<_> = p.strip_prefix(root).map(|r| r.components().map(|c| c.as_os_str().to_owned()).collect()).unwrap_or_default();
             let (mut item, mut left_out) = (None, false);
             for (i, name) in steps.iter().enumerate() {
                 let next = at.join(name);
                 let Ok(m) = std::fs::symlink_metadata(&next) else { break };
-                let label = name.to_string_lossy();
-                if m.is_symlink() || !self.wanted(&next, &label, &m, m.is_dir(), &rules) {
+                // one that somebody chose is read, and may be in a folder that is left out
+                let (label, leads) = (name.to_string_lossy(), self.starts.iter().any(|s| s.starts_with(&next)));
+                let by = if m.is_symlink() { vec![] } else { self.wanted(&self.inside(&at, &mut known), &next, &label, &m, m.is_dir()) };
+                let whole = m.is_dir() && !leads && bundle(&label);
+                if by.is_empty() && !leads {
                     left_out = true;
                     break;
                 }
-                let whole = m.is_dir() && bundle(&label);
                 if i + 1 == steps.len() || whole {
-                    item = Some((Seen::new(at.as_path().into(), name.clone(), &m, m.is_dir() && !whole), rules.clone()));
+                    let folder = m.is_dir() && !whole;
+                    let how = self.how(&by, &next, &label, folder);
+                    // nobody has a use for a file like this one any more, as when the settings changed
+                    left_out = how.is_none() && !folder;
+                    item = (!left_out).then(|| (next.clone(), folder, how.map(|how| Seen::new(at.as_path().into(), name.clone(), &m, folder, how))));
                     break;
                 }
-                let Some(here) = on_the_way.entry(next.clone()).or_insert_with(|| (!self.made(&next)).then(|| self.rules_in(&next, rules))) else {
+                if !leads && self.inside(&next, &mut known).is_empty() {
                     left_out = true;
                     break;
-                };
-                (rules, at) = (here.clone(), next);
+                }
+                at = next;
             }
-            let Some((s, rules)) = item else {
+            let Some((path, folder, s)) = item else {
                 let ext = p.to_string_lossy();
                 sure &= match out.version(&ext) {
                     // the version of a file says its size too, that of a folder does not
                     Some(v) => v.get(1..).is_some_and(|v| v.contains('-')),
                     // never handed in: not a folder with anything in it, unless folders are not
-                    None => left_out || self.kind_wanted(Kind::Folder) || p.extension().is_some(),
+                    None => left_out || p.extension().is_some() || self.areas.iter().all(|a| a.roots.iter().all(|r| r.only.is_none()) && (a.cfg.kinds.is_empty() || a.cfg.kinds.iter().any(|k| k == Kind::Folder.id()))),
                 };
                 out.gone(&ext);
                 continue;
             };
-            let folder = s.folder;
-            let path = s.path();
-            self.renew(&s, out);
-            if folder && !self.made(&path) {
+            if let Some(s) = s {
+                self.renew(&s, out);
+            }
+            if folder {
                 // new here, or moved here with all that is in it
                 let mut more = vec![];
-                self.below(&path, rules, &mut more);
+                self.below(&path, &mut known, &mut more);
                 for s in more {
                     if out.stop() {
                         return false;
@@ -548,14 +708,10 @@ impl FilesReader {
 
     /// One thing, read when it is not as it was.
     fn renew(&self, s: &Seen, out: &mut dyn Sink) {
-        let kind = if s.folder { Kind::Folder } else { kinds::kind_of(&s.name.to_string_lossy()) };
-        if !self.kind_wanted(kind) {
-            return;
-        }
         let path = s.path();
         let ext = path.to_string_lossy().into_owned();
         if out.version(&ext).as_deref() == Some(&self.version(s)) {
-            return out.same(&ext);
+            return out.same_in(&ext, &s.how.collections);
         }
         let uses: Uses = if s.folder { Uses::new() } else { [(path.clone(), used::one(&path))].into() };
         if let Err(e) = self.hand_in(self.full(s, &uses), out) {
@@ -563,14 +719,20 @@ impl FilesReader {
         }
     }
 
-    fn below(&self, dir: &Path, rules: Arc<Rules>, found: &mut Vec<Seen>) {
+    /// Each of these folders where a walk begins, with those who read it.
+    fn begins(&self, starts: impl Iterator<Item = PathBuf>, known: &mut HashMap<PathBuf, Here>) -> Vec<(PathBuf, Here)> {
+        starts.map(|dir| { let here = self.into(&dir, known); (dir, here) }).collect()
+    }
+
+    fn below(&self, dir: &Path, known: &mut HashMap<PathBuf, Here>, found: &mut Vec<Seen>) {
+        let starts = self.begins(std::iter::once(dir.to_path_buf()).chain(self.starts.iter().filter(|s| *s != dir && s.starts_with(dir)).cloned()), known);
         let stop = AtomicBool::new(false);
         let (to, from) = sync_channel(64);
         std::thread::scope(|t| {
             t.spawn(|| {
                 let w = Walk { me: self, to, stop: &stop };
                 if let Ok(pool) = walkers(2) {
-                    pool.scope(|s| w.folder(s, dir.into(), rules, 0));
+                    pool.scope(|s| w.all(s, starts));
                 }
             });
             for s in from {
@@ -623,7 +785,7 @@ impl Reader for FilesReader {
     }
 
     fn access(&self) -> Access {
-        for r in &self.roots {
+        for r in &self.starts {
             if let Err(e) = std::fs::read_dir(r)
                 && e.kind() == std::io::ErrorKind::PermissionDenied
             {
@@ -639,34 +801,36 @@ impl Reader for FilesReader {
     }
 
     fn watch(&self) -> Vec<PathBuf> {
-        if !self.cfg.on {
+        if !self.c.files.on {
             return vec![];
         }
         self.roots.iter().chain(&self.apps).filter(|p| p.is_dir()).cloned().collect()
     }
 
     fn read(&self, _how: &AppSource, out: &mut dyn Sink) -> Res<Done> {
-        if !self.cfg.on {
+        if !self.c.files.on {
             return Ok(Done::Part);
         }
         let began = crowl_core::now();
         self.no_pdf.store(false, Ordering::Relaxed);
         let last: Millis = out.cursor().parse().unwrap_or(0);
         let mut whole = true;
-        if self.cfg.apps {
+        if self.c.files.apps {
             apps::read(&self.apps, out)?;
         }
-        let mut roots = vec![];
-        for r in &self.roots {
+        let mut there = HashSet::new();
+        for r in &self.starts {
             match std::fs::read_dir(r) {
-                Ok(_) => roots.push(r.clone()),
+                Ok(_) => _ = there.insert(r.clone()),
                 // a disk that is not plugged in, a folder that may not be read: what is known of it stays
                 Err(_) => {
-                    whole = false;
+                    whole &= known_as(r).iter().all(|a| out.stays(a));
                     out.warn(format!("The folder {} cannot be opened now. What was found in it before is kept.", config::short(&r.to_string_lossy())));
                 }
             }
         }
+        let roots: Vec<PathBuf> = self.roots.iter().filter(|r| there.contains(*r)).cloned().collect();
+        let starts = self.begins(self.starts.iter().filter(|r| there.contains(*r)).cloned(), &mut HashMap::new());
         let stop = AtomicBool::new(false);
         let (mut same, mut listed, mut done) = (0u64, 0u64, 0u64);
         let (to, from) = sync_channel::<Step>(64);
@@ -675,15 +839,9 @@ impl Reader for FilesReader {
             t.spawn(|| {
                 let w = Walk { me: self, to, stop: &stop };
                 // waiting for the disk, not work: more of them than cores helps little, all cores is much
-                let n = if self.ix.speed == "gentle" { 2 } else { self.threads().clamp(2, 8) };
+                let n = if self.c.indexing.speed == "gentle" { 2 } else { self.threads().clamp(2, 8) };
                 if let Ok(pool) = walkers(n) {
-                    let w = &w;
-                    pool.scope(|s| {
-                        for (r, rules) in self.roots.iter().zip(&self.left_out).filter(|(r, _)| roots.contains(r)) {
-                            let (dir, rules): (Arc<Path>, _) = (r.as_path().into(), rules.clone());
-                            s.spawn(move |s| w.folder(s, dir, rules, 0));
-                        }
-                    });
+                    pool.scope(|s| w.all(s, starts));
                 }
             });
             let (mut uses, mut from, mut more) = (Uses::new(), from.into_iter(), true);
@@ -696,7 +854,7 @@ impl Reader for FilesReader {
                             for s in v {
                                 let ext = s.path().to_string_lossy().into_owned();
                                 if out.version(&ext).as_deref() == Some(&self.version(&s)) {
-                                    out.same(&ext);
+                                    out.same_in(&ext, &s.how.collections);
                                     same += 1;
                                 } else {
                                     new.push(s);
@@ -751,7 +909,7 @@ impl FilesReader {
                 let (to, next) = (to.clone(), &next);
                 let work = move || {
                     no_downloads(false);
-                    step_back(&self.ix.speed);
+                    step_back(&self.c.indexing.speed);
                     while !stop.load(Ordering::Relaxed) {
                         let some = {
                             let mut next = next.lock();
@@ -862,6 +1020,12 @@ mod tests {
         t.0.same.clear();
         std::fs::write(root.join("f7/a.txt"), "other words").unwrap();
         assert_eq!((r.read(&how, &mut t).unwrap(), t.0.same.len(), t.2), (Done::Whole, 449, (450, 450)));
+        // one folder in the other, for collections: each file is listed once
+        let some = ["", "f7", "f8"].iter().enumerate().map(|(i, f)| config::Collection { id: i.to_string(), name: i.to_string(), folders: vec![root.join(f).to_string_lossy().into()], ..Default::default() }).collect();
+        let more = FilesReader::of(Config { collections: some, ..r.c.clone() }, r.tools.clone());
+        let mut u = Full(Tray::new(), 1000, (0, 0));
+        assert_eq!((more.read(&how, &mut u).unwrap(), u.0.items.len(), u.2), (Done::Whole, 450, (450, 450)));
+        assert_eq!(["f7/a.txt", "f7", "f9/b.txt"].map(|f| u.0.items[&*root.join(f).to_string_lossy()].collections.join(" ")), ["0 1", "0", "0"]);
         // told to stop, or nobody can keep them: it ends in the middle
         let mut t = Tray { most: Some(25), ..Default::default() };
         assert!(r.read(&how, &mut t).unwrap() == Done::Part && (25..60).contains(&t.items.len()));

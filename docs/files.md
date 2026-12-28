@@ -81,6 +81,8 @@ adds your whole home folder. In the settings file (`files`):
 - `kinds`: only these kinds, for example `document` and `image`. Empty: all.
 - `apps`: also find the apps on this computer.
 
+A [collection](collections.md) has folders of its own, and can have some of these settings otherwise.
+
 Links to other folders are not followed. If a folder cannot be opened, for example because its disk is not
 plugged in, what was found in it before stays.
 

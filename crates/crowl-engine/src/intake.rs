@@ -1,10 +1,12 @@
 //! Where readers hand in what they find: kept at once, with what is gone taken out at the end.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
+use crowl_core::config::Config;
 use crowl_core::index::Index;
 use crowl_core::model::hash64;
 use crowl_core::source::{Done, Sink};
@@ -36,8 +38,14 @@ pub struct Intake<'a> {
     written: Instant,
     /// What could not be written down, and why.
     lost: Option<String>,
+    /// What was asked for last, with its number and its set of collections: the reader says next what became of it.
+    asked: Option<(String, u32, u16)>,
     same: Vec<String>,
     seen: Seen,
+    /// What begins so cannot be looked at now.
+    stays: Vec<String>,
+    /// What is in other collections now.
+    moved: Vec<(u32, u16)>,
     uses: Vec<(String, u32, Option<Millis>)>,
     pub warnings: Vec<String>,
     pub skipped: u64,
@@ -53,7 +61,11 @@ impl<'a> Intake<'a> {
         let src = ix.source(id, name)?;
         let cursor = ix.store.cursor(src)?;
         let before = Instant::now() - Duration::from_secs(9);
-        Ok(Intake { e, ix, src, id, stop, scan: now(), cursor, new: vec![], letters: 0, written: before, lost: None, same: vec![], seen: Seen::default(), uses: vec![], warnings: vec![], skipped: 0, taken: 0, told: before })
+        Ok(Intake { e, ix, src, id, stop, scan: now(), cursor, new: vec![], letters: 0, written: before, lost: None, asked: None, same: vec![], seen: Seen::default(), stays: vec![], moved: vec![], uses: vec![], warnings: vec![], skipped: 0, taken: 0, told: before })
+    }
+    /// The settings for something that is read now, by the collections it is in.
+    fn settings(&self, collections: &[String]) -> Arc<Config> {
+        self.ix.store.set_of(collections).map_or_else(|_| self.ix.config(), |set| self.ix.config_for(self.id, set))
     }
 
     /// Films that other programs keep, such as those among the photos, are found by their key moments too. The reader
@@ -62,7 +74,7 @@ impl<'a> Intake<'a> {
         if f.kind != Some(Kind::Video) || self.id == "files" || !std::ptr::eq(self.ix, &self.e.ix) || !Path::new(&f.open).is_absolute() {
             return;
         }
-        let moments = crowl_files::key_moments(Path::new(&f.open), &self.e.tools, &self.ix.config().indexing);
+        let moments = crowl_files::key_moments(Path::new(&f.open), &self.e.tools, &self.settings(&f.collections).indexing);
         if !moments.is_empty() {
             // the small picture that came with it is one of them; the words beside it stay
             let words = |p: Part| match p {
@@ -97,15 +109,24 @@ impl<'a> Intake<'a> {
         self.write()?;
         self.now(|i| {
             i.ix.store.by_ext(i.src, &std::mem::take(&mut i.same))?.into_iter().for_each(|id| i.seen.add(id));
+            i.ix.moved(&std::mem::take(&mut i.moved))?;
             i.ix.set_uses(i.src, &std::mem::take(&mut i.uses))
         })
+    }
+    /// What waits is written down once there is enough of it.
+    fn enough(&mut self) {
+        if self.same.len().max(self.moved.len()).max(self.uses.len()) >= 1000
+            && let Err(e) = self.flush()
+        {
+            self.warn(said(&e));
+        }
     }
 
     /// The reading ended this way: what was not seen is gone, and the place it got to is kept.
     pub fn finish(mut self, how: &Result<Done>) -> Result<(Vec<String>, u64, u64)> {
         let done = self.flush();
         if done.is_ok() && matches!(how, Ok(Done::Whole)) && !self.stop() {
-            let gone = self.ix.store.unseen(self.src, self.scan, &self.seen)?;
+            let gone = self.ix.store.unseen(self.src, self.scan, &self.seen, &self.stays)?;
             for part in gone.chunks(500) {
                 self.ix.remove(part)?;
             }
@@ -121,7 +142,9 @@ impl Sink for Intake<'_> {
         if let Some(f) = self.new.iter().rfind(|f| f.ext == ext) {
             return Some(f.version.clone());
         }
-        self.ix.store.version(self.src, ext).ok().flatten().map(|v| v.1)
+        let (id, version, set) = self.ix.store.version(self.src, ext).ok().flatten()?;
+        self.asked = Some((ext.into(), id, set));
+        Some(version)
     }
     fn put(&mut self, mut item: Found) -> Result<()> {
         self.taken += 1;
@@ -131,11 +154,25 @@ impl Sink for Intake<'_> {
         if self.new.len() >= TOGETHER || self.letters >= LETTERS || self.written.elapsed() >= SOON { self.write() } else { Ok(()) }
     }
     fn same(&mut self, ext: &str) {
-        self.same.push(ext.into());
-        if self.same.len() >= 1000
-            && let Err(e) = self.flush()
-        {
-            self.warn(said(&e));
+        match self.asked.take_if(|a| a.0 == ext) {
+            Some((_, id, _)) => self.seen.add(id),
+            None => {
+                self.same.push(ext.into());
+                self.enough();
+            }
+        }
+    }
+    fn same_in(&mut self, ext: &str, collections: &[String]) {
+        let was = self.asked.as_ref().filter(|a| a.0 == ext).map(|a| (a.1, a.2));
+        self.same(ext);
+        let set = match self.ix.store.set_of(collections) {
+            Ok(set) => set,
+            Err(e) => return self.warn(said(&e)),
+        };
+        // one that was handed in a moment ago came with its collections
+        if let Some((id, _)) = was.filter(|w| w.1 != set) {
+            self.moved.push((id, set));
+            self.enough();
         }
     }
     fn gone(&mut self, ext: &str) {
@@ -146,11 +183,11 @@ impl Sink for Intake<'_> {
     }
     fn uses(&mut self, ext: &str, uses: u32, used: Option<Millis>) {
         self.uses.push((ext.into(), uses, used));
-        if self.uses.len() >= 1000
-            && let Err(e) = self.flush()
-        {
-            self.warn(said(&e));
-        }
+        self.enough();
+    }
+    fn stays(&mut self, begins: &str) -> bool {
+        self.stays.push(begins.into());
+        true
     }
     fn cursor(&self) -> String {
         self.cursor.clone()
@@ -163,7 +200,7 @@ impl Sink for Intake<'_> {
         self.cursor = cursor.into();
     }
     fn inside(&mut self, name: &str, mime: &str, bytes: &[u8]) -> Vec<Part> {
-        let c = self.ix.config();
+        let c = self.settings(&[]);
         if !c.indexing.attachments {
             return vec![];
         }

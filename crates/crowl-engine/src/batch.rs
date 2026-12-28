@@ -60,6 +60,8 @@ pub struct Handed {
     pub parts: Vec<HandedPart>,
     /// The name of a document in `keep`: it is read, and what is in it added to the parts.
     pub file: String,
+    /// The collections it is in, by id or name.
+    pub collections: Vec<String>,
     pub extra: Map<String, Value>,
 }
 
@@ -75,7 +77,7 @@ pub struct HandedPart {
 
 /// What was handed over makes no item: the mistake is its sender's.
 #[derive(Debug)]
-pub struct Unfit(String);
+pub struct Unfit(pub String);
 impl std::fmt::Display for Unfit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
@@ -157,6 +159,6 @@ impl Handed {
             Some(m) => Part::Picture { media: m.clone(), place: p.place, words: p.text, page: p.page },
             None => Part::at(p.text, p.place),
         }));
-        Ok(Found { ext: self.id, kind: Some(kind), title: self.title, open: self.url, place: self.place, author: self.author, people: self.people, created: self.created, modified: self.modified, version: self.version, mime: self.mime, size: self.size, uses: 0, used: None, starred: self.starred, words_only: self.learn == Some(false), parts, extra: self.extra })
+        Ok(Found { ext: self.id, kind: Some(kind), title: self.title, open: self.url, place: self.place, author: self.author, people: self.people, created: self.created, modified: self.modified, version: self.version, mime: self.mime, size: self.size, uses: 0, used: None, starred: self.starred, words_only: self.learn == Some(false), collections: self.collections, parts, extra: self.extra })
     }
 }

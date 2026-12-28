@@ -60,10 +60,19 @@ pub trait Sink {
     fn put(&mut self, item: Found) -> Result<()>;
     /// Still there, not changed.
     fn same(&mut self, ext: &str);
+    /// The same for something that may be in other collections now: it is in these.
+    fn same_in(&mut self, ext: &str, _collections: &[String]) {
+        self.same(ext);
+    }
     /// No longer there.
     fn gone(&mut self, ext: &str);
     /// Only how often it was used changed.
     fn uses(&mut self, ext: &str, uses: u32, used: Option<Millis>);
+    /// What is known by a name that begins so cannot be looked at now, as on a disk that is not plugged in: it stays, and
+    /// the reading of the rest can still be `Done::Whole`. False where that cannot be minded.
+    fn stays(&mut self, _begins: &str) -> bool {
+        false
+    }
 
     /// Where the last reading got to, in the reader's own words. Empty the first time.
     fn cursor(&self) -> String;
@@ -93,6 +102,7 @@ pub struct Tray {
     pub same: BTreeSet<String>,
     pub gone: BTreeSet<String>,
     pub used: BTreeMap<String, (u32, Option<Millis>)>,
+    pub stays: Vec<String>,
     pub cursor: String,
     pub kept: BTreeMap<String, Vec<u8>>,
     pub warnings: Vec<String>,
@@ -108,6 +118,7 @@ impl Tray {
     pub fn read(&mut self, reader: &dyn Reader, how: &AppSource) -> Result<Done> {
         self.same.clear();
         self.gone.clear();
+        self.stays.clear();
         self.warnings.clear();
         reader.read(how, self)
     }
@@ -130,12 +141,22 @@ impl Sink for Tray {
     fn same(&mut self, ext: &str) {
         self.same.insert(ext.into());
     }
+    fn same_in(&mut self, ext: &str, collections: &[String]) {
+        self.same(ext);
+        if let Some(i) = self.items.get_mut(ext) {
+            i.collections = collections.to_vec();
+        }
+    }
     fn gone(&mut self, ext: &str) {
         self.items.remove(ext);
         self.gone.insert(ext.into());
     }
     fn uses(&mut self, ext: &str, uses: u32, used: Option<Millis>) {
         self.used.insert(ext.into(), (uses, used));
+    }
+    fn stays(&mut self, begins: &str) -> bool {
+        self.stays.push(begins.into());
+        true
     }
     fn cursor(&self) -> String {
         self.cursor.clone()

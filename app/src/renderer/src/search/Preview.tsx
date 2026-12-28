@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import type { Chunk, Cited, Hit, Item, Whole } from '@shared/types'
-import { get } from '../lib/app'
+import { config, get } from '../lib/app'
 import { pieces } from '../lib/md'
 import { KINDS, about, bytes, day, long, many, moment, pageOf, tidy, used, where, why } from '../lib/say'
 import { Face, Guard, Icon, Marked, dragged, markWords } from '../parts/bits'
@@ -33,12 +33,14 @@ function Facts({ hit, i }: { hit: Shown; i: Item }) {
     i.size > 0 && i.kind !== 'message' ? bytes(i.size) : '',
   ].filter(Boolean).join(' · ')
   const at = i.created ?? i.modified
+  const its = config.use()?.collections.filter(c => 'collections' in hit && hit.collections?.includes(c.id)).map(c => c.name) ?? []
   const changed = i.modified && (!i.created || i.modified - i.created > 86_400_000)
   return (
     <dl className="meta">
       <dt>Where</dt><dd title={i.open}>{where(i, hit.source_name)}{'also' in hit && hit.also.length > 0 && <span className="also"> and {many(hit.also.length, 'other place')}</span>}</dd>
       <dt>{i.kind === 'event' ? 'When' : i.kind === 'message' || i.kind === 'mail' ? 'Sent' : changed ? 'Changed' : 'Added'}</dt>
       <dd>{i.kind === 'event' || i.kind === 'message' || i.kind === 'mail' ? (at ? moment(at) : '') : day((changed ? i.modified : at) ?? i.added)}{more && <span className="more"> · {more}</span>}</dd>
+      {its.length > 0 && <><dt>In</dt><dd>{its.join(', ')}</dd></>}
       <dt>Used</dt><dd title={reasons.length ? `Found because ${reasons.join(', ')}` : undefined}>{used(i)}</dd>
       <dt>About</dt><dd title={i.summary || undefined}>{about(i)}</dd>
     </dl>

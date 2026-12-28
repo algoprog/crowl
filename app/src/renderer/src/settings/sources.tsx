@@ -163,7 +163,7 @@ export function Overview({ go }: { go: (part: string) => void }) {
       <Allow of={on.filter(x => x.on)} />
       {on.length > 0 && <Group title="Switched on">{on.map(x => <SourceRow key={x.id} s={x} />)}</Group>}
       <Group title="Add more">
-        {([['files', 'folder', 'Folders', 'Documents, pictures, code: anything on this computer or a disk that is plugged in'], ['apps', 'app', 'Apps', off.filter(x => x.sort === 'app' || x.sort === 'session').length ? `Found here: ${list(off.filter(x => x.sort === 'app' || x.sort === 'session').map(x => x.name))}` : 'Messages, mail, notes, calendar, AI sessions'], ['browsers', 'page', 'Browsers', 'History, bookmarks, and the pages behind them'], ['accounts', 'contact', 'Online accounts', 'Slack, Teams, Gmail, GitHub, Notion and others'], ['sites', 'bookmark', 'Websites', 'Any site you name, read page by page and kept fresh']] as const).map(([to, glyph, name, hint]) => (
+        {([['files', 'folder', 'Folders', 'Documents, pictures, code: anything on this computer or a disk that is plugged in'], ['apps', 'app', 'Apps', off.filter(x => x.sort === 'app' || x.sort === 'session').length ? `Found here: ${list(off.filter(x => x.sort === 'app' || x.sort === 'session').map(x => x.name))}` : 'Messages, mail, notes, calendar, AI sessions'], ['browsers', 'page', 'Browsers', 'History, bookmarks, and the pages behind them'], ['accounts', 'contact', 'Online accounts', 'Slack, Teams, Gmail, GitHub, Notion and others'], ['sites', 'bookmark', 'Websites', 'Any site you name, read page by page and kept fresh'], ['collections', 'stack', 'Collections', 'Things that belong together, to search in them alone']] as const).map(([to, glyph, name, hint]) => (
           <button type="button" key={to} className="set go" onClick={() => go(to)}><span className="face drawn" style={{ width: 30, height: 30 }}><Glyph of={glyph} size={18} /></span><span className="what"><b>{name}</b><small>{hint}</small></span><Glyph of="right" size={16} /></button>
         ))}
       </Group>
@@ -175,7 +175,7 @@ export function Overview({ go }: { go: (part: string) => void }) {
 // ---- files
 
 /** Folders and files the user names, chosen in a window or dropped here. */
-function Places({ now, set: put, none }: { now: string[]; set: (all: string[]) => void; none: string }) {
+export function Places({ now, set: put, none }: { now: string[]; set: (all: string[]) => void; none: string }) {
   const [over, setOver] = useState(false)
   return (
     <div className={`drop ${over ? 'over' : ''}`} onDragOver={e => { e.preventDefault(); setOver(true) }} onDragLeave={() => setOver(false)} onDrop={e => { e.preventDefault(); setOver(false); put(both(now, [...e.dataTransfer.files].map(x => window.crowl.pathOf(x)).filter(Boolean))) }}>
@@ -184,7 +184,7 @@ function Places({ now, set: put, none }: { now: string[]; set: (all: string[]) =
     </div>
   )
 }
-const both = (a: string[], b: string[]) => [...new Set([...a, ...b])]
+export const both = (a: string[], b: string[]) => [...new Set([...a, ...b])]
 /** What a folder is called. "~" is all of the user's own. */
 export const named = (folder: string) => (folder === '~' ? 'My home folder' : folder.split(/[/\\]/).filter(Boolean).at(-1) ?? folder)
 

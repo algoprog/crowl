@@ -57,6 +57,9 @@ pub enum HintKind {
 pub struct Filter {
     pub groups: Vec<Group>,
     pub kinds: Vec<Kind>,
+    /// Collections, by id: what is in one of them. None: all but what a collection keeps apart, as in "everything".
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub collections: Vec<String>,
     /// Source ids.
     pub sources: Vec<String>,
     /// File name endings.
@@ -72,6 +75,9 @@ pub struct Filter {
     /// None of these, whatever else is asked for.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub without: Vec<Group>,
+    /// Nor what is in one of these collections.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_in: Vec<String>,
     /// By what an item was handed in with under `extra`: the value it must have there, or a list of which one will do.
     /// Where the item has a list, one of its entries has to fit.
     #[serde(skip_serializing_if = "Map::is_empty")]
@@ -84,7 +90,7 @@ impl Filter {
     }
     /// Both must hold.
     pub fn and(mut self, o: &Filter) -> Filter {
-        for (a, b) in [(&mut self.sources, &o.sources), (&mut self.exts, &o.exts), (&mut self.people, &o.people), (&mut self.places, &o.places), (&mut self.categories, &o.categories)] {
+        for (a, b) in [(&mut self.collections, &o.collections), (&mut self.not_in, &o.not_in), (&mut self.sources, &o.sources), (&mut self.exts, &o.exts), (&mut self.people, &o.people), (&mut self.places, &o.places), (&mut self.categories, &o.categories)] {
             a.extend(b.iter().cloned());
         }
         self.groups.extend(&o.groups);
@@ -102,19 +108,23 @@ impl Filter {
     }
 }
 
-/// A source as people may call it: its id and its name.
-pub type Known = (String, String);
+/// What sources and collections are called: the id of each and its name.
+#[derive(Clone, Debug, Default)]
+pub struct Known {
+    pub sources: Vec<(String, String)>,
+    pub collections: Vec<(String, String)>,
+}
 
 /// Reads what was typed. `open`: the last word may still be growing.
-pub fn read(typed: &str, known: &[Known], open: bool, today: &Zoned) -> Query {
+pub fn read(typed: &str, known: &Known, open: bool, today: &Zoned) -> Query {
     understood(typed, tokens(typed), known, open, today)
 }
 /// Takes a text as it is: quotes, a minus or a "from:" in it are not meant for the search.
 pub fn as_is(text: &str, open: bool, today: &Zoned) -> Query {
-    understood(text, vec![Token::Plain(text.trim().to_string())], &[], open, today)
+    understood(text, vec![Token::Plain(text.trim().to_string())], &Known::default(), open, today)
 }
 
-fn understood(typed: &str, tokens: Vec<Token>, known: &[Known], open: bool, today: &Zoned) -> Query {
+fn understood(typed: &str, tokens: Vec<Token>, known: &Known, open: bool, today: &Zoned) -> Query {
     let mut q = Query { typed: typed.to_string(), ..Default::default() };
     let mut plain: Vec<String> = vec![];
     let mut last_open = false;
@@ -161,7 +171,7 @@ fn understood(typed: &str, tokens: Vec<Token>, known: &[Known], open: bool, toda
     if q.words.iter().all(|w| w.common) {
         q.words.iter_mut().for_each(|w| w.common = false);
     }
-    read_hints(&mut q, known, today);
+    read_hints(&mut q, &known.sources, today);
     let first = q.words.first().map_or("", |w| w.raw.as_str());
     q.asks = typed.trim_end().ends_with('?')
         || q.words.len() >= 6
@@ -232,7 +242,7 @@ fn tokens(s: &str) -> Vec<Token> {
     out
 }
 
-const KEYS: &[&str] = &["type", "kind", "is", "in", "source", "app", "from", "by", "with", "to", "after", "since", "before", "until", "on", "date", "ext", "tag", "category", "site", "folder"];
+const KEYS: &[&str] = &["type", "kind", "is", "in", "source", "app", "from", "by", "with", "to", "after", "since", "before", "until", "on", "date", "ext", "tag", "category", "site", "folder", "collection"];
 
 fn whole_words(s: &str) -> Vec<QWord> {
     let words = Words::of(s);
@@ -296,7 +306,7 @@ pub fn is_of(id: &str, named: &str) -> bool {
     id.strip_prefix(named).is_some_and(|r| r.is_empty() || r.starts_with(':') || r.starts_with('-') && r.contains(':'))
 }
 
-fn set_filter(f: &mut Filter, key: &str, value: &str, known: &[Known], today: &Zoned) -> bool {
+fn set_filter(f: &mut Filter, key: &str, value: &str, known: &Known, today: &Zoned) -> bool {
     let v = fold(value.trim());
     if v.is_empty() {
         return KEYS.contains(&key);
@@ -322,11 +332,23 @@ fn set_filter(f: &mut Filter, key: &str, value: &str, known: &[Known], today: &Z
             }
         }
         "ext" => f.exts.push(v.trim_start_matches('.').to_string()),
-        "in" | "source" | "app" | "site" | "folder" => {
+        "in" | "source" | "app" | "site" | "folder" | "collection" => {
             // "Slack, Harbour Transport" goes by each of its words
             let called = |name: &str| { let n = fold(name); n.starts_with(&v) || n.split([' ', ',', '(']).any(|w| w.starts_with(&v)) };
-            let named: Vec<String> = known.iter().filter(|(id, name)| key != "folder" && key != "site" && (called(name) || id.starts_with(&v))).map(|k| k.0.clone()).collect();
-            if named.is_empty() { f.places.push(value.trim().trim_start_matches(['~', '#']).to_string()) } else { f.sources.extend(named) }
+            let of = |all: &[(String, String)], is: &dyn Fn(&str, &str) -> bool| all.iter().filter(|(id, name)| is(id, name)).map(|k| k.0.clone()).collect::<Vec<String>>();
+            // the collection of that name goes before a source or a place, one that only begins so after the sources
+            let whole = |id: &str, name: &str| id == v || fold(name) == v;
+            let begun = |id: &str, name: &str| called(name) || id.starts_with(&v);
+            let exact = if matches!(key, "in" | "collection") { of(&known.collections, &whole) } else { vec![] };
+            let sources = if exact.is_empty() && matches!(key, "in" | "source" | "app") { of(&known.sources, &begun) } else { vec![] };
+            let some = if exact.is_empty() && sources.is_empty() && matches!(key, "in" | "collection") { of(&known.collections, &begun) } else { exact };
+            match () {
+                () if !sources.is_empty() => f.sources.extend(sources),
+                () if !some.is_empty() => f.collections.extend(some),
+                // there is none: nothing is found, and what is shown of the search says why
+                () if key == "collection" => f.collections.push(v),
+                () => f.places.push(value.trim().trim_start_matches(['~', '#']).to_string()),
+            }
         }
         "from" | "by" | "with" | "to" => f.people.push(value.trim().trim_start_matches('@').to_string()),
         "tag" | "category" => f.categories.push(value.trim().to_string()),
@@ -345,7 +367,7 @@ fn set_filter(f: &mut Filter, key: &str, value: &str, known: &[Known], today: &Z
     true
 }
 
-fn read_hints(q: &mut Query, known: &[Known], today: &Zoned) {
+fn read_hints(q: &mut Query, sources: &[(String, String)], today: &Zoned) {
     // a lone word is what is looked for, not a remark about it
     if q.words.len() < 2 {
         return;
@@ -363,10 +385,10 @@ fn read_hints(q: &mut Query, known: &[Known], today: &Zoned) {
         if !w.open || w.raw.len() > 3 {
             if let Some((kinds, ext)) = kinds_called(&w.stem) {
                 add_hint(q, i, 1, HintKind::Kinds(kinds, ext));
-            } else if known.iter().any(|(id, _)| is_of(id, &w.raw)) && w.raw != "web" {
+            } else if sources.iter().any(|(id, _)| is_of(id, &w.raw)) && w.raw != "web" {
                 let named = w.raw.clone();
                 add_hint(q, i, 1, HintKind::Source(named));
-            } else if let Some((id, _)) = known.iter().find(|(_, name)| fold(name) == w.raw) {
+            } else if let Some((id, _)) = sources.iter().find(|(_, name)| fold(name) == w.raw) {
                 let id = id.clone();
                 add_hint(q, i, 1, HintKind::Source(id));
             }
@@ -577,8 +599,9 @@ mod tests {
     fn today() -> Zoned {
         date(2026, 11, 12).at(12, 0, 0, 0).in_tz("Europe/Lisbon").unwrap()
     }
-    fn known() -> Vec<Known> {
-        [("files", "Files"), ("slack", "Slack"), ("chrome", "Chrome"), ("whatsapp", "WhatsApp")].map(|(a, b)| (a.to_string(), b.to_string())).into()
+    fn known() -> Known {
+        let of = |all: &[(&str, &str)]| all.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        Known { sources: of(&[("files", "Files"), ("slack", "Slack"), ("chrome", "Chrome"), ("whatsapp", "WhatsApp")]), collections: of(&[("tax-papers", "Tax papers"), ("chrome-2", "Chrome"), ("code", "Code")]) }
     }
     fn ask(s: &str) -> Query {
         read(s, &known(), true, &today())
@@ -618,6 +641,12 @@ mod tests {
         assert_eq!(days(ask("after:3w x").filter.after.unwrap(), 0).0, "2026-10-22");
         assert_eq!(days(ask("since:yesterday x").filter.after.unwrap(), 0).0, "2026-11-11");
         assert!(ask("is:pinned").filter.pinned);
+        // a collection by its name, also where a source is called the same; what only begins so may be one or the other
+        assert_eq!(ask("collection:code x").filter.collections, ["code"]);
+        assert_eq!((ask("in:\"tax papers\" x").filter.collections, ask("in:tax x").filter.collections), (vec!["tax-papers".to_string()], vec!["tax-papers".to_string()]));
+        assert_eq!((ask("in:chrome x").filter.collections, ask("in:chro x").filter.sources, ask("source:chrome x").filter.sources), (vec!["chrome-2".to_string()], vec!["chrome".to_string()], vec!["chrome".to_string()]));
+        let none = ask("collection:boats lease").filter;
+        assert!(none.collections == ["boats"] && none.places.is_empty() && ask("folder:code x").filter.places == ["code"]);
         // not a filter: stays part of the words; and an address is one
         assert_eq!(ask("ratio:16 http://x.org/a").words.len(), 6);
         // about to say which type
@@ -655,7 +684,7 @@ mod tests {
         assert_eq!(q.hints[1].what, HintKind::Source("whatsapp".into()));
         assert_eq!(q.words.iter().filter(|w| w.hint.is_none() && !w.common).map(|w| w.stem.as_str()).collect::<Vec<_>>(), ["blue", "tile"]);
         // every account of a service goes by its name
-        let known = [("slack:harbour", "Slack, Harbour Transport"), ("outlook-personal:ben", "Outlook, ben@example.org"), ("claude-code", "Claude Code"), ("web:docs", "Docs")].map(|(a, b)| (a.to_string(), b.to_string()));
+        let known = Known { sources: [("slack:harbour", "Slack, Harbour Transport"), ("outlook-personal:ben", "Outlook, ben@example.org"), ("claude-code", "Claude Code"), ("web:docs", "Docs")].map(|(a, b)| (a.to_string(), b.to_string())).into(), ..Default::default() };
         let named = |s: &str| read(s, &known, false, &Zoned::now()).hints.into_iter().map(|h| h.what).collect::<Vec<_>>();
         assert_eq!(named("ferry timetable slack"), [HintKind::Source("slack".into())]);
         assert_eq!(named("invoice outlook"), [HintKind::Source("outlook".into())]);

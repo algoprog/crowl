@@ -242,6 +242,10 @@ impl Engine {
         let crawler = Crawler::new(&dir.join("sites"), crowl_crawl::Tools { renderer: Some(windows.clone()), cookies: Some(windows), documents: Some(documents), ..Default::default() })?;
         _ = e.crawler.set(crawler);
         *e.watch.lock() = Some(Watch::new(&e));
+        e.forget_collections();
+        if let Err(err) = e.ix.config().check_collections() {
+            e.news.lock().get_or_insert(format!("{BY_HAND}: {}", said(&err)));
+        }
         e.set_meaning();
         e.plan();
         let run = |name: &str, f: fn(Arc<Engine>)| -> Result<()> {
@@ -288,16 +292,25 @@ impl Engine {
 
     // ---- settings
 
-    /// Changes some settings, keeps them, and works by them at once. One change waits for the other, so that none is
-    /// lost, and what the user has just written into the file by hand counts too.
+    /// Changes some settings, keeps them, and works by them at once.
     pub fn change_settings(self: &Arc<Self>, patch: &Value) -> Result<Arc<Config>> {
+        self.change(|c| c.patched(patch).map(|new| *c = new))?;
+        Ok(self.ix.config())
+    }
+    /// One change waits for the other, so that none is lost, and what the user has just written into the file by hand
+    /// counts too.
+    pub fn change<T>(self: &Arc<Self>, how: impl FnOnce(&mut Config) -> Result<T>) -> Result<T> {
         let mut seen = self.settings_seen.lock();
         let now = if std::fs::read(&self.settings).ok() == *seen { self.ix.config() } else { Arc::new(Config::load(&self.settings).context(BY_HAND)?) };
-        let new = now.patched(patch)?;
+        let mut new = (*now).clone();
+        let done = how(&mut new)?;
+        if new.collections != now.collections {
+            new.check_collections()?;
+        }
         new.save(&self.settings)?;
         *seen = std::fs::read(&self.settings).ok();
         self.apply(new)?;
-        Ok(self.ix.config())
+        Ok(done)
     }
     fn apply(self: &Arc<Self>, new: Config) -> Result<()> {
         let old = self.ix.config();
@@ -309,6 +322,7 @@ impl Engine {
         if new.assistants.on && !old.assistants.on {
             connect::keep(&self.dir, true);
         }
+        self.forget_collections();
         self.plan();
         self.bell.ring();
         self.tell("settings", json!(new));
@@ -323,7 +337,7 @@ impl Engine {
             return;
         }
         *seen = now;
-        match Config::load(&self.settings).and_then(|c| self.apply(c)) {
+        match Config::load(&self.settings).and_then(|c| c.check_collections().and_then(|()| self.apply(c))) {
             Ok(()) => self.tell("settings-error", Value::Null),
             Err(e) => self.tell("settings-error", json!(format!("{BY_HAND}: {}", said(&e)))),
         }

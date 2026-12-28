@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use crowl_apps::Browser;
-use crowl_core::config::{Account, AppSource, Config, Site};
+use crowl_core::config::{Account, AppSource, Collection, Config, Site};
 use crowl_core::source::{Access, Done, Reader};
 use crowl_core::{Millis, now, said};
 use crowl_files::FilesReader;
@@ -303,9 +303,16 @@ pub fn account(service: &str, name: &str) -> String {
 pub fn jobs(e: &Engine, c: &Config) -> Vec<Job> {
     let mut all = vec![];
     let mark = |v: &dyn erased::Json| v.json();
-    if c.files.on && !c.files.folders.is_empty() {
-        let r = Arc::new(FilesReader::new(c.files.clone(), c.indexing.clone(), e.tools.clone()));
-        all.push(Job { id: "files".into(), name: "Files".into(), lane: Lane::Files, mark: mark(&c.files) + &mark(&(c.indexing.read_pictures, &c.indexing.pages_as_pictures, c.indexing.page_pictures, c.indexing.video_pictures)), every: 12 * HOUR, least: 0, roots: r.watch(), what: What::Files(r) });
+    if c.files.on && (!c.files.folders.is_empty() || c.collections.iter().any(|c| !c.folders.is_empty())) {
+        let r = Arc::new(FilesReader::of(c.clone(), e.tools.clone()));
+        // what of a collection says which files are read, and how; their order says whose settings go first
+        let own = |x: &Collection| {
+            let mut own = x.settings.clone();
+            own.retain(|group, _| group != "ranking");
+            mark(&(&x.id, &x.folders, &x.skip, &x.only, x.has_source("files"), own))
+        };
+        let marks = [mark(&c.files), mark(&(c.indexing.read_pictures, &c.indexing.pages_as_pictures, c.indexing.page_pictures, c.indexing.video_pictures))].into_iter().chain(c.collections.iter().filter(|c| !c.folders.is_empty() || c.has_source("files")).map(own));
+        all.push(Job { id: "files".into(), name: "Files".into(), lane: Lane::Files, mark: marks.collect(), every: 12 * HOUR, least: 0, roots: r.watch(), what: What::Files(r) });
     }
     for r in &e.readers {
         let Some(how) = c.apps.get(r.id()).filter(|a| a.on) else { continue };

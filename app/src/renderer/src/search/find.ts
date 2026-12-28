@@ -19,7 +19,7 @@ export function times(now = new Date()): Time[] {
   ]
 }
 
-export interface Look { text: string; tab: Group | null; time: Time | null; source: string | null; picture: string | null; only: number[]; looks: boolean; limit: number }
+export interface Look { text: string; tab: Group | null; time: Time | null; source: string | null; /** Collections, by id. None: everything. */ within: string[]; picture: string | null; only: number[]; looks: boolean; limit: number }
 
 export interface Found {
   answer: Answer | null
@@ -36,14 +36,14 @@ export function useFind(l: Look, on: boolean): Found {
   const [found, setFound] = useState<Found>({ answer: null, groups: [], took: 0, half: false, error: '' })
   const [round, setRound] = useState(0)
   const last = useRef(0), pause = useRef(0), before = useRef(''), due = useRef<ReturnType<typeof setTimeout>>(undefined)
-  const key = JSON.stringify([l.text, l.tab, l.time?.id, l.source, l.picture, l.only, l.looks, l.limit])
+  const key = JSON.stringify([l.text, l.tab, l.time?.id, l.source, l.within, l.picture, l.only, l.looks, l.limit])
   useEffect(() => {
     if (!on) return
     const again = before.current === key
     before.current = key
     const stop = new AbortController()
     let timer: ReturnType<typeof setTimeout>
-    const rest: Filter = { ...(l.source ? { sources: [l.source] } : {}), ...(l.time?.id ? { after: l.time.after, before: l.time.before } : {}), ...(l.looks ? { looks: true } : {}) }
+    const rest: Filter = { ...(l.source ? { sources: [l.source] } : {}), ...(l.within.length ? { collections: l.within } : {}), ...(l.time?.id ? { after: l.time.after, before: l.time.before } : {}), ...(l.looks ? { looks: true } : {}) }
     const r: Request = { text: l.text, typing: !/\s$/.test(l.text), limit: l.limit, only: l.only, filter: rest, ...(l.picture ? { picture: l.picture } : {}), ...(again ? { again } : {}) }
     const go = async (tries: number) => {
       const t = performance.now()

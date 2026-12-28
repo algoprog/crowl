@@ -186,6 +186,23 @@ impl Crawler {
         Some(when().unwrap_or_else(|_| now()))
     }
 
+    /// Whether all start addresses of a site are on the open internet, for one that was not named by the user. If so, it
+    /// is read only there from now on, wherever its name may lead later.
+    pub fn only_public(&self, site: &Site) -> Result<bool> {
+        let starts = starts(site);
+        for s in &starts {
+            let Some(local) = self.runtime.block_on(Known::is_local(s)) else { bail!("The website {} cannot be found.", s.host_str().unwrap_or_default()) };
+            if local {
+                return Ok(false);
+            }
+        }
+        let state = State::open(&self.file(&site.id))?;
+        for s in &starts {
+            state.set_kv(&format!("local:{}", s.host_str().unwrap_or_default()), "0")?;
+        }
+        Ok(!starts.is_empty())
+    }
+
     /// Drops all that is remembered of a site. Its pages in the index are the caller's to drop.
     pub fn forget(&self, site: &str) -> Result<()> {
         if self.busy.lock().contains(site) {

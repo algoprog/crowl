@@ -493,10 +493,10 @@ mod tests {
         q.words.iter().map(|w| Meant { words: vec![(w.stem.clone(), 1.0)], weight: if w.common { 0.2 } else { 1.0 }, guessed: false }).collect()
     }
     fn ask(s: &str) -> Query {
-        query::read(s, &[], false, &jiff::Zoned::now())
+        query::read(s, &Default::default(), false, &jiff::Zoned::now())
     }
     fn item(title: &str) -> Item {
-        Item { id: 1, source: "files".into(), ext: String::new(), kind: Kind::Document, title: title.into(), open: String::new(), place: "~/Documents/Home".into(), author: "Maria Santos".into(), people: vec![], created: None, modified: None, added: 0, mime: String::new(), size: 0, uses: 0, used: None, opens: 0, opened: None, starred: false, pinned: false, category: String::new(), keywords: vec![], summary: String::new(), extra: Default::default(), hash: 0 }
+        Item { id: 1, source: "files".into(), ext: String::new(), kind: Kind::Document, title: title.into(), open: String::new(), place: "~/Documents/Home".into(), author: "Maria Santos".into(), people: vec![], created: None, modified: None, added: 0, mime: String::new(), size: 0, uses: 0, used: None, opens: 0, opened: None, starred: false, pinned: false, category: String::new(), keywords: vec![], summary: String::new(), extra: Default::default(), hash: 0, set: 0 }
     }
 
     #[test]

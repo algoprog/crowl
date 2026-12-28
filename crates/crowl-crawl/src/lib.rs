@@ -20,6 +20,7 @@ use crowl_core::{Millis, Part};
 use serde::Serialize;
 pub use url::Url;
 
+pub use address::typed as address_of;
 pub use crawl::Crawler;
 pub use net::Trouble;
 

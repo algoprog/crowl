@@ -21,6 +21,7 @@ On Windows it is `resources\engine\crowl-engine.exe` in the folder Crowl is inst
 crowl search kitchen tiles
 crowl search invoice --kind mail,document --limit 5
 crowl search 'in:slack from:anna after:monday "push messages"'
+crowl search tides --collection papers   # only in a collection of yours
 crowl ask "when do my tiles arrive?"
 crowl show 12                      # the text of result number 12
 crowl status
@@ -57,10 +58,11 @@ for hit in ask("/v1/search", {"text": "kitchen tiles", "limit": 5, "filter": {"k
 
 | Request | What it does |
 |---|---|
-| `POST /v1/search` | `text`, `limit`, and a `filter` with any of `sources`, `kinds`, `groups`, `exts`, `people`, `places`, `categories`, `after`, `before` (milliseconds), `pinned`, `looks`, and `without`: groups that are left out, such as `["mail"]` |
+| `POST /v1/search` | `text`, `limit`, and a `filter` with any of `sources`, `collections`, `kinds`, `groups`, `exts`, `people`, `places`, `categories`, `after`, `before` (milliseconds), `pinned`, `looks`, and `without`: groups that are left out, such as `["mail"]` |
 | `POST /v1/ask` | `question`. The answer comes in pieces, each a line that begins with `data:` |
 | `GET /v1/item/12` | One item with its text |
 | `GET /v1/sources` | What is read, and how far it is |
+| `GET`, `POST /v1/collections` | [Collections](collections.md#for-other-programs): parts of all this, with places and settings of their own |
 | `GET`, `PATCH /v1/settings` | The settings. Send only what should change; `null` puts a setting back |
 
 `people`, `places` and `categories` go by whole words that stand side by side, and only the last may be the beginning of one: `anna ro` finds Anna Rossi, `Documents/Work` what lies in that folder or below it. `exts` have to be whole.
@@ -91,6 +93,7 @@ ask("/v1/ingest/plants", {
 - **Long things** go in `parts` instead of `text`: a list of `{"text", "place"}`, where the place is a page or a heading.
 - **Pictures and documents** go in `keep`: `[{"name": "fern.jpg", "data": "…"}]`, in Base64. A part names its picture with `"picture": "fern.jpg"`, an item its document with `"file": "care.pdf"`. Crowl reads the document as it reads files.
 - **Only what changed**: `POST /v1/known` with `{"source": "plants", "ids": ["7"]}` gives back the `version` kept of each. List the ids that did not change under `same`.
+- **Which [collections](collections.md) it is in**: `"collections": ["garden"]`, by id or name, beside the other fields of an item. Say it each time you hand it in.
 - **Things that need no learning**: with `"learn": false` an item is found by its words alone. Say it for what comes in thousands and says little, such as lines of a log.
 - **To take things out**, name them under `gone`, or take out all of it in Settings, under What is searched.
 

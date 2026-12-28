@@ -42,7 +42,7 @@ const nothingWrong = async () => assert.equal(await p.run('document.querySelecto
 
 test('every part opens, and nothing in it goes wrong', async () => {
   const all = await p.run<string[]>('[...document.querySelectorAll("nav button")].map(b => b.innerText.trim())')
-  assert.equal(all.length, 14)
+  assert.equal(all.length, 15)
   for (const name of all) {
     await go(name)
     await p.until('document.querySelector(".in").innerText.trim().length > 40')
@@ -107,6 +107,57 @@ test('a folder is found as soon as it is added, and gone when it is taken out', 
   await nothingWrong()
 })
 
+test('a collection is made, filled, looked in alone, and removed', async () => {
+  const its = '[...document.querySelectorAll(".left .row b")].map(b => b.textContent).sort().join()', text = '/%/.test(document.querySelector(".in").innerText)'
+  const says = (words: string) => p.until(text.replace('%', words))
+  assert.equal(await c.search.run('!!document.querySelector(".within")'), false, 'nobody has to choose before there is something to choose')
+  await go('Collections')
+  await says('Everything\\s+\\d+ items: all that Crowl keeps')
+  await fill(p, 'Name of a new collection', 'Trams')
+  await press(p, 'Make it')
+  await says('Trams\\s+Nothing in it yet')
+  await press(p, 'Add a folder')
+  await until('what is in it', async () => (await c.find('tram')).length === 1 && (await c.find('lantern')).length === 1)
+  await says('Trams\\s+2 items from more')
+  const kept1 = () => (kept().collections as unknown as { id: string; folders: string[]; only?: string[]; apart?: boolean; settings?: object }[] | undefined)?.[0]
+  assert.deepEqual([kept1()?.id, kept1()?.folders], ['trams', [join(c.at, 'more')]])
+
+  // in the search window: chosen with a click, or with keys
+  await c.type('e', 'document.querySelector(".within")')
+  await press(c.search, 'Everything', '.within')
+  await c.search.until('/Trams\\s*2/.test(document.querySelector(".within .over")?.innerText)')
+  await press(c.search, 'Trams', '.within .over')
+  await c.type('', `${its} === 'WhatsApp Chat with Mia.txt,tram lines.txt'`)
+  assert.match(await c.search.run('document.querySelector(".prev .meta").innerText'), /In\s+Trams/)
+  await c.search.key('p', [MOD])
+  await c.search.until('/Trams/.test(document.querySelector(".q .chip")?.innerText)')
+  await c.search.key('Escape')
+  await c.search.key('e', [MOD])
+  await c.type('west pier', 'document.querySelectorAll(".left .row").length === 3')
+  await c.search.key('e', [MOD])
+  await c.search.until('/Nothing found/.test(document.body.innerText)')
+  await press(c.search, 'Look everywhere')
+  await c.search.until('document.querySelectorAll(".left .row").length === 3')
+
+  // only some of its files, and only when it is asked for
+  await fill(p, 'Only these files', 'tram*')
+  await until('the chat to go', async () => !(await c.find('lantern')).length)
+  await click('Found only when you look in it')
+  await until('it to be kept apart', async () => !(await c.find('tram')).length && (await c.find('tram', { filter: { collections: ['trams'] } })).length === 1)
+  await says('Trams\\s+1 item from more. Kept apart')
+  // what is as for all again leaves no word behind
+  await p.run('document.querySelector("details.fold").open = true')
+  await press(p, 'Left out', '[aria-label="Hidden files"]')
+  await keeps('its own setting', () => JSON.stringify(kept1()?.settings) === '{"files":{"hidden":false}}')
+  await press(p, 'As for all', '[aria-label="Hidden files"]')
+  await keeps('the usual one', () => JSON.stringify(kept1()?.settings) === '{}')
+  await press(p, 'Remove the collection')
+  await press(p, 'Remove “Trams”?')
+  await until('it to be gone', async () => !kept().collections && !(await c.find('tram', { filter: {} })).length)
+  await c.search.until('!document.querySelector(".within")')
+  await nothingWrong()
+})
+
 test('the whole home folder is one click', async () => {
   // a made-up one: never that of the person who runs this
   const home = mkdtempSync(join(tmpdir(), 'crowl-home-'))
@@ -141,6 +192,11 @@ test('an assistant is connected with a click, and is given what is open to it', 
   await keeps('that files are closed to them', k => (k.assistants?.find as Record<string, boolean> | undefined)?.files === false)
   assert.match((await ask('search', { query: 'west pier' })).content[0]!.text, /Nothing found/)
   await press(p, 'Files', '.some')
+  // they set up collections once they may
+  const set = () => ask('set_collection', { name: 'Boats', folders: [join(c.at, 'more')] })
+  assert.match((await set()).content[0]!.text, /AI assistants/)
+  await press(p, 'Let them set up collections')
+  await keeps('that they may', k => k.assistants?.collections === true)
   await press(p, 'Copy the command')
   await until('the command to be copied', async () => c.noted.some(n => n[0] === 'copy' && /crowl(\.exe)?"? mcp/.test(n[1]!)))
   await press(p, 'Disconnect Claude Code')

@@ -589,7 +589,7 @@ pub(crate) mod tests {
     }
 
     pub fn item(id: u32, kind: Kind, title: &str) -> Item {
-        Item { id, source: "files".into(), ext: format!("/{title}"), kind, title: title.into(), open: String::new(), place: String::new(), author: String::new(), people: vec![], created: None, modified: None, added: 0, mime: String::new(), size: 0, uses: 0, used: None, opens: 0, opened: None, starred: false, pinned: false, category: String::new(), keywords: vec![], summary: String::new(), extra: Default::default(), hash: 0 }
+        Item { id, source: "files".into(), ext: format!("/{title}"), kind, title: title.into(), open: String::new(), place: String::new(), author: String::new(), people: vec![], created: None, modified: None, added: 0, mime: String::new(), size: 0, uses: 0, used: None, opens: 0, opened: None, starred: false, pinned: false, category: String::new(), keywords: vec![], summary: String::new(), extra: Default::default(), hash: 0, set: 0 }
     }
     fn chunks(item: u32, texts: &[&str]) -> Vec<Chunk> {
         texts.iter().enumerate().map(|(i, t)| Chunk { id: item as u64 * 100 + i as u64, item, ord: i as u32, text: t.to_string(), place: String::new(), media: None, page: false }).collect()
@@ -611,7 +611,7 @@ pub(crate) mod tests {
         (d, l)
     }
     fn ids(l: &Lexical, s: &str) -> Vec<u32> {
-        let q = query::read(s, &[], true, &jiff::Zoned::now());
+        let q = query::read(s, &Default::default(), true, &jiff::Zoned::now());
         l.find(&q, &l.meant(&q), 10, &All).unwrap().iter().map(|h| h.item).collect()
     }
 
@@ -630,7 +630,7 @@ pub(crate) mod tests {
         assert_eq!(ids(&l, "prata -tiles"), [1]);
         assert_eq!(ids(&l, "zzzz "), Vec::<u32>::new());
         // a page is found by its own word together with one of the title
-        let q = query::read("lease tenant ", &[], true, &jiff::Zoned::now());
+        let q = query::read("lease tenant ", &Default::default(), true, &jiff::Zoned::now());
         let h = l.find(&q, &l.meant(&q), 10, &All).unwrap();
         assert_eq!((h[0].item, h[0].chunk), (1, 100));
     }

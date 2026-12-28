@@ -183,6 +183,8 @@ pub struct Found {
     pub starred: bool,
     /// It is to be found by its words alone, whatever the settings say.
     pub words_only: bool,
+    /// The collections it is in, by id, beside those that have all of its source.
+    pub collections: Vec<String>,
     pub parts: Vec<Part>,
     /// Small facts for the preview: width, height, duration, camera, status, reactions.
     pub extra: Map<String, Value>,
@@ -230,6 +232,9 @@ pub struct Item {
     /// Of all its text: the same thing found in two places has the same. 0: too little text to tell.
     #[serde(skip)]
     pub hash: i64,
+    /// The number of the set of collections it is in.
+    #[serde(skip)]
+    pub set: u16,
 }
 
 impl Item {
