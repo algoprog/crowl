@@ -732,18 +732,12 @@ impl Store {
             texts.extend(pictures);
             return Ok(texts);
         };
-        let only = format!("AND (c.media IS NOT NULL) = {}", pictures as u8);
-        self.reading(|c| {
-            let mut texts = self.pack.reader();
-            let sql = format!("SELECT {CHUNK}, {ITEM} FROM chunks c CROSS JOIN items i ON i.id = c.item CROSS JOIN sources s ON s.id = i.src WHERE c.state < 1 {only} ORDER BY c.state DESC, c.id DESC LIMIT ?1");
-            let mut q = c.prepare_cached(&sql)?;
-            let mut rows = q.query([most])?;
-            let mut out = vec![];
-            while let Some(r) = rows.next()? {
-                out.push(Todo { chunk: chunk(r, &mut texts)?, item: item_at(r, CHUNK_COLUMNS)? });
-            }
-            Ok(out)
-        })
+        // which they are stands in the index; what is read of each lies anywhere in the file, and a server for the
+        // vectors may be done with the ones before by the time these are read one after the other
+        let next = format!("SELECT id FROM chunks c WHERE c.state < 1 AND (c.media IS NOT NULL) = {} ORDER BY c.state DESC, c.id DESC LIMIT ?1", pictures as u8);
+        let next: Vec<i64> = self.reading(|c| Ok(c.prepare_cached(&next)?.query_map([most], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?))?;
+        let one = format!("SELECT {CHUNK}, {ITEM} FROM chunks c CROSS JOIN items i ON i.id = c.item CROSS JOIN sources s ON s.id = i.src WHERE c.id = ?1");
+        self.each(&one, &next, |r, texts| Ok(Todo { chunk: chunk(r, texts)?, item: item_at(r, CHUNK_COLUMNS)? }))
     }
     /// These have their vector now, or cannot have one. Returns those that no longer wait: they are gone, or left out.
     pub fn embedded(&self, chunks: &[u64], can: bool) -> Result<Vec<u64>> {
