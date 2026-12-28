@@ -520,8 +520,9 @@ impl Store {
     pub fn read_times(&self, src: u16) -> Result<std::collections::HashMap<String, Millis>> {
         self.reading(|c| Ok(c.prepare("SELECT ext, scan FROM items WHERE src = ?1")?.query_map([src], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?))
     }
-    pub fn items_of(&self, src: u16) -> Result<Vec<u32>> {
-        self.reading(|c| Ok(c.prepare_cached("SELECT id FROM items WHERE src = ?1")?.query_map([src], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?))
+    /// So many items of a source, by number, from behind this one on.
+    pub fn items_of(&self, src: u16, after: u32, most: u32) -> Result<Vec<u32>> {
+        self.reading(|c| Ok(c.prepare_cached("SELECT id FROM items WHERE src = ?1 AND id > ?2 ORDER BY id LIMIT ?3")?.query_map(params![src, after, most], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?))
     }
     pub fn by_ext(&self, src: u16, exts: &[String]) -> Result<Vec<u32>> {
         self.reading_many(|c| {

@@ -587,13 +587,16 @@ impl Index {
         Ok(())
     }
     pub fn remove_source(&self, id: &str) -> Result<usize> {
-        let src = self.store.source(id)?;
-        let all = self.store.items_of(src)?;
-        for part in all.chunks(500) {
-            self.remove(part)?;
+        let (src, mut last, mut n) = (self.store.source(id)?, 0, 0);
+        loop {
+            let some = self.store.items_of(src, last, 500)?;
+            let Some(l) = some.last() else { break };
+            last = *l;
+            self.remove(&some)?;
+            n += some.len();
         }
         self.store.source_anew(src)?;
-        Ok(all.len())
+        Ok(n)
     }
 
     pub fn opened(&self, id: u32, words: &str) -> Result<()> {
