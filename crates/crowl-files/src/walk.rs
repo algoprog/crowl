@@ -857,6 +857,9 @@ mod tests {
         let how = AppSource::default();
         let mut t = Full(Tray::new(), 1000, (0, 0));
         assert_eq!((r.read(&how, &mut t).unwrap(), t.0.items.len(), t.2, t.0.cursor.is_empty()), (Done::Whole, 450, (450, 450), false));
+        // Windows may say only now that something was put into a folder
+        r.read(&how, &mut t).unwrap();
+        t.0.same.clear();
         std::fs::write(root.join("f7/a.txt"), "other words").unwrap();
         assert_eq!((r.read(&how, &mut t).unwrap(), t.0.same.len(), t.2), (Done::Whole, 449, (450, 450)));
         // told to stop, or nobody can keep them: it ends in the middle
