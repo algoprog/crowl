@@ -2,6 +2,22 @@
 
 Each version of Crowler, newest first. A release takes its notes from the first part.
 
+## 0.4.0 · not out yet
+
+Crowl is called Crowler now. It has collections to search in, reads scans several times faster, finds lines in code sooner for you and your coding agents, and can search the web, too.
+
+- **A new name.** To your system Crowler is another app than Crowl, so this once it does not update itself: quit Crowl, then [fetch Crowler](https://github.com/algoprog/crowler#get-it) and open it. The index, your settings, keys and connections come along, and you can take Crowl off your computer. On a Mac you allow Crowler once more to read your files. Accounts and websites you signed in to in a window ask you to sign in again. AI assistants know it as `crowler` from now on, and may ask you once more whether they may use it.
+- **Collections.** Put folders, apps, accounts and websites that belong together into a collection, with settings of its own, and search in it alone. One can be a part of another, and each of your folders is one by itself. A thing can be in several and is still kept and learned only once. If you choose none, Crowler searches everything, as before.
+- **Scans are read about five times as fast** on a Mac, and somewhat faster on Windows and Linux. Of long scans all pages are read, no longer only the first 200. New are DjVu files, TIFFs with several pages, and the words in pictures that came with messages, notes and websites.
+- **Find what is like any file,** not only a picture. Drop it on the search window, or give its path to `crowler similar`. It need not be a file that Crowler reads, and it is not kept.
+- **Grep, but sooner.** `crowler grep` finds the same lines as ripgrep. From the second time on it opens only the files that can have them, which makes it several times faster in large folders. AI assistants have it as a tool, and it can stand in for `rg`.
+- **The web, when you say so.** Press ⌥↩ (Alt+Enter) to look for what you typed on the web, with Naget. Answers and AI assistants can use it, too. Each of the three has a switch of its own, and all are off until you turn them on. Nothing goes out while you type.
+- **A smaller index.** The same files take 10 to 14 % less room, and the results are as good as before.
+- **For AI assistants:** they can look in one collection or folder alone, search the lines of code, and find what is like a file. If you allow it, they set up collections for you.
+- After this update Crowler writes part of its index anew, which takes a little while in a large one. Nothing has to be learned again.
+
+[Which file is for your computer](https://github.com/algoprog/crowler#get-it). The Mac app is signed, and Apple has checked it. The Windows installer is not signed, so Windows warns of it the first time: choose "More info", then "Run anyway".
+
 ## 0.3.0 · 28 December 2026
 
 Crowler stays quick however much it has to look through, from a few thousand things to many millions.

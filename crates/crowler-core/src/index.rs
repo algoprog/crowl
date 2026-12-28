@@ -867,8 +867,6 @@ impl Index {
     pub fn put(&self, src: u16, scan: i64, found: Found) -> Result<Put> {
         Ok(self.put_all(src, scan, vec![found])?.pop().unwrap_or(Put::Same))
     }
-    /// The same for several at once, all of them or none: for a hundred together the disk writes about as much as for
-    /// ten one by one.
     /// Cuts something into passages, by the settings of its source and its collections.
     fn cut(&self, source: &str, mut found: Found) -> Result<Cut> {
         let set = self.store.set_of(&found.collections)?;
@@ -891,6 +889,8 @@ impl Index {
         let all = pieces.into_iter().zip(learn).take(SAYS).zip(0..);
         Ok(all.map(|((p, learn), ord)| (Todo { chunk: Chunk { id: 0, item: 0, ord, text: p.text, place: p.place, media: p.media, page: p.page }, item: item.clone() }, learn)).collect())
     }
+    /// The same for several at once, all of them or none: for a hundred together the disk writes about as much as for
+    /// ten one by one.
     pub fn put_all(&self, src: u16, scan: i64, found: Vec<Found>) -> Result<Vec<Put>> {
         let free = fs4::available_space(&self.dir).map_or(u64::MAX, |b| b >> 20);
         ensure!(free >= self.config().indexing.keep_free_mb, "The disk has only {free} MB left, and Crowler takes in nothing new until there is more room on it.");

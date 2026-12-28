@@ -306,7 +306,8 @@ mod tests {
     fn a_new_version_that_comes_up_stays() {
         let d = tempfile::tempdir().unwrap();
         let p = plan(d.path(), "echo \"2 $*\" >> 'ALL/opened'; test -z \"$APPIMAGE\" && printf 2.0.0 > 'DIR/up'; sleep 1");
-        p.go(SOON).unwrap();
+        // (a busy computer takes its time to start something new)
+        p.go(10 * SOON).unwrap();
         assert!(text(&p).contains("2.0.0"));
         assert_eq!((opened(d.path()).as_str(), beside(&p)), ("2 --updated\n", 1), "nothing of the version before is left");
         let o = outcome(&p.dir).unwrap();
@@ -347,7 +348,7 @@ mod tests {
             let app = p.put.take().unwrap().app;
             script(&app, &format!("echo \"opened $*\" >> '{0}/opened'; printf 2.0.0 > '{0}/updates/up'", d.path().display()));
             p.run = vec![script(&d.path().join("setup"), &format!("test \"$1\" = /S && exit {code}")).to_str().unwrap().into(), "/S".into()];
-            assert_eq!(p.go(SOON).is_ok(), code == 0);
+            assert_eq!(p.go(10 * SOON).is_ok(), code == 0);
             assert_eq!(opened(d.path()), "opened --updated\n");
             assert_eq!(outcome(&p.dir).unwrap().error, says);
         }

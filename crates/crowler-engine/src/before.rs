@@ -42,7 +42,8 @@ fn link(to: &Path, at: &Path) -> std::io::Result<()> {
 fn link(to: &Path, at: &Path) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
     const NO_WINDOW: u32 = 0x0800_0000;
-    std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).args([at, to]).creation_flags(NO_WINDOW).output().map(drop)
+    let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).args([at, to]).creation_flags(NO_WINDOW).output()?;
+    if made.status.success() { Ok(()) } else { Err(std::io::Error::other(String::from_utf8_lossy(&made.stderr).trim().to_string())) }
 }
 
 #[cfg(test)]
