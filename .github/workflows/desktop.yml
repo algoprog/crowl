@@ -225,11 +225,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - name: The list by which an installed Crowler finds it
+      - name: The lists by which an installed Crowler finds it, and a Crowl hears of it
         run: node app/list.ts made "${GITHUB_REF_NAME#v}" notes.md
-      # until version 0.3.0 it was called Crowl, and is another app to the system since: it cannot put this one in its place
-      - name: The list by which a Crowl hears of it, without files
-        run: jq '.files = []' made/crowler.json > made/crowl.json
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

@@ -18,6 +18,8 @@ So these have to stay as they are, or the versions out there find no newer one:
 - the names of the files, and the form of `crowler.json`;
 - the app's name for the system, `com.hydor.crowler`, and the Apple Developer team that signs it.
 
+Until version 0.3.0 the app was called Crowl. To the system that is another app, so it cannot put Crowler in its own place. It asks for `crowl.json`, which `app/list.ts` writes, too: from it Crowl shows that it is called Crowler now, and where to fetch it. It asks at the repository's old address, `github.com/algoprog/crowl`, and GitHub forwards that to the new one only for as long as there is no other repository of the old name. So never make one.
+
 A version that changes the index so that the one before could not read it has to say that it is up before it does so. After that nobody brings the old one back. The engine sees to it: give the index a new `FORM` in `crates/crowler-core/src/store.rs`, and it says so before it opens an index of an older form.
 
 ## Trying it

@@ -1,5 +1,6 @@
 // Writes crowler.json, which goes with the files of a release: from it an installed Crowler learns that there is a newer
-// version, and what the file for its computer must be to be the published one.
+// version, and what the file for its computer must be to be the published one. Beside it goes crowl.json, for those who
+// still have Crowl.
 //   node list.ts FOLDER VERSION [what changed, a text file]
 import { createHash } from 'node:crypto'
 import { createReadStream, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
@@ -20,10 +21,20 @@ export async function list(folder: string, version: string, notes = ''): Promise
   return { version, notes: notes.trim(), macos: config.mac!.minimumSystemVersion!, files }
 }
 
+/** What Crowl reads, as Crowler was called until version 0.3.0. To the system the two are different apps, so Crowl cannot put
+ *  Crowler in its own place, and people have to be told. Without a file for their computer Crowl would only say that there
+ *  is none yet, and they would wait for it. With one of no size it shows these notes: it takes the file for damaged without
+ *  fetching anything, and looks again a day later. Of a link it shows the words alone, so the address is written out. */
+export const forCrowl = (l: List): List => ({
+  ...l,
+  notes: `**Crowl is called Crowler now.** To your system that is another app, so this once Crowl cannot update itself, and says that the download arrived damaged. Quit Crowl, fetch Crowler from github.com/algoprog/crowler and open it. Your index, settings, keys and connections come along, and you can take Crowl off your computer.\n\n${l.notes}`,
+  files: l.files.map(f => ({ name: f.name, size: 0, sha256: '' })),
+})
+
 if (import.meta.main) {
   const [folder, version, notes] = process.argv.slice(2)
   if (!folder || !version) throw new Error('node list.ts FOLDER VERSION [NOTES]')
   const l = await list(folder, version, notes && readFileSync(notes, 'utf8'))
-  writeFileSync(join(folder, 'crowler.json'), `${JSON.stringify(l, null, 2)}\n`)
+  for (const [name, what] of [['crowler.json', l], ['crowl.json', forCrowl(l)]] as const) writeFileSync(join(folder, name), `${JSON.stringify(what, null, 2)}\n`)
   for (const f of l.files) console.log(`${f.sha256}  ${f.name}`)
 }
