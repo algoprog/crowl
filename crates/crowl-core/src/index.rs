@@ -22,7 +22,7 @@ use crate::lexical::{Lexical, Lift, Meant, Places};
 use crate::model::{Chunk, Found, Group, Item, Kind, Media, Millis, now};
 use crate::query::{self, Filter, HintKind, Known, QWord, Query};
 use crate::rank::{self, Lifts, Lookup, Why};
-use crate::store::{Put, Store, Todo, Whole, damaged, older};
+use crate::store::{Cut, Put, Store, Todo, Whole, damaged, older};
 use crate::vectors::{Found as Near, Late, New, Only, Shape, Vectors};
 use crate::worth::{self, Passage};
 
@@ -543,22 +543,31 @@ impl Index {
 
     /// Keeps an item. Its words and vectors follow (`write_words`, `to_embed`).
     pub fn put(&self, src: u16, scan: i64, found: Found) -> Result<Put> {
+        Ok(self.put_all(src, scan, vec![found])?.pop().unwrap_or(Put::Same))
+    }
+    /// The same for several at once, all of them or none: for a hundred together the disk writes about as much as for
+    /// ten one by one.
+    pub fn put_all(&self, src: u16, scan: i64, found: Vec<Found>) -> Result<Vec<Put>> {
         let c = self.config();
         let sizes = Sizes { most: c.indexing.passage, overlap: c.indexing.overlap, built: c.indexing.passages != "length", ..Sizes::default() };
-        let kind = found.kind.unwrap_or(Kind::File);
-        let pieces = chunk::pieces(found.parts.clone(), Form::of(kind, &found.mime), sizes);
-        let all: Vec<Passage> = pieces.iter().map(|p| Passage { text: &p.text, place: &p.place, picture: p.media.is_some() }).collect();
-        let learned = worth::learned(kind, &found.title, &found.mime, &all, &c.indexing.learn);
+        let cut = |mut found: Found| {
+            let kind = found.kind.unwrap_or(Kind::File);
+            let pieces = chunk::pieces(std::mem::take(&mut found.parts), Form::of(kind, &found.mime), sizes);
+            let all: Vec<Passage> = pieces.iter().map(|p| Passage { text: &p.text, place: &p.place, picture: p.media.is_some() }).collect();
+            let learn = worth::learned(kind, &found.title, &found.mime, &all, &c.indexing.learn);
+            Cut { found, kind, pieces, learn }
+        };
+        let all: Vec<Cut> = found.into_iter().map(cut).collect();
         let _together = self.changing.read();
-        let done = self.store.put(src, scan, &found, kind, &pieces, &learned)?;
+        let done = self.store.put(src, scan, &all)?;
         if let Some(v) = &*self.vectors.read() {
-            v.remove(&done.gone);
+            v.remove(&done.iter().flat_map(|d| d.gone.iter().copied()).collect::<Vec<_>>());
         }
-        self.note(done.id)?;
-        if done.put != Put::Same {
+        done.iter().try_for_each(|d| self.note(d.id))?;
+        if done.iter().any(|d| d.put != Put::Same) {
             self.changed();
         }
-        Ok(done.put)
+        Ok(done.into_iter().map(|d| d.put).collect())
     }
 
     pub fn remove(&self, items: &[u32]) -> Result<()> {
@@ -1892,6 +1901,26 @@ mod tests {
         assert_eq!(ix.items(), 33);
         assert_eq!(ix.remove_source("slack:acme").unwrap(), 1);
         assert_eq!(ix.items(), 32);
+    }
+
+    #[test]
+    fn several_handed_in_together_are_kept_as_one_by_one() {
+        let d = tempfile::tempdir().unwrap();
+        let (one, lot) = (Index::open(&d.path().join("one"), Config::default()).unwrap(), Index::open(&d.path().join("lot"), Config::default()).unwrap());
+        let src = [&one, &lot].map(|ix| { ix.set_model("test", 64).unwrap(); ix.source("files", "Files").unwrap() });
+        let note = |i: u32, text: &str| item(Kind::Document, &format!("/n/{i}"), &format!("Note {i}"), text);
+        // new ones; then the same again, another text, one that is new, and that once more
+        let lots = [(1..=40).map(|i| note(i, "The ferry leaves at nine")).collect::<Vec<_>>(), vec![], vec![note(3, "The ferry leaves at nine"), note(4, "A tram to the harbour"), note(60, "A bus over the bridge"), note(60, "A train through the hills")]];
+        for (scan, all) in lots.iter().enumerate() {
+            let how: Vec<Put> = all.iter().map(|f| one.put(src[0], scan as i64, f.clone()).unwrap()).collect();
+            assert_eq!(lot.put_all(src[1], scan as i64, all.clone()).unwrap(), how);
+            [&one, &lot].iter().for_each(|ix| settle(ix));
+        }
+        for ix in [&one, &lot] {
+            agrees(ix);
+            assert_eq!((ix.items(), ix.vectors().unwrap().len(), titles(ix, "tram"), titles(ix, "train")), (41, 41, vec!["Note 4".to_string()], vec!["Note 60".to_string()]));
+            assert!(titles(ix, "bus bridge").iter().all(|t| t != "Note 60"));
+        }
     }
 
     #[test]

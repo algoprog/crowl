@@ -176,6 +176,24 @@ pub struct Store {
     damaged: AtomicBool,
 }
 
+/// Items that are still there and did not change, by number: a bit for each, so that a look through a source of millions
+/// has nothing to write for them.
+#[derive(Default)]
+pub struct Seen(std::collections::HashMap<u32, [u64; 8]>);
+impl Seen {
+    fn place(id: u32) -> (u32, usize, u32) {
+        (id / 512, id as usize % 512 / 64, id % 64)
+    }
+    pub fn add(&mut self, id: u32) {
+        let (some, at, bit) = Seen::place(id);
+        self.0.entry(some).or_default()[at] |= 1 << bit;
+    }
+    pub fn has(&self, id: u32) -> bool {
+        let (some, at, bit) = Seen::place(id);
+        self.0.get(&some).is_some_and(|b| b[at] >> bit & 1 == 1)
+    }
+}
+
 /// What became of an item handed in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Put {
@@ -183,6 +201,35 @@ pub enum Put {
     Changed,
     /// Only small things (its dates, how often it was used) changed.
     Same,
+}
+
+/// An item to be kept, cut into passages, and which of them are worth learning (each, where it is not said).
+pub struct Cut {
+    pub found: Found,
+    pub kind: Kind,
+    pub pieces: Vec<Piece>,
+    pub learn: Vec<bool>,
+}
+/// What can be worked out of it before anybody has to wait for the store.
+struct Made {
+    people: String,
+    extra: String,
+    /// Of each passage, and of all text together.
+    hashes: Vec<i64>,
+    hash: i64,
+}
+impl Cut {
+    fn made(&self) -> Result<Made> {
+        let (f, people) = (&self.found, join(&self.found.people));
+        // what is said about the item is part of what is embedded, its dates and counts are not
+        let head = [self.kind.id(), &f.title, &f.place, &f.author, &people].join("\n");
+        // the same page or moment looks different when the file does
+        let file = format!("{:?} {}", f.modified, f.size);
+        let of = |p: &Piece| if matches!(p.media, Some(Media::File(_) | Media::PdfPage(..) | Media::Moment(..))) { file.as_str() } else { "" };
+        let hashes = self.pieces.iter().map(|p| hash64(&[&head, &p.place, &p.text, &p.media.as_ref().map(Media::code).unwrap_or_default(), of(p)]) as i64).collect();
+        let whole: String = self.pieces.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n");
+        Ok(Made { hashes, hash: if whole.len() < 40 { 0 } else { hash64(&[&whole]) as i64 }, extra: serde_json::to_string(&f.extra)?, people })
+    }
 }
 
 pub struct PutDone {
@@ -361,85 +408,78 @@ impl Store {
         self.reading(|c| Ok(c.prepare_cached("SELECT id, version FROM items WHERE key = ?1")?.query_row([key(src, ext)], |r| Ok((r.get(0)?, r.get(1)?))).optional()?))
     }
 
-    /// Notes that these are still there (in this look through the source).
-    pub fn seen(&self, src: u16, scan: i64, exts: &[String]) -> Result<()> {
-        self.writing(|t| {
-            let mut q = t.prepare_cached("UPDATE items SET scan = ?2 WHERE key = ?1")?;
-            for e in exts {
-                q.execute(params![key(src, e), scan])?;
+    /// Items that were neither handed in nor seen in this look through the source: they are gone from it.
+    pub fn unseen(&self, src: u16, scan: i64, seen: &Seen) -> Result<Vec<u32>> {
+        self.reading(|c| {
+            let mut handed_in = c.prepare_cached("SELECT scan = ?2 FROM items WHERE id = ?1")?;
+            let (mut q, mut gone) = (c.prepare_cached("SELECT id FROM items WHERE src = ?1")?, vec![]);
+            let mut all = q.query([src])?;
+            while let Some(r) = all.next()? {
+                let id = r.get(0)?;
+                if !seen.has(id) && !handed_in.query_row(params![id, scan], |r| r.get::<_, bool>(0))? {
+                    gone.push(id);
+                }
             }
-            Ok(())
+            Ok(gone)
         })
     }
-    /// Items not seen in this look through the source: they are gone from it.
-    pub fn unseen(&self, src: u16, scan: i64) -> Result<Vec<u32>> {
-        self.reading(|c| Ok(c.prepare_cached("SELECT id FROM items WHERE src = ?1 AND scan <> ?2")?.query_map(params![src, scan], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?))
-    }
 
-    /// Keeps an item and its pieces. Pieces that say the same as before keep their number, and so their vector. `learn`
-    /// says which are to get one.
-    pub fn put(&self, src: u16, scan: i64, f: &Found, kind: Kind, pieces: &[Piece], learn: &[bool]) -> Result<PutDone> {
+    /// Keeps these items and their passages, all of them or none. Passages that say the same as before keep their number,
+    /// and so their vector. Items that are kept together share most of what has to be written for them.
+    pub fn put(&self, src: u16, scan: i64, all: &[Cut]) -> Result<Vec<PutDone>> {
+        let made: Vec<Made> = all.iter().map(Cut::made).collect::<Result<_>>()?;
+        self.writing(|t| all.iter().zip(&made).map(|(n, m)| self.put_one(t, src, scan, n, m)).collect())
+    }
+    fn put_one(&self, t: &Transaction, src: u16, scan: i64, n: &Cut, m: &Made) -> Result<PutDone> {
+        let (f, kind) = (&n.found, n.kind);
         let left = if f.words_only { WORDS_ONLY } else { LEFT };
-        let people = join(&f.people);
-        let extra = serde_json::to_string(&f.extra)?;
-        // what is said about the item is part of what is embedded, its dates and counts are not
-        let head = [kind.id(), &f.title, &f.place, &f.author, &people].join("\n");
-        // the same page or moment looks different when the file does
-        let file = format!("{:?} {}", f.modified, f.size);
-        let of = |p: &Piece| if matches!(p.media, Some(Media::File(_) | Media::PdfPage(..) | Media::Moment(..))) { file.as_str() } else { "" };
-        let hashes: Vec<i64> = pieces.iter().map(|p| hash64(&[&head, &p.place, &p.text, &p.media.as_ref().map(Media::code).unwrap_or_default(), of(p)]) as i64).collect();
-        let whole: String = pieces.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n");
-        let hash = if whole.len() < 40 { 0 } else { hash64(&[&whole]) as i64 };
         // an address that is also the name is kept once; a space says there is nothing to open
         let open = if f.open == f.ext { "" } else if f.open.is_empty() { " " } else { f.open.as_str() };
+        let old: Option<u32> = t.prepare_cached("SELECT id FROM items WHERE key = ?1")?.query_row([key(src, &f.ext)], |r| r.get(0)).optional()?;
+        let id = match old {
+            Some(id) => {
+                t.prepare_cached("UPDATE items SET kind = ?2, title = ?3, open = ?4, place = ?5, author = ?6, people = ?7, created = ?8, modified = ?9, version = ?10, hash = ?11, mime = ?12, size = ?13, uses = max(uses, ?14), used = max(ifnull(used, 0), ifnull(?15, 0)), starred = ?16, extra = ?17, scan = ?18 WHERE id = ?1")?.execute(params![id, kind as u8, f.title, open, f.place, f.author, m.people, f.created, f.modified, f.version, m.hash, f.mime, f.size as i64, f.uses, f.used, f.starred, m.extra, scan])?;
+                id
+            }
+            None => {
+                t.prepare_cached("INSERT INTO items (key, src, ext, kind, title, open, place, author, people, created, modified, added, version, hash, mime, size, uses, used, starred, extra, scan) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)")?.execute(params![key(src, &f.ext), src, f.ext, kind as u8, f.title, open, f.place, f.author, m.people, f.created, f.modified, now(), f.version, m.hash, f.mime, f.size as i64, f.uses, f.used, f.starred, m.extra, scan])?;
+                t.last_insert_rowid() as u32
+            }
+        };
 
-        self.writing(|t| {
-            let old: Option<u32> = t.prepare_cached("SELECT id FROM items WHERE key = ?1")?.query_row([key(src, &f.ext)], |r| r.get(0)).optional()?;
-            let id = match old {
-                Some(id) => {
-                    t.prepare_cached("UPDATE items SET kind = ?2, title = ?3, open = ?4, place = ?5, author = ?6, people = ?7, created = ?8, modified = ?9, version = ?10, hash = ?11, mime = ?12, size = ?13, uses = max(uses, ?14), used = max(ifnull(used, 0), ifnull(?15, 0)), starred = ?16, extra = ?17, scan = ?18 WHERE id = ?1")?.execute(params![id, kind as u8, f.title, open, f.place, f.author, people, f.created, f.modified, f.version, hash, f.mime, f.size as i64, f.uses, f.used, f.starred, extra, scan])?;
-                    id
+        let before: Vec<(i64, i64, u32)> = t.prepare_cached("SELECT id, hash, ord FROM chunks WHERE item = ?1 ORDER BY ord")?.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+        let mut old_ones: std::collections::HashMap<i64, Vec<(i64, u32)>> = Default::default();
+        for (c, h, ord) in before.iter().rev() {
+            old_ones.entry(*h).or_default().push((*c, *ord));
+        }
+        let (mut changed, mut waits) = (false, false);
+        for (ord, (p, h)) in n.pieces.iter().zip(&m.hashes).enumerate() {
+            match old_ones.get_mut(h).and_then(Vec::pop) {
+                Some((_, o)) if o == ord as u32 => {}
+                Some((c, _)) => {
+                    t.prepare_cached("UPDATE chunks SET ord = ?2 WHERE id = ?1")?.execute(params![c, ord as u32])?;
                 }
                 None => {
-                    t.prepare_cached("INSERT INTO items (key, src, ext, kind, title, open, place, author, people, created, modified, added, version, hash, mime, size, uses, used, starred, extra, scan) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)")?.execute(params![key(src, &f.ext), src, f.ext, kind as u8, f.title, open, f.place, f.author, people, f.created, f.modified, now(), f.version, hash, f.mime, f.size as i64, f.uses, f.used, f.starred, extra, scan])?;
-                    t.last_insert_rowid() as u32
-                }
-            };
-
-            let before: Vec<(i64, i64, u32)> = t.prepare_cached("SELECT id, hash, ord FROM chunks WHERE item = ?1 ORDER BY ord")?.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
-            let mut old_ones: std::collections::HashMap<i64, Vec<(i64, u32)>> = Default::default();
-            for (c, h, ord) in before.iter().rev() {
-                old_ones.entry(*h).or_default().push((*c, *ord));
-            }
-            let (mut changed, mut waits) = (false, false);
-            for (ord, (p, h)) in pieces.iter().zip(&hashes).enumerate() {
-                match old_ones.get_mut(h).and_then(Vec::pop) {
-                    Some((_, o)) if o == ord as u32 => {}
-                    Some((c, _)) => {
-                        t.prepare_cached("UPDATE chunks SET ord = ?2 WHERE id = ?1")?.execute(params![c, ord as u32])?;
-                    }
-                    None => {
-                        changed = true;
-                        let state = if learn.get(ord).is_none_or(|l| *l) && !f.words_only { WAITS } else { left };
-                        waits |= state == WAITS;
-                        t.prepare_cached("INSERT INTO chunks (item, ord, text, place, media, page, hash, state) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)")?.execute(params![id, ord as u32, self.pack.pack(&p.text), p.place, p.media.as_ref().map(Media::code), p.page, h, state])?;
-                    }
+                    changed = true;
+                    let state = if n.learn.get(ord).is_none_or(|l| *l) && !f.words_only { WAITS } else { left };
+                    waits |= state == WAITS;
+                    t.prepare_cached("INSERT INTO chunks (item, ord, text, place, media, page, hash, state) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)")?.execute(params![id, ord as u32, self.pack.pack(&p.text), p.place, p.media.as_ref().map(Media::code), p.page, h, state])?;
                 }
             }
-            if waits {
-                t.prepare_cached(&format!("UPDATE chunks SET state = {TURN} WHERE item = ?1 AND state = {WAITS}"))?.execute([id])?;
-            }
-            let gone: Vec<u64> = old_ones.into_values().flatten().map(|(c, _)| c as u64).collect();
-            for g in &gone {
-                t.prepare_cached("DELETE FROM chunks WHERE id = ?1")?.execute([*g as i64])?;
-            }
-            changed |= !gone.is_empty();
-            if changed || old.is_none() {
-                t.prepare_cached(TO_WORDS)?.execute([id])?;
-                t.prepare_cached("UPDATE items SET labelled = 0 WHERE id = ?1")?.execute([id])?;
-            }
-            Ok(PutDone { id, put: if old.is_none() { Put::New } else if changed { Put::Changed } else { Put::Same }, gone })
-        })
+        }
+        if waits {
+            t.prepare_cached(&format!("UPDATE chunks SET state = {TURN} WHERE item = ?1 AND state = {WAITS}"))?.execute([id])?;
+        }
+        let gone: Vec<u64> = old_ones.into_values().flatten().map(|(c, _)| c as u64).collect();
+        for g in &gone {
+            t.prepare_cached("DELETE FROM chunks WHERE id = ?1")?.execute([*g as i64])?;
+        }
+        changed |= !gone.is_empty();
+        if changed || old.is_none() {
+            t.prepare_cached(TO_WORDS)?.execute([id])?;
+            t.prepare_cached("UPDATE items SET labelled = 0 WHERE id = ?1")?.execute([id])?;
+        }
+        Ok(PutDone { id, put: if old.is_none() { Put::New } else if changed { Put::Changed } else { Put::Same }, gone })
     }
 
     /// Takes items away. Returns their passages, whose vectors go too.
@@ -457,7 +497,7 @@ impl Store {
             Ok(gone)
         })
     }
-    /// The items of a source by name, and when each was last handed in or seen.
+    /// The items of a source by name, and when each was last handed in.
     pub fn read_times(&self, src: u16) -> Result<std::collections::HashMap<String, Millis>> {
         self.reading(|c| Ok(c.prepare("SELECT ext, scan FROM items WHERE src = ?1")?.query_map([src], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?))
     }
@@ -467,7 +507,7 @@ impl Store {
     pub fn by_ext(&self, src: u16, exts: &[String]) -> Result<Vec<u32>> {
         self.reading(|c| {
             let mut q = c.prepare_cached("SELECT id FROM items WHERE key = ?1")?;
-            Ok(exts.iter().filter_map(|e| q.query_row([key(src, e)], |r| r.get(0)).ok()).collect())
+            Ok(exts.iter().filter_map(|e| q.query_row([key(src, e)], |r| r.get(0)).optional().transpose()).collect::<rusqlite::Result<_>>()?)
         })
     }
 
@@ -976,9 +1016,9 @@ mod tests {
     use crate::model::Part;
 
     fn put(s: &Store, src: u16, f: Found) -> PutDone {
-        let p = pieces(f.parts.clone(), Form::of(f.kind.unwrap_or(Kind::File), &f.mime), Sizes::default());
         let kind = f.kind.unwrap_or(Kind::File);
-        s.put(src, 1, &f, kind, &p, &[]).unwrap()
+        let pieces = pieces(f.parts.clone(), Form::of(kind, &f.mime), Sizes::default());
+        s.put(src, 1, &[Cut { found: f, kind, pieces, learn: vec![] }]).unwrap().remove(0)
     }
     fn doc(ext: &str, title: &str, texts: &[&str]) -> Found {
         Found { parts: texts.iter().enumerate().map(|(i, t)| Part::at(*t, format!("page {}", i + 1))).collect(), ..Found::new(Kind::Document, ext, title) }
@@ -1010,8 +1050,10 @@ mod tests {
         assert_eq!(s.to_embed(10, None).unwrap()[0].chunk.text, "Rent is due on the first.");
 
         // gone from the disk
-        assert_eq!(s.unseen(src, 1).unwrap(), Vec::<u32>::new());
-        assert_eq!(s.unseen(src, 2).unwrap(), vec![a.id]);
+        let mut seen = Seen::default();
+        assert_eq!((s.unseen(src, 1, &seen).unwrap(), s.unseen(src, 2, &seen).unwrap()), (vec![], vec![a.id]));
+        [0, a.id, 63, 64, 511, 512, u32::MAX].iter().for_each(|i| seen.add(*i));
+        assert!(s.unseen(src, 2, &seen).unwrap().is_empty() && seen.has(u32::MAX) && [65, 510, 513, u32::MAX - 1].iter().all(|i| !seen.has(*i)));
         assert_eq!(s.remove(&[a.id]).unwrap().len(), 3);
         assert!(s.item(a.id).unwrap().is_none() && s.version(src, "/a.pdf").unwrap().is_none());
         assert!(s.whole(&[s.to_words(0, 9).unwrap()[0].0]).unwrap()[0].1.is_none());
@@ -1110,9 +1152,7 @@ mod tests {
         assert_eq!(noted(&s), [(all[0], false), (all[1], false), (all[2], true)].into());
         s.written(true).unwrap();
         assert!(noted(&s).is_empty() && s.to_facts(-1, 9).unwrap().is_empty());
-        // seen again: nothing changed. Said to be of another kind: it is counted there
-        s.seen(src, 2, &["/a.md".into()]).unwrap();
-        assert!(s.to_facts(-1, 9).unwrap().is_empty());
+        // said to be of another kind: it is counted there
         let c = put(&s, src, Found { kind: Some(Kind::Note), ..doc("/a.md", "Fern", &["Water it once a week.", "It likes the shade."]) });
         assert_eq!((c.id, s.counts().unwrap()), (a.id, vec![("files".into(), Kind::Note, 1), ("mail".into(), Kind::Document, 1)]));
         assert_eq!((s.waiting().unwrap(), s.to_facts(-1, 9).unwrap()), ((3, 2, 1), vec![a.id]));

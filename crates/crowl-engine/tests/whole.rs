@@ -283,6 +283,11 @@ fn each_app_has_an_index_of_its_own() {
         let (s, v) = ask(&e, "POST", "/v1/ingest/care", batch);
         assert!(s == 400 && v["error"].as_str().unwrap().contains(why), "{s} {v}");
     }
+    // but what comes before it in the same lot is kept
+    assert_eq!(ask(&e, "POST", "/v1/ingest/care", json!({"items": [{"id": "moss", "title": "Moss"}, {"id": "ivy", "kind": "plant"}]})).0, 400);
+    assert_eq!(found(&search(&e, "moss")), ["moss"]);
+    assert_eq!(ask(&e, "POST", "/v1/ingest/care", json!({"items": [{"id": "reed", "title": "Reed"}], "gone": ["moss", "reed"]})).0, 200);
+    assert!(found(&search(&e, "moss")).is_empty() && found(&search(&e, "reed")).is_empty());
 
     // neither sees the other's things
     assert_eq!(e.titles("rent"), ["lease.md"]);
@@ -824,8 +829,8 @@ fn learns_texts_and_pictures_without_pauses_and_leaves_code_and_logs_to_their_wo
     assert_eq!(e.get("/v1/status")["learned"], 808);
     // unless the user wants it
     e.send("PATCH", "/v1/settings", Some(json!({"indexing": {"learn": {"code": true}}})));
-    e.until("the code", |e| e.get("/v1/status")["learned"] == 809);
-    assert!(done(810)(&e) && heard("Ties the boat") && !heard("by the keeper"));
+    e.until("the code", |e| e.get("/v1/status")["learned"] == 809 && done(810)(e));
+    assert!(heard("Ties the boat") && !heard("by the keeper"));
 }
 
 /// The Mac can always play films. Elsewhere it depends on what is installed, and the reader of files has tests of its own.
@@ -961,6 +966,41 @@ fn what_is_due_at_the_start_waits_for_the_app() {
     e.post(&format!("/v1/calls/{}", c["call"]), json!({"done": "whole"}));
     e.until("it to be read", |_| account()["read_at"].is_number());
     assert_eq!(account()["error"], "");
+}
+
+#[test]
+fn what_could_not_be_written_down_is_read_again() {
+    let d = folder(json!({"accounts": [{"id": "a1", "service": "pretend", "name": "Ana"}]}));
+    let data = d.path().join("data");
+    let e = Running::with(&data, &["--with-windows"], &[]);
+    let calls = calls(&e);
+    let call = || std::iter::from_fn(|| calls.recv_timeout(Duration::from_secs(20)).ok()).find(|c| c["do"] == "account").unwrap();
+    let hand_in = |c: &Value, more: Value| {
+        let mut all = json!({"items": [{"id": "m1", "title": "Kettle"}], "cursor": "one"});
+        all.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        e.post(&format!("/v1/calls/{}", c["call"]), all);
+    };
+    let account = || e.get("/v1/sources").as_array().unwrap().iter().find(|s| s["id"] == "pretend:a1").cloned().unwrap();
+    let c = call();
+    hand_in(&c, json!({}));
+    e.until("the first", |e| e.titles("kettle") == ["Kettle"]);
+    let db = rusqlite::Connection::open(data.join("index/crowl.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(9)).unwrap();
+    db.execute_batch("CREATE TRIGGER full BEFORE INSERT ON items WHEN new.title = 'Tray' BEGIN SELECT RAISE(ABORT, 'there is no room'); END;").unwrap();
+    // the second of these waits to be written down together with others, and what follows can be kept
+    let two = json!({"items": [{"id": "m1", "title": "Kettle"}, {"id": "m2", "title": "Tray"}], "cursor": "two"});
+    hand_in(&c, two.clone());
+    hand_in(&c, json!({"items": [], "cursor": "three"}));
+    e.until("the reason", |_| account()["error"].as_str().unwrap().contains("no room"));
+    db.execute_batch("DROP TRIGGER full;").unwrap();
+    e.send("PATCH", "/v1/source/pretend:a1", Some(json!({"do": "read"})));
+    let c = call();
+    assert_eq!(c["cursor"], "one", "it goes on before what was lost");
+    // what was handed in stays, and so does what is said to be there still
+    hand_in(&c, json!({"items": [two["items"][1]], "cursor": "two"}));
+    hand_in(&c, json!({"items": [], "same": ["m1"], "cursor": "three", "done": "whole"}));
+    e.until("the second", |e| e.titles("tray") == ["Tray"] && account()["error"] == "" && account()["reading"] == false);
+    assert_eq!((e.titles("kettle"), account()["items"].as_u64()), (vec!["Kettle".to_string()], Some(2)));
 }
 
 #[test]

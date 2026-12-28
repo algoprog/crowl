@@ -529,7 +529,12 @@ async fn ingest(a: Asks, Path(source): Path<String>, Json(b): Json<Batch>) -> Go
             let stop = AtomicBool::new(false);
             let mut out = Intake::into(e, p.ix(), &source, &p.ix().source_name(&source), &stop)?;
             let how = Ok(b.end().unwrap_or(Done::Part));
-            b.take(e, &mut out)?;
+            if let Err(mistake) = b.take(e, &mut out) {
+                // what comes before it is kept
+                out.write()?;
+                p.settle()?;
+                return Err(mistake);
+            }
             let done = out.finish(&how)?;
             p.settle().map(|()| done)
         })

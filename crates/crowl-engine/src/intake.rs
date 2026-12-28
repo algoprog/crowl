@@ -4,16 +4,22 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use crowl_core::index::Index;
 use crowl_core::model::hash64;
 use crowl_core::source::{Done, Sink};
+use crowl_core::store::{Put, Seen};
 use crowl_core::{Found, Kind, Media, Millis, Part, now, said};
 
 use crate::engine::Engine;
 
 /// Warnings kept to be shown; the rest are only counted.
 const WARNINGS: usize = 50;
+/// So many items are written down together, or those with so many letters, or all that come within this time of the last
+/// ones. Of a reader that is slower than that each is kept at once.
+const TOGETHER: usize = 200;
+const LETTERS: usize = 1 << 20;
+const SOON: Duration = Duration::from_millis(300);
 
 pub struct Intake<'a> {
     e: &'a Engine,
@@ -24,7 +30,14 @@ pub struct Intake<'a> {
     stop: &'a AtomicBool,
     scan: Millis,
     cursor: String,
+    /// What is not written down yet, how many letters that has, and when the last was.
+    new: Vec<Found>,
+    letters: usize,
+    written: Instant,
+    /// What could not be written down, and why.
+    lost: Option<String>,
     same: Vec<String>,
+    seen: Seen,
     uses: Vec<(String, u32, Option<Millis>)>,
     pub warnings: Vec<String>,
     pub skipped: u64,
@@ -39,7 +52,8 @@ impl<'a> Intake<'a> {
     pub fn into(e: &'a Engine, ix: &'a Index, id: &'a str, name: &str, stop: &'a AtomicBool) -> Result<Intake<'a>> {
         let src = ix.source(id, name)?;
         let cursor = ix.store.cursor(src)?;
-        Ok(Intake { e, ix, src, id, stop, scan: now(), cursor, same: vec![], uses: vec![], warnings: vec![], skipped: 0, taken: 0, told: Instant::now() - Duration::from_secs(9) })
+        let before = Instant::now() - Duration::from_secs(9);
+        Ok(Intake { e, ix, src, id, stop, scan: now(), cursor, new: vec![], letters: 0, written: before, lost: None, same: vec![], seen: Seen::default(), uses: vec![], warnings: vec![], skipped: 0, taken: 0, told: before })
     }
 
     /// Films that other programs keep, such as those among the photos, are found by their key moments too. The reader
@@ -59,42 +73,62 @@ impl<'a> Intake<'a> {
         }
     }
 
+    /// Does what was put off. Once that fails, this reading is over: the place it got to is not kept, or nobody would
+    /// read again what was lost, and nothing counts as gone.
+    fn now(&mut self, what: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        if let Some(why) = &self.lost {
+            bail!("{why}");
+        }
+        what(self).inspect_err(|e| self.lost = Some(said(e)))
+    }
+    /// Writes down the items that wait for it.
+    pub fn write(&mut self) -> Result<()> {
+        self.now(|i| {
+            i.letters = 0;
+            let new = std::mem::take(&mut i.new);
+            if !new.is_empty() && i.ix.put_all(i.src, i.scan, new)?.iter().any(|p| *p != Put::Same) {
+                i.e.bell.ring();
+            }
+            i.written = Instant::now();
+            Ok(())
+        })
+    }
     fn flush(&mut self) -> Result<()> {
-        if !self.same.is_empty() {
-            self.ix.store.seen(self.src, self.scan, &std::mem::take(&mut self.same))?;
-        }
-        if !self.uses.is_empty() {
-            self.ix.set_uses(self.src, &std::mem::take(&mut self.uses))?;
-        }
-        Ok(())
+        self.write()?;
+        self.now(|i| {
+            i.ix.store.by_ext(i.src, &std::mem::take(&mut i.same))?.into_iter().for_each(|id| i.seen.add(id));
+            i.ix.set_uses(i.src, &std::mem::take(&mut i.uses))
+        })
     }
 
     /// The reading ended this way: what was not seen is gone, and the place it got to is kept.
     pub fn finish(mut self, how: &Result<Done>) -> Result<(Vec<String>, u64, u64)> {
-        self.flush()?;
-        if matches!(how, Ok(Done::Whole)) && !self.stop() {
-            let gone = self.ix.store.unseen(self.src, self.scan)?;
+        let done = self.flush();
+        if done.is_ok() && matches!(how, Ok(Done::Whole)) && !self.stop() {
+            let gone = self.ix.store.unseen(self.src, self.scan, &self.seen)?;
             for part in gone.chunks(500) {
                 self.ix.remove(part)?;
             }
         }
-        self.ix.store.source_read(self.src, &how.as_ref().err().map(said).unwrap_or_default())?;
+        self.ix.store.source_read(self.src, &how.as_ref().err().or(done.as_ref().err()).map(said).unwrap_or_default())?;
         self.e.bell.ring();
-        Ok((self.warnings, self.skipped, self.taken))
+        done.map(|()| (self.warnings, self.skipped, self.taken))
     }
 }
 
 impl Sink for Intake<'_> {
     fn version(&mut self, ext: &str) -> Option<String> {
+        if let Some(f) = self.new.iter().rfind(|f| f.ext == ext) {
+            return Some(f.version.clone());
+        }
         self.ix.store.version(self.src, ext).ok().flatten().map(|v| v.1)
     }
     fn put(&mut self, mut item: Found) -> Result<()> {
         self.taken += 1;
         self.look_through(&mut item);
-        if self.ix.put(self.src, self.scan, item)? != crowl_core::store::Put::Same {
-            self.e.bell.ring();
-        }
-        Ok(())
+        self.letters += item.parts.iter().map(|p| match p { Part::Text { text, .. } => text.len(), Part::Picture { words, .. } => words.len() }).sum::<usize>();
+        self.new.push(item);
+        if self.new.len() >= TOGETHER || self.letters >= LETTERS || self.written.elapsed() >= SOON { self.write() } else { Ok(()) }
     }
     fn same(&mut self, ext: &str) {
         self.same.push(ext.into());
@@ -105,7 +139,7 @@ impl Sink for Intake<'_> {
         }
     }
     fn gone(&mut self, ext: &str) {
-        let r = self.ix.store.by_ext(self.src, &[ext.to_string()]).and_then(|ids| self.ix.remove(&ids));
+        let r = self.write().and_then(|()| self.ix.store.by_ext(self.src, &[ext.to_string()])).and_then(|ids| self.ix.remove(&ids));
         if let Err(e) = r {
             self.warn(said(&e));
         }
@@ -161,7 +195,7 @@ impl Sink for Intake<'_> {
         Ok(Media::Kept(file))
     }
     fn stop(&self) -> bool {
-        self.stop.load(Ordering::Relaxed) || self.e.ending.is()
+        self.stop.load(Ordering::Relaxed) || self.lost.is_some() || self.e.ending.is()
     }
     fn progress(&mut self, done: u64, all: u64) {
         // the window needs no more than a few of these a second, and none of what an app does

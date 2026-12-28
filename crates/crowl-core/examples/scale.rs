@@ -93,12 +93,13 @@ fn memory() -> String {
     #[cfg(not(target_os = "macos"))]
     std::fs::read_to_string("/proc/self/status").unwrap_or_default().lines().filter(|l| l.starts_with("RssAnon") || l.starts_with("VmRSS")).collect::<Vec<_>>().join(", ")
 }
-/// What this program did so far: megabytes it read from the disk, and how much the processor worked for it, in millions
-/// of instructions and of cycles (elsewhere than on a Mac in milliseconds). Unlike the time that passed, the instructions
-/// hardly depend on what else runs.
+/// What this program did so far: megabytes it read from the disk and wrote there, and how much the processor worked for
+/// it, in millions of instructions and of cycles (elsewhere than on a Mac in milliseconds). Unlike the time that passed,
+/// the instructions hardly depend on what else runs.
 #[derive(Clone, Copy, Default)]
 struct Done {
     read: f64,
+    written: f64,
     worked: [f64; 2],
 }
 impl Done {
@@ -107,14 +108,15 @@ impl Done {
         unsafe {
             let mut r: libc::rusage_info_v4 = std::mem::zeroed();
             libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, (&raw mut r).cast());
-            Done { read: r.ri_diskio_bytesread as f64 / 1e6, worked: [r.ri_instructions, r.ri_cycles].map(|n| n as f64 / 1e6) }
+            Done { read: r.ri_diskio_bytesread as f64 / 1e6, written: r.ri_diskio_byteswritten as f64 / 1e6, worked: [r.ri_instructions, r.ri_cycles].map(|n| n as f64 / 1e6) }
         }
         #[cfg(target_os = "linux")]
         unsafe {
             let mut u: libc::rusage = std::mem::zeroed();
             libc::getrusage(libc::RUSAGE_SELF, &mut u);
-            let read = std::fs::read_to_string("/proc/self/io").unwrap_or_default().lines().find_map(|l| l.strip_prefix("read_bytes: ")?.parse::<f64>().ok()).unwrap_or(0.0);
-            Done { read: read / 1e6, worked: [[u.ru_utime, u.ru_stime].iter().map(|t| t.tv_sec as f64 * 1e3 + t.tv_usec as f64 / 1e3).sum(), 0.0] }
+            let io = std::fs::read_to_string("/proc/self/io").unwrap_or_default();
+            let [read, written] = ["read_bytes: ", "write_bytes: "].map(|what| io.lines().find_map(|l| l.strip_prefix(what)?.parse::<f64>().ok()).unwrap_or(0.0) / 1e6);
+            Done { read, written, worked: [[u.ru_utime, u.ru_stime].iter().map(|t| t.tv_sec as f64 * 1e3 + t.tv_usec as f64 / 1e3).sum(), 0.0] }
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         Done::default()
@@ -122,11 +124,15 @@ impl Done {
     /// Since then, for each of `n`.
     fn each(self, n: f64) -> Done {
         let now = Done::now();
-        Done { read: (now.read - self.read) / n, worked: [0, 1].map(|i| (now.worked[i] - self.worked[i]) / n) }
+        Done { read: (now.read - self.read) / n, written: (now.written - self.written) / n, worked: [0, 1].map(|i| (now.worked[i] - self.worked[i]) / n) }
     }
     fn work(&self) -> String {
         let [a, b] = self.worked;
         if cfg!(target_os = "macos") { format!("{a:.1} million instructions, {b:.1} million cycles") } else { format!("{a:.1} ms of the processor") }
+    }
+    /// The same with what was written.
+    fn all(&self) -> String {
+        format!("{}, {:.1} KB written", self.work(), self.written * 1e3)
     }
 }
 /// Lets the system forget what it holds of these files in memory.
@@ -160,13 +166,16 @@ fn name(of: u64) -> String {
     s
 }
 
+/// Items that are kept together, about as many as Crowl's readers hand in at once.
+const LOT: usize = 200;
+
 fn fill(set: &str, dir: &Path, rows: usize) -> anyhow::Result<()> {
     let ix = Index::open(dir, Config::default())?;
     let docs = Passages::open(set)?;
     ix.set_model("test", docs.vectors.dims)?;
     let sources = [ix.source("files", "Files")?, ix.source("mail", "Mail")?, ix.source("notes", "Notes")?];
-    let (t, start) = (Instant::now(), now());
-    for i in ix.items()..rows {
+    let (t, start, w, had) = (Instant::now(), now(), Done::now(), ix.items());
+    let one = |i: usize| -> anyhow::Result<(usize, Found)> {
         let [title, text] = docs.title_and_text(i)?;
         let h = hash64(&[&i.to_string()]);
         let (kind, src) = [(Kind::Document, 0), (Kind::Document, 0), (Kind::Document, 0), (Kind::Mail, 1), (Kind::Note, 2)][(h % 5) as usize];
@@ -177,12 +186,25 @@ fn fill(set: &str, dir: &Path, rows: usize) -> anyhow::Result<()> {
         // over ten years, more of the last ones
         f.modified = Some(start - (((h >> 32) as f64 / u32::MAX as f64).powi(2) * 3650.0 * 86_400_000.0) as i64);
         f.parts = vec![Part::text(text)];
-        ix.put(sources[src], 1, f)?;
-        if i % 100_000 == 99_999 {
-            println!("{} kept, {:.0} s", i + 1, t.elapsed().as_secs_f32());
+        Ok((src, f))
+    };
+    // some were kept of the last lot when this was cut off
+    for from in (had / LOT * LOT..rows).step_by(LOT) {
+        let mut lots = [vec![], vec![], vec![]];
+        for (src, f) in (from..(from + LOT).min(rows)).into_par_iter().map(one).collect::<anyhow::Result<Vec<_>>>()? {
+            lots[src].push(f);
+        }
+        for (src, lot) in sources.iter().zip(lots) {
+            ix.put_all(*src, 1, lot)?;
+        }
+        if from % 100_000 == 0 && from > had {
+            println!("{from} kept, {:.0} s", t.elapsed().as_secs_f32());
         }
     }
-    let (kept, w) = (t.elapsed(), Done::now());
+    let kept = t.elapsed();
+    let each = w.each(rows.saturating_sub(had).max(1) as f64);
+    println!("kept in {:.0} s, for each {} · {}", kept.as_secs_f32(), each.all(), memory());
+    let w = Done::now();
     let mut words = 0;
     loop {
         let n = ix.write_words(2000)?;
@@ -192,7 +214,9 @@ fn fill(set: &str, dir: &Path, rows: usize) -> anyhow::Result<()> {
         }
     }
     ix.rest()?;
-    let (worded, w) = (t.elapsed() - kept, w.each(words.max(1) as f64).work());
+    let worded = t.elapsed() - kept;
+    println!("{words} worded in {:.0} s, for each {} · {}", worded.as_secs_f32(), w.each(words.max(1) as f64).all(), memory());
+    let w = Done::now();
     let mut learned = 0;
     loop {
         let todo = ix.to_embed(4000, Some(false))?;
@@ -202,10 +226,10 @@ fn fill(set: &str, dir: &Path, rows: usize) -> anyhow::Result<()> {
         learned += todo.len();
         ix.embedded(ix.turn(), &todo.par_iter().map(|t| (t.chunk.id, t.item.id, false, t.item.ext.parse().ok().map(|i| docs.vector(i)))).collect::<Vec<_>>())?;
     }
-    println!("kept in {:.0} s, {words} worded in {:.0} s ({w} each), {learned} learned in {:.0} s · {}", kept.as_secs_f32(), worded.as_secs_f32(), (t.elapsed() - worded - kept).as_secs_f32(), memory());
-    let t = Instant::now();
+    println!("{learned} learned in {:.0} s, for each {} · {}", (t.elapsed() - worded - kept).as_secs_f32(), w.each(learned.max(1) as f64).all(), memory());
+    let (t, w) = (Instant::now(), Done::now());
     ix.tidy(&|| true)?;
-    println!("tidied in {:.0} s · {}", t.elapsed().as_secs_f32(), memory());
+    println!("tidied in {:.0} s, for each {} · {}", t.elapsed().as_secs_f32(), w.each(rows as f64).all(), memory());
     Ok(())
 }
 

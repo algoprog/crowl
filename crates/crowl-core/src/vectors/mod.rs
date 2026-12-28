@@ -435,6 +435,9 @@ impl Vectors {
     }
 
     pub fn remove(&self, chunks: &[u64]) {
+        if chunks.is_empty() {
+            return;
+        }
         let mut i = self.unsorted(chunks);
         chunks.iter().for_each(|c| _ = i.fresh.remove(*c));
     }
