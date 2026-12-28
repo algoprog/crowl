@@ -13,6 +13,7 @@ mod part;
 mod sort;
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -318,8 +319,11 @@ const LARGEST: usize = 1 << 27;
 
 fn write_parts(dir: &Path, parts: &[Arc<Part>]) -> Result<()> {
     let beside = dir.join("parts.new");
-    std::fs::write(&beside, parts.iter().map(|p| p.number.to_string()).collect::<Vec<_>>().join("\n"))?;
-    std::fs::File::open(&beside)?.sync_all()?;
+    // Windows only writes down to the disk what was opened to be written
+    let mut f = std::fs::File::create(&beside)?;
+    f.write_all(parts.iter().map(|p| p.number.to_string()).collect::<Vec<_>>().join("\n").as_bytes())?;
+    f.sync_all()?;
+    drop(f);
     Ok(std::fs::rename(beside, dir.join(PARTS))?)
 }
 
@@ -1174,7 +1178,10 @@ mod tests {
         sort_all(&v, 3000, false);
         assert!(v.sorted().len() < 4 && v.len() == 40_000, "{:?}", v.sorted());
         same(&look(&v, true), 0.93);
+        let read = v.parts();
         sort_all(&v, 0, true);
+        assert_eq!(read.iter().map(|p| p.chunks().count()).sum::<usize>(), 40_000, "who still reads from the old parts can go on");
+        drop(read);
         assert_eq!(v.sorted().iter().map(|p| p.0).collect::<Vec<_>>(), [40_000]);
         same(&look(&v, false), 0.995);
         same(&look(&v, true), 0.93);
@@ -1182,7 +1189,8 @@ mod tests {
         let mut chunks = v.chunks();
         chunks.sort_unstable();
         assert_eq!(chunks, (1..=40_000).collect::<Vec<_>>());
-        assert!(std::fs::read_dir(v.dir()).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("part-")).count() == 1, "old parts are gone from the disk");
+        let files: Vec<String> = std::fs::read_dir(v.dir()).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).filter(|f| f.contains('-')).collect();
+        assert!(files.len() == 2, "old parts are gone from the disk: {files:?}");
     }
 
     #[test]

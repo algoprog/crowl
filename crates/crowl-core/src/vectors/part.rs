@@ -8,7 +8,7 @@
 use std::fs::{File, OpenOptions};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use anyhow::{Context, Result, ensure};
 use memmap2::{Mmap, MmapMut};
@@ -143,10 +143,31 @@ pub struct Part {
     more: usize,
     file: Mmap,
     ahead: Ahead,
-    path: PathBuf,
     /// A bit for each row that is gone, after a count of them.
     gone: MmapMut,
     gone_ahead: Ahead,
+    /// The last of all, so that nothing is read from them any more when they go.
+    files: Files,
+}
+
+/// The files of a part.
+struct Files {
+    both: [PathBuf; 2],
+    /// Whether they go with the last who reads from them.
+    late: AtomicBool,
+}
+impl Files {
+    /// False: one of them cannot be removed yet.
+    fn remove(&self) -> bool {
+        self.both.iter().filter(|f| std::fs::remove_file(f).is_err()).count() == 0
+    }
+}
+impl Drop for Files {
+    fn drop(&mut self) {
+        if self.late.load(Ordering::Relaxed) {
+            self.remove();
+        }
+    }
 }
 
 /// Plain numbers read where they lie in the file.
@@ -167,18 +188,19 @@ pub fn gone_name(number: u32) -> String {
 
 impl Part {
     pub fn open(dir: &Path, number: u32, stamp: u64, shape: Shape) -> Result<Part> {
-        let path = dir.join(name(number));
-        let from = File::open(&path).with_context(|| format!("cannot open {}", path.display()))?;
+        let both = [name(number), gone_name(number)].map(|f| dir.join(f));
+        let path = &both[0];
+        let from = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
         let file = unsafe { Mmap::map(&from)? };
         let ahead = Ahead::new(from, file.as_ptr());
         ensure!(file.len() >= std::mem::size_of::<Head>(), "{} is cut off", path.display());
         let head = cast::<Head>(&file[..std::mem::size_of::<Head>()])[0];
         ensure!(head.magic == MAGIC && head.stamp == stamp && head.size == file.len() as u64, "{} is not whole", path.display());
-        let of_gone = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(gone_name(number)))?;
+        let of_gone = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&both[1])?;
         of_gone.set_len(8 + head.rows.div_ceil(64) * 8)?;
         let gone = unsafe { MmapMut::map_mut(&of_gone)? };
         let wide = shape.layer();
-        Ok(Part { number, head, wide, more: wide * (shape.bits - 1), file, ahead, path, gone_ahead: Ahead::new(of_gone, gone.as_ptr()), gone })
+        Ok(Part { number, head, wide, more: wide * (shape.bits - 1), file, ahead, gone_ahead: Ahead::new(of_gone, gone.as_ptr()), gone, files: Files { both, late: AtomicBool::new(false) } })
     }
 
     pub fn rows(&self) -> usize {
@@ -352,9 +374,8 @@ impl Part {
     pub fn size(&self) -> u64 {
         self.head.size
     }
+    /// It is no longer wanted. Whoever still reads from it can go on, and Windows keeps the files as long.
     pub fn delete(&self) {
-        // Windows keeps what is still read from; it goes at the next start
-        _ = std::fs::remove_file(&self.path);
-        _ = std::fs::remove_file(self.path.with_file_name(gone_name(self.number)));
+        self.files.late.store(!self.files.remove(), Ordering::Relaxed);
     }
 }
