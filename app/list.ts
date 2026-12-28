@@ -24,10 +24,11 @@ export async function list(folder: string, version: string, notes = ''): Promise
 /** What Crowl reads, as Crowler was called until version 0.3.0. To the system the two are different apps, so Crowl cannot put
  *  Crowler in its own place, and people have to be told. Without a file for their computer Crowl would only say that there
  *  is none yet, and they would wait for it. With one of no size it shows these notes: it takes the file for damaged without
- *  fetching anything, and looks again a day later. Of a link it shows the words alone, so the address is written out. */
+ *  fetching anything, and looks again a day later. Of a link it shows the words alone, so the address is written out. Of
+ *  what changed it has only the sentence before the points, so that the way to Crowler is not lost among them. */
 export const forCrowl = (l: List): List => ({
   ...l,
-  notes: `**Crowl is called Crowler now.** To your system that is another app, so this once Crowl cannot update itself, and says that the download arrived damaged. Quit Crowl, fetch Crowler from github.com/algoprog/crowler and open it. Your index, settings, keys and connections come along, and you can take Crowl off your computer.\n\n${l.notes}`,
+  notes: `${l.notes.split(/^- /m)[0]!.trim()}\n\n**Fetch Crowler by hand, this once.** That is what Crowl is called now, and to your system it is another app. So Crowl cannot update itself, and says that the download arrived damaged. Quit Crowl, fetch Crowler from github.com/algoprog/crowler and open it. Your index, settings, keys and connections come along, and you can take Crowl off your computer.`.trim(),
   files: l.files.map(f => ({ name: f.name, size: 0, sha256: '' })),
 })
 
