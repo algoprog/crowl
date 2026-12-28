@@ -10,10 +10,10 @@ use rayon::prelude::*;
 use serde_json::Value;
 use tantivy::columnar::Column;
 use tantivy::fastfield::AliveBitSet;
-use tantivy::postings::{Postings, TermInfo};
+use tantivy::postings::{BlockSegmentPostings, Postings, TermInfo};
 use tantivy::schema::IndexRecordOption;
 use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
-use tantivy::{DocId, DocSet, InvertedIndexReader, TERMINATED};
+use tantivy::{DocId, DocSet, InvertedIndexReader};
 
 use crate::facts::day;
 use crate::items::Items;
@@ -265,6 +265,36 @@ impl Named {
     }
 }
 
+/// How many of these come before the first for which `is` no longer holds. Soon seen where they are few.
+fn passed<T>(all: &[T], is: impl Fn(&T) -> bool) -> usize {
+    let (mut from, mut step) = (0, 1);
+    while all.get(from + step - 1).is_some_and(&is) {
+        from += step;
+        step *= 2;
+    }
+    from + all[from..all.len().min(from + step - 1)].partition_point(is)
+}
+/// Adds those of these passages that a list names too.
+fn both(docs: &[DocId], mut list: BlockSegmentPostings, to: &mut Vec<DocId>) {
+    let mut i = 0;
+    while i < docs.len() {
+        let at = list.seek(docs[i]);
+        let here = &list.docs()[at.min(list.block_len())..];
+        let Some(last) = here.last() else { return };
+        // a few are looked for one by one. For many both are gone through, without a guess which of them goes on
+        let many = passed(&docs[i..], |d| d <= last);
+        let (until, mut j) = (i + if many < 8 { 1 } else { many }, 0);
+        while i < until {
+            let (a, b) = (docs[i], here[j]);
+            if a == b {
+                to.push(a);
+            }
+            i += (a <= b) as usize;
+            j += (b <= a) as usize;
+        }
+    }
+}
+
 impl Way {
     /// Where the lists of its marks are, with the place of each. None: one of them is nowhere.
     fn lists(&self, marks: &InvertedIndexReader) -> Result<Option<Vec<(u32, Vec<TermInfo>)>>> {
@@ -307,34 +337,55 @@ impl Way {
             }
             return Ok(());
         }
-        // from the rarest on: the passages, and where in them the first mark would stand
+        // the passages that have all of the marks, from the rarest on: that is quickly seen. Where the marks stand takes
+        // longer to read, and is only asked of these
         lists.sort_by_key(|(_, l)| l.iter().map(|l| l.doc_freq as u64).sum::<u64>());
+        let mut docs: Option<Vec<DocId>> = None;
+        for (_, lists) in &lists {
+            let mut here = vec![];
+            for l in lists {
+                let mut blocks = marks.read_block_postings_from_terminfo(l, IndexRecordOption::Basic)?;
+                match &docs {
+                    Some(docs) => both(docs, blocks, &mut here),
+                    None => {
+                        while !blocks.docs().is_empty() {
+                            here.extend_from_slice(blocks.docs());
+                            blocks.advance();
+                        }
+                    }
+                }
+            }
+            if lists.len() > 1 {
+                here.sort_unstable();
+                here.dedup();
+            }
+            docs = Some(here);
+        }
+        let docs = docs.unwrap_or_default();
+        // where in them the first mark would stand
         let mut fits: Vec<(DocId, u32)> = vec![];
         let mut places = vec![];
         for (n, (at, lists)) in lists.iter().enumerate() {
             let mut stay = vec![false; fits.len()];
             for l in lists {
                 let mut p = marks.read_postings_from_terminfo(l, IndexRecordOption::WithFreqsAndPositions)?;
-                if n == 0 {
-                    while p.doc() != TERMINATED {
-                        p.positions(&mut places);
-                        fits.extend(places.iter().filter_map(|x| Some((p.doc(), x.checked_sub(*at)?))));
-                        p.advance();
-                    }
-                    continue;
-                }
-                let mut i = 0;
-                while i < fits.len() {
-                    let doc = fits[i].0;
+                let (mut i, mut f) = (0, 0);
+                while let Some(doc) = docs.get(i).copied() {
                     let there = if p.doc() < doc { p.seek(doc) } else { p.doc() };
                     if there != doc {
-                        i += fits[i..].partition_point(|f| f.0 < there);
+                        i += passed(&docs[i..], |d| *d < there);
                         continue;
                     }
+                    i += 1;
                     p.positions(&mut places);
-                    while i < fits.len() && fits[i].0 == doc {
-                        stay[i] |= places.binary_search(&(fits[i].1 + at)).is_ok();
-                        i += 1;
+                    if n == 0 {
+                        fits.extend(places.iter().filter_map(|x| Some((doc, x.checked_sub(*at)?))));
+                        continue;
+                    }
+                    f += passed(&fits[f..], |x| x.0 < doc);
+                    while fits.get(f).is_some_and(|x| x.0 == doc) {
+                        stay[f] |= places.binary_search(&(fits[f].1 + at)).is_ok();
+                        f += 1;
                     }
                 }
             }

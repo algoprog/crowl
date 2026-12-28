@@ -560,6 +560,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::model::Kind;
     use crate::query;
+    use rand::{Rng, SeedableRng, rngs::StdRng};
 
     struct All;
     impl Lift for All {
@@ -780,6 +781,27 @@ pub(crate) mod tests {
         l.write(std::iter::once(Ok(&[(1, None)])), |_| String::new()).unwrap();
         put(&[file(2, "/Users/anna/Elsewhere/old.txt", "Ben Okafor")]);
         assert_eq!((places(&["documents"]), exts(&["txt"]), people(&["rossi"])), (vec![3], vec![2, 3], vec![]));
+    }
+
+    #[test]
+    fn names_of_several_words_are_found_where_they_stand_side_by_side() {
+        let mut rng = StdRng::seed_from_u64(11);
+        let words = ["an", "anna", "annabel", "ro", "rossi", "ross", "de", "la", "cruz", "ben"];
+        let mut name = |most: usize| (0..rng.random_range(1..=most)).map(|_| words[(rng.random_range(0f32..1.0).powi(2) * words.len() as f32) as usize]).collect::<Vec<_>>();
+        let all: Vec<Item> = (1..3000).map(|id| Item { people: vec![name(5).join(" "), name(2).join(" ")], ..item(id, Kind::Note, "Entry") }).collect();
+        let d = tempfile::tempdir().unwrap();
+        let (l, _) = Lexical::open(d.path()).unwrap();
+        for some in [&all[..2500], &all[2500..]] {
+            l.write(std::iter::once(Ok(&some.iter().map(|i| (i.id, Some((i.clone(), vec![])))).collect::<Vec<_>>())), |_| String::new()).unwrap();
+        }
+        for _ in 0..300 {
+            let wanted = name(4);
+            let (last, first) = wanted.split_last().unwrap();
+            let has = |n: &String| n.split(' ').collect::<Vec<_>>().windows(wanted.len()).any(|w| w[..first.len()] == *first && w[first.len()].starts_with(last));
+            let right: Vec<u32> = all.iter().filter(|i| i.people.iter().any(has)).map(|i| i.id).collect();
+            let found = l.passing(&Filter { people: vec![wanted.join(" ")], ..Default::default() }, None).unwrap().unwrap();
+            assert_eq!(found.0.iter().collect::<Vec<_>>(), right, "{wanted:?}");
+        }
     }
 
     #[test]
