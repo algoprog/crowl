@@ -272,6 +272,79 @@ fn collections_are_made_changed_and_removed() {
 }
 
 #[test]
+fn collections_lie_in_each_other_and_each_folder_is_one() {
+    let d = folder(json!({"look": {"folders_from": 2}}));
+    let (data, files) = (d.path().join("data"), d.path().join("files"));
+    for f in ["Code/ferry/a.md", "Code/ferry/b.md", "Code/ferry/deep/c.md", "Code/ferry, old/d.md", "Code/ferry, old/e.md", "Taxes/2025/one.md", "Taxes/2025/one.txt", "Taxes/2024/two.md", "Taxes/2024/private/three.md"] {
+        std::fs::create_dir_all(files.join(f).parent().unwrap()).unwrap();
+        std::fs::write(files.join(f), format!("The harbour of {f}.")).unwrap();
+    }
+    let e = Running::start(&data);
+    let settled = |e: &Running| e.get("/v1/sources")[0]["reading"] == false && e.get("/v1/status")["waiting"]["words"] == 0;
+    e.until("the files", |e| e.titles("harbour").len() == 10 && settled(e));
+    let find = |some: Value| -> Vec<String> {
+        let v = e.post("/v1/search", json!({"text": "harbour", "filter": {"collections": some}}));
+        let mut all: Vec<String> = v["results"].as_array().unwrap().iter().map(|h| h["item"]["title"].as_str().unwrap().into()).collect();
+        all.sort();
+        all
+    };
+
+    // each folder is one, by its path
+    let at = |f: &str| files.join(f).to_string_lossy().into_owned();
+    assert_eq!((find(json!([at("Code/ferry")])), find(json!([at("Code/ferry, old"), at("Taxes/2025")]))), (vec!["a.md".to_string(), "b.md".into(), "c.md".into()], vec!["d.md".to_string(), "e.md".into(), "one.md".into(), "one.txt".into()]));
+    let folders = |of: &str| -> Vec<String> {
+        let v = e.rt.block_on(async { e.web.get(reqwest::Url::parse_with_params(&format!("http://127.0.0.1:{}/v1/folders", e.port), [("in", of)]).unwrap()).bearer_auth(&e.token).send().await.unwrap().json::<Value>().await.unwrap() });
+        let root = std::fs::canonicalize(&files).unwrap();
+        v.as_array().unwrap().iter().map(|f| format!("{} {}{}", Path::new(f["path"].as_str().unwrap()).strip_prefix(root.to_str().unwrap().trim_start_matches(r"\\?\")).unwrap().to_str().unwrap().replace('\\', "/"), f["items"], if f["more"] == true { " …" } else { "" })).collect()
+    };
+    assert_eq!((folders(""), folders(&at("Code"))), (vec!["Code 8 …".to_string(), "Taxes 7 …".into()], vec!["Code/ferry 4".to_string(), "Code/ferry, old 2".into()]));
+    // what is like one of them, in one folder only
+    let own = e.post("/v1/search", json!({"text": "harbour ferry"}))["results"].as_array().unwrap().iter().find(|h| h["item"]["title"] == "a.md").unwrap()["item"]["id"].clone();
+    let mut like: Vec<String> = e.post("/v1/similar", json!({"id": own, "filter": {"collections": [at("Code/ferry, old")]}})).as_array().unwrap().iter().map(|h| h["item"]["title"].as_str().unwrap().into()).collect();
+    like.sort();
+    assert_eq!(like, ["d.md", "e.md"]);
+    let (s, v) = e.send("POST", "/v1/search", Some(json!({"text": "x", "filter": {"collections": [at("Nowhere")]}})));
+    assert!(s == 400 && v["error"].as_str().unwrap().starts_with("Crowler has nothing from “"), "{v}");
+    let (s, v) = e.send("POST", "/v1/ingest/plants", Some(json!({"items": [{"id": "1", "title": "Reed", "collections": [at("Code")]}]})));
+    assert!(s == 400 && v["error"].as_str().unwrap().contains("is a folder"), "{v}");
+
+    // one that others are parts of: what they do not say themselves they take from it
+    e.post("/v1/collections", json!({"name": "Taxes", "folders": [at("Taxes")], "only": ["*.md"], "skip": ["private/"], "apart": true}));
+    let y25 = e.post("/v1/collections", json!({"name": "2025", "part_of": "Taxes", "folders": [at("Taxes/2025")], "only": ["*.txt"]}));
+    assert!(y25["part_of"] == "taxes" && y25["path"] == "Taxes/2025", "{y25}");
+    assert_eq!(e.post("/v1/collections", json!({"name": "taxes/Old", "folders": [at("Taxes/2024")]}))["part_of"], "taxes");
+    e.post("/v1/collections", json!({"name": "Work"}));
+    e.until("the taxes", |e| find(json!(["taxes"])) == ["one.md", "one.txt", "two.md"] && settled(e));
+    assert_eq!((find(json!(["Taxes/2025"])), find(json!(["old"])), find(json!([])).len()), (vec!["one.txt".to_string()], vec!["two.md".to_string()], 7), "what is left out above is left out below, and what is apart is not among everything");
+    let list = || e.get("/v1/collections").as_array().unwrap().iter().map(|c| format!("{} {}", c["path"].as_str().unwrap(), c["items"])).collect::<Vec<_>>();
+    assert_eq!(list()[1..], ["Taxes 3", "Taxes/2025 1", "Taxes/Old 1", "Work 0"]);
+    // moved, nothing is read for it; it can be in none of its own parts
+    assert_eq!(e.send("PATCH", "/v1/collections/old", Some(json!({"part_of": "work", "only": ["two*"]}))).1["path"], "Work/Old");
+    let (s, v) = e.send("PATCH", "/v1/collections/taxes", Some(json!({"part_of": "2025"})));
+    assert!(s == 400 && v["error"] == "“Taxes” cannot be a part of itself.", "{v}");
+    assert_eq!((find(json!(["work"])), e.send("PATCH", "/v1/collections/old", Some(json!({"part_of": "everything"}))).1["path"].as_str()), (vec!["two.md".to_string()], Some("Old")));
+
+    // the same from the command line
+    let run = |args: &[&str]| {
+        let o = crowler(&data).args(["--data", data.to_str().unwrap()]).args(args).current_dir(files.join("Code/ferry")).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    };
+    let (ok, said) = run(&["collection", "Old", "--part-of", "Work", "--about", "Of long ago"]);
+    assert!(ok && said.starts_with("old "), "{said}");
+    let (_, said) = run(&["collections"]);
+    assert_eq!(said.lines().filter(|l| !l.starts_with("    ")).map(|l| &l[..l.find(char::is_alphanumeric).unwrap() + 3]).collect::<Vec<_>>(), ["eve", "tax", "  202", "wor", "  old"], "{said}");
+    let (_, said) = run(&["search", "harbour", "--collection", "."]);
+    assert!(said.contains("c.md") && !said.contains("d.md"), "{said}");
+    let (_, said) = run(&["search", "harbour", "--collection", "Taxes/2025,Work"]);
+    assert!(said.contains("one.txt") && said.contains("two.md") && !said.contains("one.md"), "{said}");
+    let (ok, said) = run(&["folders", ".."]);
+    assert!(ok && said.lines().count() == 2 && said.lines().next().unwrap().trim_start().starts_with("4  ") && said.contains("ferry, old"), "{said}");
+    // removed: its parts stay
+    assert!(run(&["collection", "Work", "--remove"]).0);
+    assert_eq!(list().len(), 4);
+}
+
+#[test]
 fn goes_on_at_once_after_a_pause() {
     let d = folder(json!({}));
     let e = Running::start(&d.path().join("data"));
@@ -762,13 +835,28 @@ fn assistants_keep_to_collections_and_make_them_when_they_may() {
     assert!(call("read", json!({"id": found})).0.contains("free on Friday"), "what is kept apart is read when it was found");
     assert!(call("sources", json!({})).0.contains("Collections: notes."));
 
+    // a folder is a collection too, as far as it is open to them
+    e.send("PATCH", "/v1/settings", Some(json!({"look": {"folders_from": 1}})));
+    let (t, _) = call("collections", json!({}));
+    assert!(t.contains("Each folder is a collection too") && !t.contains("Private"), "{t}");
+    assert!(call("search", json!({"query": "berth", "collections": ["~/Notes"]})).0.contains("> berth.md\n"));
+    let (t, wrong) = call("search", json!({"query": "berth", "collections": "~/Private"}));
+    assert!(!wrong && t.contains("Nothing found") && t.contains("a collection closed"), "{t}");
+    assert!(call("search", json!({"query": "berth", "collections": ["~/Nowhere"]})).0.contains("Crowler has nothing from “~"));
+
     // nor may they reach what is not for them, or take back what the user decided
+    std::fs::create_dir_all(home.join("Notes/drafts")).unwrap();
+    e.send("PATCH", "/v1/collections/notes", Some(json!({"skip": ["drafts/"]})));
     for (with, why) in [
         (json!({"name": "A", "folders": ["~"]}), "can only be added by the user"),
         (json!({"name": "A", "folders": ["~/.secret"]}), "can only be added by the user"),
         (json!({"name": "A", "folders": [d.path().join("files")]}), "can only be added by the user"),
         (json!({"name": "A", "folders": ["~/Nowhere"]}), "There is no folder ~/Nowhere"),
-        (json!({"name": "Notes", "settings": {"files": {"hidden": true}}}), "Only the user can have hidden files read"),
+        (json!({"name": "Notes", "settings": {"files": {"hidden": true}}}), "only the user can have them read"),
+        (json!({"name": "Notes", "settings": {"files": {"gitignore": false}}}), "a .gitignore leaves out"),
+        (json!({"name": "Notes", "part_of": "Private"}), "There is no collection “Private” that it could be a part of."),
+        (json!({"name": "Private/Mine"}), "There is no collection “Private” that it could be a part of."),
+        (json!({"name": "Drafts", "folders": ["~/Notes/drafts"]}), "The user leaves the folder ~/Notes/drafts out"),
         (json!({"name": "Private", "assistants": true}), "Only the user decides"),
         (json!({"name": "Private", "about": "mine"}), "Take another name"),
         (json!({"name": "everything", "skip": ["*"]}), "Only the user can change what is in everything"),
@@ -779,6 +867,8 @@ fn assistants_keep_to_collections_and_make_them_when_they_may() {
         assert!(wrong && t.contains(why), "{with}: {t}");
     }
     assert!(call("remove_collection", json!({"name": "Private"})).0.contains("There is no collection “Private”"));
+    let (t, wrong) = call("set_collection", json!({"name": "Notes", "skip": ["*.old", "drafts/"]}));
+    assert!(!wrong && t.contains("\"skip\":[\"drafts/\",\"*.old\"]"), "what the user leaves out stays so: {t}");
     assert!(!call("remove_collection", json!({"name": "Notes"})).1);
     assert!(e.get("/v1/collections").as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).eq(["everything", "private"]));
     assert!(e.get("/v1/settings")["sites"].as_array().unwrap().is_empty());

@@ -7,12 +7,13 @@
 
 mod add;
 mod common;
+mod folders;
 mod gone;
 mod grow;
 mod marks;
 mod tops;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -42,7 +43,7 @@ use crate::words::{CrowlerTokenizer, Words};
 const TOKENS: &str = "crowler";
 const MARKS: &str = "marks";
 /// Changes when what goes into the index does: an index of another making is made again.
-pub const MAKING: &str = "5";
+pub const MAKING: &str = "6";
 /// The file that says of which making it is.
 const MADE: &str = "making";
 /// The file with the common words.
@@ -331,8 +332,20 @@ impl Lexical {
 
     /// The items that pass what a filter says of people, places, categories, endings and `extra`; with `known`, also what
     /// it says of the rest where that leaves few. Among them may be some that a date leaves out. None: this tells nothing.
-    pub fn passing(&self, f: &Filter, known: Option<&Known>) -> Result<Option<Passing>> {
-        self.ready().passing(f, known)
+    /// Folders are named as `collections::folder` does it, and what is below them is in them too.
+    pub fn passing(&self, f: &Filter, within: &[String], known: Option<&Known>) -> Result<Option<Passing>> {
+        self.ready().passing(f, within, known)
+    }
+    pub fn has_folder(&self, folder: &str) -> bool {
+        self.ready().has_folder(folder)
+    }
+    /// The folders right in this one (nothing: the outermost), with about how much is in each.
+    pub fn folders(&self, of: &str) -> Result<BTreeMap<String, u64>> {
+        self.ready().folders(of)
+    }
+    /// How many things in a folder and below it there are of which `may` says yes.
+    pub fn in_folder(&self, folder: &str, may: &(dyn Fn(u32) -> bool + Sync)) -> Result<usize> {
+        self.ready().in_folder(folder, may)
     }
     /// The passages at these places, each with its item. None: the index is another by now.
     pub fn at(&self, places: &[Place]) -> Option<Vec<(u32, u64)>> {
@@ -754,7 +767,7 @@ pub(crate) mod tests {
         // in two parts
         put(&all[..3]);
         put(&all[3..]);
-        let having = |f: Filter| l.passing(&f, None).unwrap().map(|p| p.0.iter().collect::<Vec<_>>());
+        let having = |f: Filter| l.passing(&f, &[], None).unwrap().map(|p| p.0.iter().collect::<Vec<_>>());
         let v = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let places = |s: &[&str]| having(Filter { places: v(s), ..Default::default() }).unwrap();
         let people = |s: &[&str]| having(Filter { people: v(s), ..Default::default() }).unwrap();
@@ -812,7 +825,7 @@ pub(crate) mod tests {
             let (last, first) = wanted.split_last().unwrap();
             let has = |n: &String| n.split(' ').collect::<Vec<_>>().windows(wanted.len()).any(|w| w[..first.len()] == *first && w[first.len()].starts_with(last));
             let right: Vec<u32> = all.iter().filter(|i| i.people.iter().any(has)).map(|i| i.id).collect();
-            let found = l.passing(&Filter { people: vec![wanted.join(" ")], ..Default::default() }, None).unwrap().unwrap();
+            let found = l.passing(&Filter { people: vec![wanted.join(" ")], ..Default::default() }, &[], None).unwrap().unwrap();
             assert_eq!(found.0.iter().collect::<Vec<_>>(), right, "{wanted:?}");
         }
     }

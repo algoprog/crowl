@@ -11,7 +11,8 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail, ensure};
 use base64::Engine as _;
 use crowler_core::chunk::OVERVIEW;
-use crowler_core::collections::EVERYTHING;
+use crowler_core::collections::{EVERYTHING, PART, is_folder, shown};
+use crowler_core::config::{Config, Site};
 use crowler_core::index::{Hit, Request};
 use crowler_core::query::Filter;
 use crowler_core::rank::in_one_line;
@@ -195,7 +196,8 @@ pub fn hook(e: &Arc<Engine>, id: &str, on: bool) -> Result<()> {
 pub fn answer(e: &Arc<Engine>, c: Call) -> Value {
     let config = e.ix.config();
     let settings = &config.assistants;
-    let closed = Closed { groups: settings.closed(), collections: config.collections.iter().filter(|c| !c.assistants).map(|c| c.id.clone()).collect() };
+    // (what is closed has its parts closed with it)
+    let closed = Closed { groups: settings.closed(), collections: config.with_parts(|id| config.collection(id).is_some_and(|c| !c.assistants)) };
     let r = if settings.on { told(e, &c, &closed) } else { Err(anyhow!(CLOSED)) };
     let (content, wrong, what, found) = match r {
         Ok(t) => (t.content, false, t.what, t.found),
@@ -276,7 +278,7 @@ fn about(out: &mut String, i: &Item) {
 fn search(e: &Engine, a: Search, closed: &Closed) -> Result<Told> {
     let query = a.query.trim();
     let limit = a.limit.unwrap_or(10).clamp(1, 50) as usize;
-    let filter = Filter { kinds: a.kinds, ..closed.filter(e.ix.config().collections_called(&a.collections, &closed.collections)?) };
+    let filter = Filter { kinds: a.kinds, ..closed.filter(e.ix.called(&a.collections, &closed.collections)?) };
     ensure!(a.like.is_none() || query.is_empty(), "Give either `query` or `like`, not both.");
     let mut notes: Vec<String> = vec![];
     let (hits, all, what) = match a.like {
@@ -515,7 +517,7 @@ fn sources(e: &Engine, closed: &Closed) -> Result<Told> {
     let c = e.ix.config();
     let of: Vec<&str> = c.collections.iter().map(|c| c.id.as_str()).filter(|id| !closed.collections.iter().any(|c| c == id)).collect();
     if !of.is_empty() {
-        out.push_str(&format!("Collections: {}. A search can keep to some of them; `collections` says what is in each.\n", of.join(", ")));
+        out.push_str(&format!("Collections: {}. A search can keep to some of them, or to a folder; `collections` says what is in each.\n", of.join(", ")));
     }
     if !closed.groups.is_empty() {
         out.push_str(&format!("The user keeps {} closed to assistants. They can open them in Crowler's settings, under AI assistants.\n", tabs(&closed.groups)));
@@ -549,17 +551,31 @@ fn one_collection(e: &Engine, id: &str, closed: &Closed) -> Result<String> {
     for k in ["id", "items", "kinds", "reading", "assistants"] {
         short.remove(k);
     }
+    // the way to it is the same as its name, unless it is a part of another
+    if short.get("path") == short.get("name") {
+        short.remove("path");
+    }
     // the names and places are the user's own words
     quote(&mut out, &Value::Object(short).to_string());
     Ok(out)
 }
 fn all_collections(e: &Engine, closed: &Closed) -> Result<Told> {
+    /// So many folders are named: those with most in them.
+    const FOLDERS: usize = 24;
     let c = e.ix.config();
-    let mut out = String::from("What Crowler keeps, by collections. A thing can be in several, and is in “everything” unless its collection is kept `apart`. Name them in `collections` of a search.\n");
-    for id in std::iter::once(EVERYTHING).chain(c.collections.iter().map(|c| c.id.as_str()).filter(|id| !closed.collections.iter().any(|c| c == id))) {
+    let mut out = String::from("What Crowler keeps, by collections. A thing can be in several, and is in “everything” unless its collection is kept `apart`. One can be `part_of` another: who looks in that one looks in its parts too. Name them in `collections` of a search.\n");
+    for id in std::iter::once(EVERYTHING).chain(c.laid_out().iter().map(|(_, c)| c.id.as_str()).filter(|id| !closed.collections.iter().any(|c| c == id))) {
         out.push_str(&one_collection(e, id, closed)?);
     }
     out.push_str(&closed_collections(closed));
+    let least = c.look.folders_from as usize;
+    let folders = if least == 0 { vec![] } else { e.ix.largest_folders(&closed.filter(vec![]), least, FOLDERS)? };
+    if !folders.is_empty() {
+        out.push_str("Each folder is a collection too, by its path. Those with most in them:\n");
+        for f in &folders {
+            quote(&mut out, &format!("{}: {} things", in_one_line(&shown(&f.path)), f.items));
+        }
+    }
     out.push_str(if c.assistants.collections { "You may make and change them with set_collection.\n" } else { "Only the user can change them, until they let assistants do it in Crowler's settings, under AI assistants.\n" });
     Ok(Told::text(out, String::new(), None))
 }
@@ -579,16 +595,26 @@ fn set_collection(e: &Arc<Engine>, mut with: Value, closed: &Closed) -> Result<T
         }
     }
     collections::check_for_assistant(&with)?;
-    let sites = |new: &[crowler_core::config::Site]| collections::check_websites(e, new);
+    let may = |before: &Config, now: &Config, new: &[Site]| collections::check_change(e, before, now, new);
+    let known = |name: &str| c.collection_called(name).is_none_or(|c| !closed.collections.contains(&c.id));
+    let up = [with["part_of"].as_str().unwrap_or_default(), name.rsplit_once(PART).map_or("", |n| n.0)];
+    if let Some(up) = up.iter().find(|up| !known(up)) {
+        bail!("There is no collection “{up}” that it could be a part of.");
+    }
     let there = c.collection_called(&name);
     ensure!(there.is_none_or(|c| !closed.collections.contains(&c.id)), "There is a collection of this name that the user keeps closed to assistants. Take another name.");
     let (id, done) = match there {
         Some(c) => {
             with.as_object_mut().map(|w| w.remove("name"));
-            collections::change(e, &c.id, with, sites)?;
+            // what was left out stays so
+            if let Some(more) = with.get("skip").and_then(Value::as_array) {
+                let new = more.iter().filter(|m| !c.skip.iter().any(|s| *m == s));
+                with["skip"] = c.skip.iter().map(|s| json!(s)).chain(new.cloned()).collect();
+            }
+            collections::change(e, &c.id, with, &may)?;
             (c.id.clone(), "Changed")
         }
-        None => (collections::add(e, with, sites)?, "Made"),
+        None => (collections::add(e, with, &may)?, "Made"),
     };
     let mut out = format!("{done}. What is new in it is read in the background, and can be found within a moment for a few files, after minutes for thousands.\n");
     out.push_str(&one_collection(e, &id, closed)?);
@@ -599,7 +625,8 @@ fn remove_collection(e: &Arc<Engine>, a: Removed, closed: &Closed) -> Result<Tol
     ensure!(c.assistants.collections, NOT_COLLECTIONS);
     let id = c.collections_called(&[a.name], &closed.collections)?.remove(0);
     ensure!(id != EVERYTHING, "“everything” cannot be removed: it is all that Crowler keeps.");
-    collections::remove(e, &id)?;
+    ensure!(!is_folder(&id), "A folder is a collection by itself and cannot be removed.");
+    collections::remove(e, &id, &|before, now, new| collections::check_change(e, before, now, new))?;
     Ok(Told::text(format!("The collection {id} is removed. No file was touched, and what was in it stays in everything, but for files in folders that were read for it alone.\n"), id, None))
 }
 

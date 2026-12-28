@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crowler_core::config::{self, AppSource, Config, Files, Indexing};
+use crowler_core::config::{self, AppSource, Config, Files, Indexing, real};
 use crowler_core::source::{Access, Done, Reader, Sink};
 use crowler_core::{Found, Kind, Media, Millis, Part};
 use ignore::Match;
@@ -262,14 +262,6 @@ const LISTED: usize = if cfg!(test) { 10 } else { 1 << 18 };
 /// Not the version the walk sees: what stood in the way may be gone the next time, and the file still the same.
 const AGAIN: &str = "-again";
 
-/// The one path to a file or folder that is there, without links. Windows writes it in a form that no program shows and
-/// few open ("\\?\C:\x", "\\?\UNC\server\x"): here it is as people know it.
-fn real(p: &Path) -> Option<PathBuf> {
-    let p = p.canonicalize().ok()?;
-    let usual = p.to_str().and_then(|s| s.strip_prefix(r"\\?\")).map(|s| s.strip_prefix(r"UNC\").map_or(s.into(), |s| format!(r"\\{s}")));
-    Some(usual.map_or(p, PathBuf::from))
-}
-
 /// How what lies in a folder that cannot be opened now may be known: by the way to it that somebody typed, or by the one
 /// path that it had when it could be. That may lead over a link to a disk that is not plugged in.
 fn known_as(folder: &Path) -> Vec<String> {
@@ -336,8 +328,8 @@ impl FilesReader {
     pub fn of(c: Config, tools: Arc<Tools>) -> FilesReader {
         let own = |x: &config::Collection| {
             let mut files = c.with_own(|o| o.id == x.id).map_or_else(|| c.files.clone(), |c| c.files);
-            files.skip.extend(x.skip.iter().cloned());
-            Area::new(Some(x.id.clone()), files, &x.folders, &x.only)
+            files.skip.extend(c.skip_of(x));
+            Area::new(Some(x.id.clone()), files, c.folders_of(x), c.only_of(x))
         };
         let mut areas: Vec<Area> = c.collections.iter().map(own).collect();
         areas.push(Area::new(None, c.files.clone(), &c.files.folders, &[]));
@@ -470,6 +462,13 @@ impl FilesReader {
         let here = if here.is_empty() { here } else { self.rules_in(dir, here) };
         known.insert(dir.into(), here.clone());
         here
+    }
+
+    /// Whether somebody who reads a folder above this one leaves this one out.
+    pub fn leaves_out(&self, dir: &Path) -> bool {
+        let dir = real(dir).unwrap_or(dir.into());
+        let here = self.into(&dir, &mut HashMap::new());
+        self.areas.iter().enumerate().any(|(n, a)| a.roots.iter().any(|r| dir.starts_with(&r.at)) && here.iter().all(|r| r.area as usize != n))
     }
 
     /// Changes with the file, and with the settings that change what is read of it.

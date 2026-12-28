@@ -158,6 +158,58 @@ test('a collection is made, filled, looked in alone, and removed', async () => {
   await nothingWrong()
 })
 
+test('collections are parts of each other, and each folder can be looked in like one', async () => {
+  // a made-up project with folders in it
+  for (const [name, text] of [['boats/ferry/plan.txt', 'The keel is of oak.'], ['boats/ferry/old/plan.txt', 'The keel was of elm.'], ['boats/canoe.txt', 'No keel at all.'], ['sails/jib.txt', 'It has no keel.']] as const) { const p = join(c.at, 'files', name); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, text) }
+  await until('the plans', async () => (await c.find('keel')).length === 4)
+  const text = '/%/.test(document.querySelector(".in").innerText)', says = (words: string) => p.until(text.replace('%', words))
+  const list = '[...document.querySelectorAll(".within .over button:not(.twist)")].map(b => `${b.innerText.replace(/\\s+/g, " ")}@${parseInt(b.style.paddingLeft || b.parentElement.style.paddingLeft) || 0}`).join("|")'
+  await go('Collections')
+  for (const name of ['Harbour', 'Harbour/Boats', 'Sails']) { await fill(p, 'Name of a new collection', name); await press(p, 'Make it'); await says(`${name.split('/').at(-1)!}\\s+Nothing in it yet`) }
+  assert.deepEqual((kept().collections as unknown as { id: string; part_of: string }[]).map(x => [x.id, x.part_of]), [['harbour', ''], ['boats', 'harbour'], ['sails', '']])
+  for (const [id, folder] of [['boats', 'boats/ferry'], ['sails', 'sails']] as const) await c.api(`/v1/collections/${id}`, 'PATCH', { folders: [join(c.at, 'files', folder)] })
+  // (a folder in a folder is a thing in it, too)
+  await says('Harbour\\s+3 items')
+  // (each one opened as it was made: the last one is Sails)
+  await put(p, 'A part of', 'harbour')
+  await says('Harbour\\s+4 items')
+  assert.equal(await p.run('[...document.querySelectorAll(".part")].map(x => parseInt(x.style.paddingLeft)).join()'), '0,24,24')
+
+  // folders are offered by how much is in them, and one is unfolded where there is more
+  await fill(p, 'Folders are offered from so many things on', '2')
+  await c.type('keel', 'document.querySelectorAll(".left .row").length === 4 && document.querySelector(".within")')
+  await press(c.search, 'Everything', '.within')
+  await c.search.until(`/Folders/.test(document.querySelector('.within .over')?.innerText) && /Harbour 4@9.Boats 3@25.Sails 1@25.boats \\d+@0/.test(${list})`)
+  await press(c.search, 'Folders in boats')
+  await c.search.until(`/boats \\d+@0.ferry \\d+@16/.test(${list})`)
+  await press(c.search, 'ferry', '.within .over')
+  await c.search.until('document.querySelectorAll(".left .row").length === 2 && /ferry/.test(document.querySelector(".within button").innerText)')
+  await press(c.search, 'ferry', '.within')
+  await press(c.search, 'Harbour', '.within .over')
+  await c.search.until('document.querySelectorAll(".left .row").length === 3')
+  assert.match(await c.search.run('document.querySelector(".prev .meta").innerText'), /In\s+Harbour › (Boats|Sails)/)
+  // with the keys: from one to its parts, and into the folder of what was found
+  await c.search.key('e', [MOD])
+  await c.search.until('document.querySelectorAll(".left .row").length === 2 && /Boats/.test(document.querySelector(".within button").innerText)')
+  await c.type('elm', 'document.querySelectorAll(".left .row").length === 1')
+  await c.search.key('e', [MOD, 'Shift'])
+  await c.type('keel', 'document.querySelectorAll(".left .row").length === 1 && /old/.test(document.querySelector(".within button").innerText)')
+  await c.search.key('e', [MOD])
+  await c.search.until('document.querySelectorAll(".left .row").length === 4 && /Everything/.test(document.querySelector(".within button").innerText)')
+
+  await press(p, 'Remove the collection', '.part:last-child')
+  await press(p, 'Remove “Sails”?')
+  await c.api('/v1/collections/harbour', 'DELETE')
+  await says('Boats\\s+3 items')
+  assert.deepEqual((kept().collections as unknown as { id: string; part_of: string }[]).map(x => [x.id, x.part_of]), [['boats', '']], 'the parts of one that is gone stay')
+  await c.api('/v1/collections/boats', 'DELETE')
+  await c.api('/v1/settings', 'PATCH', { look: { folders_from: null } })
+  for (const folder of ['boats', 'sails']) rmSync(join(c.at, 'files', folder), { recursive: true })
+  await until('the plans to be gone', async () => !(await c.find('keel')).length)
+  await c.type('')
+  await nothingWrong()
+})
+
 test('the whole home folder is one click', async () => {
   // a made-up one: never that of the person who runs this
   const home = mkdtempSync(join(tmpdir(), 'crowler-home-'))
@@ -166,7 +218,8 @@ test('the whole home folder is one click', async () => {
   try {
     const p = await c.settings('files')
     await press(p, 'My whole home folder')
-    await until('what is in it', async () => (await c.find('oars')).length > 0)
+    // (before it is read the word may be taken for one in the name of the test's own folder)
+    await until('what is in it', async () => (await c.find('oars')).some(h => h.item.title === 'oars.txt'))
     await p.until('/My home folder/.test(document.querySelector(".in").innerText) && ![...document.querySelectorAll("button")].some(b => b.innerText.trim() === "My whole home folder")')
     assert.deepEqual((await c.find('oars')).map(h => h.item.title), ['oars.txt'])
     await press(p, 'Take out ~')

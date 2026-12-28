@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Hit } from '@shared/types'
 import { app, config, mac, post, set, trouble } from '../lib/app'
+import { folderOf } from '../lib/collections'
 import { type Does, isFile, keyOf, keys } from '../lib/say'
 import { Over } from '../parts/bits'
 import { Glyph } from '../parts/glyphs'
@@ -8,7 +9,7 @@ import { Glyph } from '../parts/glyphs'
 export interface Act { id: string; name: string; glyph: Glyph; key?: string; run: () => void }
 
 /** Everything that can be done with a result. */
-export function actsFor(h: Hit, words: string, go: { ask: (only: number) => void; similar: (h: Hit) => void; changed: () => void; say: (t: string) => void }): Act[] {
+export function actsFor(h: Hit, words: string, go: { ask: (only: number) => void; similar: (h: Hit) => void; inside: (folder: string) => void; changed: () => void; say: (t: string) => void }): Act[] {
   const i = h.item, file = isFile(i), c = config.now
   const key = (d: Does) => keyOf(d)
   const does = async (p: Promise<string>, done?: string) => { try { const bad = await p; if (bad) go.say(bad); else if (done) go.say(done) } catch (e) { trouble(e) } }
@@ -18,6 +19,7 @@ export function actsFor(h: Hit, words: string, go: { ask: (only: number) => void
     file && mac && { id: 'look', name: 'Quick look', glyph: 'look', key: key('look'), run: () => void does(app.open(i.id, 'look', words)) },
     { id: 'ask', name: 'Ask about this', glyph: 'ask', run: () => go.ask(i.id) },
     { id: 'similar', name: 'Find similar', glyph: 'search', key: key('similar'), run: () => go.similar(h) },
+    file && i.kind !== 'app' && { id: 'inside', name: i.kind === 'folder' ? 'Look in this folder' : 'Look in its folder', glyph: 'stack', key: key('inside'), run: () => go.inside(i.kind === 'folder' ? i.open : folderOf(i.open)) },
     typeof i.extra.resume === 'string' && { id: 'resume', name: 'Copy the command that goes on with it', glyph: 'session', run: () => void does(app.copy(String(i.extra.resume)).then(() => ''), 'Copied. Paste it in a terminal.') },
     !!i.open && { id: 'copy', name: file ? 'Copy path' : 'Copy link', glyph: 'copy', key: key('copy'), run: () => void does(app.copy(i.open).then(() => ''), 'Copied') },
     (i.kind === 'image' || h.picture) && { id: 'copypic', name: 'Copy picture', glyph: 'image', run: () => void does(app.copyPicture(i.id, h.picture ? h.chunk : 0), 'Copied') },

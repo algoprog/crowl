@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { Collected, Group, Hit, Remark, Source, Told } from '@shared/types'
-import { api, app, away, config, engine, get, settled, status, trouble, troubles, update, useLook, useTold, wrong } from '../lib/app'
-import { type Does, GROUPS, day, is, isFile, keyOf, keys, many, pressed, readying } from '../lib/say'
+import type { Collected, Folder, Group, Hit, Remark, Source, Told } from '@shared/types'
+import { api, app, away, config, engine, get, post, settled, status, trouble, troubles, update, useLook, useTold, wrong } from '../lib/app'
+import { EVERYTHING, calledShort, isFolder, laidOut } from '../lib/collections'
+import { type Does, GROUPS, day, is, isFile, keyOf, keys, many, named, pressed, readying } from '../lib/say'
 import { Icon, Over } from '../parts/bits'
 import { Eyes, Glyph } from '../parts/glyphs'
 import { type Act, ActMenu, actsFor } from './Actions'
@@ -32,8 +33,9 @@ export function Search() {
   const [note, setNote] = useState('')
   const [sieve, setSieve] = useState<Sieve>(OPEN)
   // one that was removed meanwhile is looked in no more
-  const collections = c?.collections ?? NONE, within = useMemo(() => chosen.filter(id => collections.some(x => x.id === id)), [chosen, collections])
-  const inIt = within.map(id => collections.find(x => x.id === id)!.name).join(', ')
+  const collections = c?.collections ?? NONE, within = useMemo(() => chosen.filter(id => isFolder(id) || collections.some(x => x.id === id)), [chosen, collections])
+  const inIt = within.map(id => calledShort(collections, id)).join(', ')
+  const folders = useFolders()
   const field = useRef<HTMLInputElement>(null)
   const shape = useRef<number[][]>([])
   const talk = useTalk()
@@ -99,10 +101,11 @@ export function Search() {
     return s ? { name: s.name || s.key, url: s.url.replaceAll('{q}', encodeURIComponent(m[2]!)), q: m[2]! } : null
   }, [text, c])
   const similar = useCallback(async (h: Hit) => {
-    try { const got = await get<Hit[]>(`/v1/item/${h.item.id}/similar?collection=${encodeURIComponent(within.join(','))}`); setLike({ hit: h, hits: got }); setText(''); setTab(null); setPicture(null) } catch (e) { trouble(e) }
+    try { const got = await post<Hit[]>('/v1/similar', { id: h.item.id, filter: { collections: within } }); setLike({ hit: h, hits: got }); setText(''); setTab(null); setPicture(null) } catch (e) { trouble(e) }
   }, [within])
+  const inside = useCallback((folder: string) => { setChosen([folder]); setLike(null); field.current?.focus() }, [])
   const askAbout = useCallback((only: number) => { const h = hits.find(x => x.item.id === only) ?? null; talk.clear(); setAbout(h); setText(''); setMode('ask'); field.current?.focus() }, [hits, talk])
-  const list: Act[] = useMemo(() => (hit ? actsFor(hit, text, { ask: askAbout, similar, changed: () => setNote(hit.item.pinned ? 'Unpinned' : 'Pinned'), say: setNote }) : []), [hit, text, askAbout, similar])
+  const list: Act[] = useMemo(() => (hit ? actsFor(hit, text, { ask: askAbout, similar, inside, changed: () => setNote(hit.item.pinned ? 'Unpinned' : 'Pinned'), say: setNote }) : []), [hit, text, askAbout, similar, inside])
   const open = useCallback((id: number, how: 'open' | 'folder' = 'open') => { app.open(id, how, text).then(bad => { if (bad) setNote(bad) }, trouble) }, [text])
 
   const ask = useCallback((q: string) => {
@@ -132,8 +135,8 @@ export function Search() {
     if (e.nativeEvent.isComposing) return
     const does = (d: Does, f: () => void) => { if (!is(e, d)) return false; e.preventDefault(); f(); return true }
     if (does('settings', () => void app.settings()) || does('wall', () => setMode(mode === 'wall' ? 'find' : 'wall'))) return
-    // everything, then one collection after the other
-    if (collections.length && does('collection', () => { const all = ['', ...collections.map(x => x.id)], next = all[(all.indexOf(within.at(-1) ?? '') + 1) % all.length]; setChosen(next ? [next] : []) })) return
+    // everything, then one collection after the other, as they are listed
+    if (collections.length && does('collection', () => { const all = ['', ...laidOut(collections).map(x => x[1].id)], next = all[(all.indexOf(within.at(-1) ?? '') + 1) % all.length]; setChosen(next ? [next] : []) })) return
     if (does('close', () => {
       if (acts) setActs(null)
       else if (mode === 'ask' && talk.turns.at(-1)?.done === false) talk.halt()
@@ -192,7 +195,7 @@ export function Search() {
               {(tabs.length ? tabs : tab ? [tab] : []).map(g => <button type="button" role="tab" key={g} aria-selected={tab === g} className={tab === g ? 'on' : ''} onClick={() => setTab(tab === g ? null : g)}>{GROUPS[g]}<em>{found.groups.find(x => x[0] === g)?.[1] ?? 0}</em></button>)}
             </div>
             <Remarks of={found.answer?.understood.remarks ?? []} guessed={found.answer?.understood.guessed ?? []} />
-            {collections.length > 0 && <Within name={inIt} now={within} set={setChosen} />}
+            {(collections.length > 0 || folders.length > 0 || inIt) && <Within name={inIt} now={within} set={setChosen} outermost={folders} />}
             <Narrow time={time} setTime={setTime} source={source} setSource={setSource} />
           </div>
           {hits.length || web ? (
@@ -211,7 +214,7 @@ export function Search() {
                 </Preview>
               ) : <div className="prev" />)}
             </div>
-          ) : like ? <Alone title={like.hit.item.title} back={() => setLike(null)} /> : found.answer || found.error ? <Nothing text={text} error={found.error} narrowed={!!(tab || time || source || inIt)} widen={() => { setTab(null); setTime(null); setSource(null); setChosen([]) }} ask={() => ask(text)} /> : <div className="cols" />}
+          ) : like ? <Alone title={like.hit.item.title} back={() => setLike(null)} /> : found.answer || found.error ? <Nothing text={text} error={found.error} within={within.length === 1 ? inIt : ''} narrowed={!!(tab || time || source || inIt)} widen={() => { setTab(null); setTime(null); setSource(null); setChosen([]) }} ask={() => ask(text)} /> : <div className="cols" />}
         </>
       )}
       {mode === 'ask' && <AskView turns={talk.turns} ask={ask} halt={talk.halt} />}
@@ -233,29 +236,56 @@ function Remarks({ of, guessed }: { of: Remark[]; guessed: [string, string][] })
   )
 }
 
-/** Which collections are looked in. It is not there before the user has made one. */
-function Within({ name, now, set }: { name: string; now: string[]; set: (ids: string[]) => void }) {
+const foldersIn = (path = '') => get<Folder[]>(`/v1/folders${path && `?in=${encodeURIComponent(path)}`}`)
+/** The outermost folders that are offered like collections, as they were when the window came up. */
+function useFolders(): Folder[] {
+  const [some, setSome] = useState<Folder[]>(NONE)
+  const look = useCallback(() => void foldersIn().then(setSome, () => {}), [])
+  useEffect(look, [look])
+  useTold(useCallback((t: Told) => { if (t.what === 'shown' || t.what === 'settings') look() }, [look]))
+  return some
+}
+
+/** Which collections and folders are looked in. It is not there while there is none. */
+function Within({ name, now, set, outermost }: { name: string; now: string[]; set: (ids: string[]) => void; outermost: Folder[] }) {
   const [open, setOpen] = useState(false)
   const [all, setAll] = useState<Collected[]>([])
-  useEffect(() => { if (open) get<Collected[]>('/v1/collections').then(setAll, trouble) }, [open])
+  const [folders, setFolders] = useState(outermost)
+  useEffect(() => { if (open) { get<Collected[]>('/v1/collections').then(setAll, trouble); foldersIn().then(setFolders, trouble) } }, [open])
+  const is = (id: string) => (id === EVERYTHING ? !now.length : now.includes(id))
   const pick = (id: string, more: boolean) => {
-    if (id === 'everything') set([])
+    if (id === EVERYTHING) set([])
     else set(!more ? [id] : now.includes(id) ? now.filter(x => x !== id) : [...now, id])
     if (!more) setOpen(false)
   }
   return (
     <div className="narrow within">
-      <button type="button" data-over className={name ? 'set' : ''} aria-expanded={open} title={`Where to look (${keys(keyOf('collection'))} for the next)`} onClick={() => setOpen(!open)}><Glyph of="stack" size={15} /><span>{name || 'Everything'}</span><Glyph of="down" size={14} /></button>
+      <button type="button" data-over className={name ? 'set' : ''} aria-expanded={open} title={now.length === 1 && isFolder(now[0]!) ? now[0] : `Where to look (${keys(keyOf('collection'))} for the next collection)`} onClick={() => setOpen(!open)}><Glyph of={now.length === 1 && isFolder(now[0]!) ? 'folder' : 'stack'} size={15} /><span>{name || 'Everything'}</span><Glyph of="down" size={14} /></button>
       {open && (
         <Over onClose={() => setOpen(false)} className="narrower">
           <div>
             <h4>Look in</h4>
-            {all.map(x => <button type="button" key={x.id} aria-pressed={x.id === 'everything' ? !now.length : now.includes(x.id)} className={(x.id === 'everything' ? !now.length : now.includes(x.id)) ? 'on' : ''} title={x.about || undefined} onClick={e => pick(x.id, e.metaKey || e.ctrlKey)}><span>{x.name}</span><em>{x.items.toLocaleString()}</em></button>)}
-            {all.length > 2 && <p>{keys('Mod')} and a click: several at once</p>}
+            {laidOut(all).map(([depth, x]) => <button type="button" key={x.id} aria-pressed={is(x.id)} className={is(x.id) ? 'on' : ''} style={{ paddingLeft: 9 + 16 * depth }} title={x.about || undefined} onClick={e => pick(x.id, e.metaKey || e.ctrlKey)}><span>{x.name}</span><em>{x.items.toLocaleString()}</em></button>)}
+            {folders.length > 0 && <><h4>Folders</h4>{folders.map(f => <Inside key={f.path} f={f} depth={0} is={is} pick={pick} />)}</>}
+            {all.length + folders.length > 2 && <p>{keys('Mod')} and a click: several at once</p>}
           </div>
         </Over>
       )}
     </div>
+  )
+}
+/** A folder, and when it is unfolded those in it. */
+function Inside({ f, depth, is, pick }: { f: Folder; depth: number; is: (id: string) => boolean; pick: (id: string, more: boolean) => void }) {
+  const [below, setBelow] = useState<Folder[] | null>(null)
+  const unfold = () => { if (below) setBelow(null); else foldersIn(f.path).then(setBelow, trouble) }
+  return (
+    <>
+      <div className={`fold1 ${is(f.path) ? 'on' : ''}`} style={{ paddingLeft: 16 * depth }}>
+        {f.more ? <button type="button" className="twist" aria-expanded={!!below} aria-label={`Folders in ${named(f.path)}`} onClick={unfold}><Glyph of="right" size={13} /></button> : <i />}
+        <button type="button" aria-pressed={is(f.path)} title={f.path} onClick={e => pick(f.path, e.metaKey || e.ctrlKey)}><span>{named(f.path)}</span><em>{f.items.toLocaleString()}</em></button>
+      </div>
+      {below?.map(x => <Inside key={x.path} f={x} depth={depth + 1} is={is} pick={pick} />)}
+    </>
   )
 }
 
@@ -291,9 +321,9 @@ function Alone({ title, back }: { title: string; back: () => void }) {
   )
 }
 
-function Nothing({ text, error, narrowed, widen, ask }: { text: string; error: string; narrowed: boolean; widen: () => void; ask: () => void }) {
+function Nothing({ text, error, narrowed, within, widen, ask }: { text: string; error: string; narrowed: boolean; /** The one collection or folder that is looked in. */ within: string; widen: () => void; ask: () => void }) {
   const s = status.use(), c = config.use()
-  if (error) return <div className="blank"><Eyes size={64} /><h3>The search did not work</h3><p>{error}</p></div>
+  if (error) return <div className="blank"><Eyes size={64} /><h3>The search did not work</h3><p>{error}</p>{narrowed && <div className="row2"><button type="button" className="btn p" onClick={widen}>Look everywhere</button></div>}</div>
   if (!s?.items) {
     return s?.reading
       ? <div className="blank"><Eyes size={64} /><h3>Crowler is having its first look around</h3><p>What it finds shows up here as it goes.</p></div>
@@ -303,7 +333,7 @@ function Nothing({ text, error, narrowed, widen, ask }: { text: string; error: s
     <div className="blank">
       <Eyes size={64} />
       <h3>{text ? `Nothing found for “${text}”` : 'Nothing here'}</h3>
-      <p>{narrowed ? 'You are only looking in a part of your things.' : 'Try fewer words, or say it another way: Crowler also finds what means the same.'}</p>
+      <p>{within ? `You are only looking in “${within}”.` : narrowed ? 'You are only looking in a part of your things.' : 'Try fewer words, or say it another way: Crowler also finds what means the same.'}</p>
       <div className="row2">
         {narrowed && <button type="button" className="btn p" onClick={widen}>Look everywhere</button>}
         {text && c?.llm.on && <button type="button" className="btn" onClick={ask}>Ask it as a question <kbd>{keys(keyOf('ask'))}</kbd></button>}

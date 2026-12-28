@@ -139,6 +139,32 @@ fn one_walk_says_of_each_file_which_collections_it_is_in() {
 }
 
 #[test]
+fn a_collection_that_is_a_part_of_another_takes_its_rules() {
+    let (_d, root) = folder();
+    for f in ["taxes/a.md", "taxes/a.txt", "taxes/private/b.md", "taxes/2025/c.md", "taxes/2025/c.txt", "taxes/2025/private/d.md", "taxes/2025/.e.md", "old/f.md", "old/private/g.md"] {
+        put(&root, f, "words");
+    }
+    let some = serde_json::json!([
+        // (in the list before the one it is a part of)
+        {"id": "2025", "name": "2025", "part_of": "taxes", "folders": ["@/taxes/2025"], "only": ["*.txt"]},
+        {"id": "taxes", "name": "Taxes", "folders": ["@/taxes"], "only": ["*.md"], "skip": ["private/"], "settings": {"files": {"hidden": true}}},
+        {"id": "old", "name": "Old", "part_of": "taxes", "folders": ["@/old"]},
+        // without folders of its own, it looks through those above, for what it says itself
+        {"id": "c", "name": "C", "part_of": "2025", "only": ["c.*"]},
+    ]);
+    let r = collecting(&root, cfg(&root.join("nowhere")), some);
+    let mut t = Tray::new();
+    t.read(&r, &AppSource::default()).unwrap();
+    // (each names only those that want it themselves: whoever looks in one above looks in its parts too)
+    let found = sorted(&t, &root).into_iter().filter(|f| f.contains('.')).collect::<Vec<_>>();
+    assert_eq!(found, ["old/f.md: old", "taxes/2025/.e.md: taxes", "taxes/2025/c.md: taxes c", "taxes/2025/c.txt: 2025 c", "taxes/a.md: taxes"]);
+    // what somebody who reads a folder leaves out in it is known, before anybody asks for just that
+    for (at, out) in [("taxes", false), ("taxes/2025", false), ("taxes/private", true), ("taxes/2025/private", true), ("old/private", true), ("old", false), ("elsewhere", false)] {
+        assert_eq!(r.leaves_out(&root.join(at)), out, "{at}");
+    }
+}
+
+#[test]
 fn a_collection_reads_its_files_by_its_own_settings() {
     let (_d, root) = folder();
     let long = put(&root, "docs/long.txt", vec![b'x'; 3 << 20]).to_string_lossy().into_owned();

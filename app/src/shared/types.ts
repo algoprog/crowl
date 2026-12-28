@@ -71,7 +71,7 @@ export interface Filter {
   people?: string[]
   places?: string[]
   categories?: string[]
-  /** By id. None: everything, but for what is kept apart. */
+  /** By id, and folders by their paths. None: everything, but for what is kept apart. */
   collections?: string[]
   after?: number | null
   before?: number | null
@@ -192,6 +192,8 @@ export interface Look {
   wall_shortcut: string
   keys: Record<string, string>
   tabs: string[]
+  /** Folders with at least so many things in them are offered like collections. 0: none. */
+  folders_from: number
   css: string
   start_at_login: boolean
   in_dock: boolean
@@ -207,6 +209,8 @@ export interface Collection {
   id: string
   name: string
   about: string
+  /** The one that it is a part of, by id: who looks in that one looks in this one too. "": none. */
+  part_of: string
   folders: string[]
   skip: string[]
   only: string[]
@@ -222,8 +226,10 @@ export interface Collection {
     ranking?: Record<string, unknown>
   }
 }
-/** The same with what is in it now, and those of its folders that are not there. */
+/** The same with what is in it and in its parts now, and those of its folders that are not there. */
 export interface Collected extends Collection { items: number; kinds: Partial<Record<Kind, number>>; reading: boolean; missing: string[] }
+/** Each folder can be looked in like a collection, by its path. `more`: there are such folders in it, too. */
+export interface Folder { path: string; items: number; more: boolean }
 export interface Account { id: string; service: string; name: string; on: boolean; every_minutes: number; days: number; keep: string[]; skip: string[]; with: Record<string, unknown> }
 export interface Action { name: string; kinds: Kind[]; run: string[]; open: string; key: string }
 export interface WebSearch { key: string; name: string; url: string }

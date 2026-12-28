@@ -22,6 +22,7 @@ crowler search kitchen tiles
 crowler search invoice --kind mail,document --limit 5
 crowler search 'in:slack from:anna after:monday "push messages"'
 crowler search tides --collection papers   # only in a collection of yours
+crowler search tides --collection .        # only in the folder you are in
 crowler ask "when do my tiles arrive?"
 crowler show 12                    # the text of result number 12
 crowler status
@@ -62,7 +63,8 @@ for hit in ask("/v1/search", {"text": "kitchen tiles", "limit": 5, "filter": {"k
 | `POST /v1/ask` | `question`. The answer comes in pieces, each a line that begins with `data:` |
 | `GET /v1/item/12` | One item with its text |
 | `GET /v1/sources` | What is read, and how far it is |
-| `GET`, `POST /v1/collections` | [Collections](collections.md#for-other-programs): parts of all this, with places and settings of their own |
+| `POST /v1/similar` | Things most like one: `id`, and a `filter` and `limit` as for a search |
+| `GET`, `POST /v1/collections` | [Collections](collections.md#for-other-programs): parts of all this, with places and settings of their own. `GET /v1/folders` lists folders, which can be searched in the same way |
 | `GET`, `PATCH /v1/settings` | The settings. Send only what should change; `null` puts a setting back |
 
 `people`, `places` and `categories` go by whole words that stand side by side, and only the last may be the beginning of one: `anna ro` finds Anna Rossi, `Documents/Work` what lies in that folder or below it. `exts` have to be whole.

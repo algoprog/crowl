@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import type { Chunk, Cited, Hit, Item, Whole } from '@shared/types'
 import { config, get } from '../lib/app'
+import { above, pathOf } from '../lib/collections'
 import { pieces } from '../lib/md'
 import { KINDS, about, bytes, day, long, many, moment, pageOf, tidy, used, where, why } from '../lib/say'
 import { Face, Guard, Icon, Marked, dragged, markWords } from '../parts/bits'
@@ -33,7 +34,9 @@ function Facts({ hit, i }: { hit: Shown; i: Item }) {
     i.size > 0 && i.kind !== 'message' ? bytes(i.size) : '',
   ].filter(Boolean).join(' · ')
   const at = i.created ?? i.modified
-  const its = config.use()?.collections.filter(c => 'collections' in hit && hit.collections?.includes(c.id)).map(c => c.name) ?? []
+  // those it is in, by the names on the way there; the ones above say no more
+  const all = config.use()?.collections ?? [], some = ('collections' in hit && hit.collections) || []
+  const its = some.filter(id => !some.some(x => above(all, x).some(c => c.id === id))).map(id => pathOf(all, id)).filter(Boolean)
   const changed = i.modified && (!i.created || i.modified - i.created > 86_400_000)
   return (
     <dl className="meta">

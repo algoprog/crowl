@@ -98,12 +98,12 @@ export const pageOf = (place: string) => { const n = /\bpage (\d+)\b/i.exec(plac
 export const timeOf = (h: Hit) => (h.item.kind === 'video' && h.why.some(w => w.why === 'looks' || w.why === 'text') && /^at ([\d:]+)$/.exec(h.place)?.[1]) || ''
 
 const KEYS = {
-  open: 'Enter', folder: 'Mod+Enter', look: 'Mod+Y', ask: 'Tab', wall: 'Mod+P', actions: 'Mod+K', pin: 'Mod+D', copy: 'Mod+Shift+C', similar: 'Mod+L', collection: 'Mod+E', settings: 'Mod+,',
+  open: 'Enter', folder: 'Mod+Enter', look: 'Mod+Y', ask: 'Tab', wall: 'Mod+P', actions: 'Mod+K', pin: 'Mod+D', copy: 'Mod+Shift+C', similar: 'Mod+L', collection: 'Mod+E', inside: 'Mod+Shift+E', settings: 'Mod+,',
   next: 'ArrowDown', back: 'ArrowUp', tab: 'Mod+ArrowRight', untab: 'Mod+ArrowLeft', close: 'Escape',
 }
 export type Does = keyof typeof KEYS
 export const DOES: Record<Does, string> = {
-  open: 'Open', folder: 'Show in folder', look: 'Quick look', ask: 'Ask a question', wall: 'Picture wall', actions: 'All actions', pin: 'Pin or unpin', copy: 'Copy path or link', similar: 'Find similar', collection: 'Next collection', settings: 'Settings',
+  open: 'Open', folder: 'Show in folder', look: 'Quick look', ask: 'Ask a question', wall: 'Picture wall', actions: 'All actions', pin: 'Pin or unpin', copy: 'Copy path or link', similar: 'Find similar', collection: 'Next collection', inside: 'Look in its folder', settings: 'Settings',
   next: 'Next result', back: 'Result before', tab: 'Next tab', untab: 'Tab before', close: 'Close',
 }
 export const KEYS_AT_FIRST: Record<Does, string> = KEYS
@@ -127,6 +127,8 @@ export function pressed(e: { key: string; code: string; metaKey: boolean; ctrlKe
 export const forSystem = (k: string) => k.replace(/\bMod\b/, 'CommandOrControl').replace(/\bArrow(Up|Down|Left|Right)\b/, '$1')
 export const is = (e: Parameters<typeof pressed>[0], d: Does) => pressed(e).toLowerCase() === keyOf(d).toLowerCase()
 
+/** What a folder is called. */
+export const named = (folder: string) => (folder === '~' ? 'My home folder' : folder.split(/[/\\]/).filter(Boolean).at(-1) ?? folder)
 export const isFile = (i: Item) => /^(\/|[a-z]:[\\/]|\\\\)/i.test(i.open)
 export const total = (g: [Group, number][]) => g.reduce((n, x) => n + x[1], 0)
 export const same = (a: Hit, b: Hit) => a.item.id === b.item.id

@@ -7,6 +7,7 @@ use jiff::{ToSpan, Zoned};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::collections::{PART, is_folder};
 use crate::model::{Group, Kind, Millis};
 use crate::words::{Words, fold, is_common, stemmed};
 
@@ -108,7 +109,8 @@ impl Filter {
     }
 }
 
-/// What sources and collections are called: the id of each and its name.
+/// What sources and collections are called: the id of each and its name, for collections with the names of those that it
+/// is a part of before it ("Taxes/2025").
 #[derive(Clone, Debug, Default)]
 pub struct Known {
     pub sources: Vec<(String, String)>,
@@ -337,14 +339,18 @@ fn set_filter(f: &mut Filter, key: &str, value: &str, known: &Known, today: &Zon
             let called = |name: &str| { let n = fold(name); n.starts_with(&v) || n.split([' ', ',', '(']).any(|w| w.starts_with(&v)) };
             let of = |all: &[(String, String)], is: &dyn Fn(&str, &str) -> bool| all.iter().filter(|(id, name)| is(id, name)).map(|k| k.0.clone()).collect::<Vec<String>>();
             // the collection of that name goes before a source or a place, one that only begins so after the sources
-            let whole = |id: &str, name: &str| id == v || fold(name) == v;
+            let last = |path: &str| path.rsplit(PART).next().unwrap_or_default().to_string();
+            let whole = |id: &str, path: &str| id == v || fold(path) == v || fold(&last(path)) == v;
             let begun = |id: &str, name: &str| called(name) || id.starts_with(&v);
+            let begun_part = |id: &str, path: &str| begun(id, &last(path)) || v.contains(PART) && fold(path).starts_with(&v);
             let exact = if matches!(key, "in" | "collection") { of(&known.collections, &whole) } else { vec![] };
             let sources = if exact.is_empty() && matches!(key, "in" | "source" | "app") { of(&known.sources, &begun) } else { vec![] };
-            let some = if exact.is_empty() && sources.is_empty() && matches!(key, "in" | "collection") { of(&known.collections, &begun) } else { exact };
+            let some = if exact.is_empty() && sources.is_empty() && matches!(key, "in" | "collection") { of(&known.collections, &begun_part) } else { exact };
             match () {
                 () if !sources.is_empty() => f.sources.extend(sources),
                 () if !some.is_empty() => f.collections.extend(some),
+                // a folder, or the beginning of an address
+                () if is_folder(value.trim()) => f.places.push(value.trim().to_string()),
                 // there is none: nothing is found, and what is shown of the search says why
                 () if key == "collection" => f.collections.push(v),
                 () => f.places.push(value.trim().trim_start_matches(['~', '#']).to_string()),
@@ -601,7 +607,7 @@ mod tests {
     }
     fn known() -> Known {
         let of = |all: &[(&str, &str)]| all.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
-        Known { sources: of(&[("files", "Files"), ("slack", "Slack"), ("chrome", "Chrome"), ("whatsapp", "WhatsApp")]), collections: of(&[("tax-papers", "Tax papers"), ("chrome-2", "Chrome"), ("code", "Code")]) }
+        Known { sources: of(&[("files", "Files"), ("slack", "Slack"), ("chrome", "Chrome"), ("whatsapp", "WhatsApp")]), collections: of(&[("tax-papers", "Tax papers"), ("y25", "Tax papers/2025"), ("chrome-2", "Chrome"), ("code", "Code")]) }
     }
     fn ask(s: &str) -> Query {
         read(s, &known(), true, &today())
@@ -647,6 +653,9 @@ mod tests {
         assert_eq!((ask("in:chrome x").filter.collections, ask("in:chro x").filter.sources, ask("source:chrome x").filter.sources), (vec!["chrome-2".to_string()], vec!["chrome".to_string()], vec!["chrome".to_string()]));
         let none = ask("collection:boats lease").filter;
         assert!(none.collections == ["boats"] && none.places.is_empty() && ask("folder:code x").filter.places == ["code"]);
+        // a part by its own name, by the way to it, or by how that begins; and a folder by its path, as it was typed
+        assert_eq!(["in:2025 x", "in:papers/2025 x", "in:\"tax papers/2025\" x", "in:\"tax papers/2\" x"].map(|t| ask(t).filter.collections), [vec!["y25".to_string()], vec![], vec!["y25".into()], vec!["y25".into()]]);
+        assert_eq!((ask("in:~/Code/ferry x").filter.places, ask("in:https://x.org/a x").filter.places, ask("in:papers/2025 x").filter.places), (vec!["~/Code/ferry".to_string()], vec!["https://x.org/a".to_string()], vec!["papers/2025".to_string()]));
         // not a filter: stays part of the words; and an address is one
         assert_eq!(ask("ratio:16 http://x.org/a").words.len(), 6);
         // about to say which type

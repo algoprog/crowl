@@ -50,15 +50,16 @@ Answers are short, so that they take little of the room an assistant has.
 
 ## Collections
 
-A [collection](collections.md) keeps an assistant to one project or one topic: *“Look in my tax papers: what did I pay for the train last year?”* It sees which ones there are, and what you wrote they are about.
+A [collection](collections.md) keeps an assistant to one project or one topic: *“Look in my tax papers: what did I pay for the train last year?”* It sees which ones there are, what you wrote they are about, and which of your folders have most in them: it can look in any of these alone, too.
 
 You can also have it set them up. Switch on **Let them set up collections** in Settings, AI assistants, then ask: *“Make a collection of ~/Code/ferry and the docs at docs.example.com, with the code found by what it does.”* It is off at first, since a new folder or website is then read and found. Even then an assistant
 
 - can add only folders below your home folder, none that are hidden or that belong to the system or to programs,
 - can add only websites on the internet, none in your own network,
-- cannot have hidden files read, and cannot open to assistants what you closed to them.
+- cannot have hidden files read, nor files or folders that you or a `.gitignore` leave out,
+- cannot open to assistants what you closed to them.
 
-A collection that is not open to assistants is not found, not listed and not named to them.
+A collection that is not open to assistants is not found, not listed and not named to them, and neither are its parts.
 
 ## What it may find
 

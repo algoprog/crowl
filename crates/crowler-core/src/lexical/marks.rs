@@ -1,7 +1,7 @@
 //! What filters go by, in a field of its own that only the first passage of an item has. Each line of it begins with a
 //! letter that says what it is. People, places and categories go in word by word, each with its place, so that a part of
-//! a name finds them too. All else goes in whole: endings, what an item was handed in with under `extra`, and what is
-//! known of every item (`facts`), which is asked of the marks where only few have it.
+//! a name finds them too. All else goes in whole: endings, the folders an item is in, what it was handed in with under
+//! `extra`, and what is known of every item (`facts`), which is asked of the marks where only few have it.
 
 use std::collections::HashSet;
 
@@ -15,6 +15,8 @@ use tantivy::schema::IndexRecordOption;
 use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
 use tantivy::{DocId, DocSet, InvertedIndexReader};
 
+use super::folders::mark;
+use crate::collections::{folder, folders, is_folder};
 use crate::facts::day;
 use crate::items::Items;
 use crate::model::{Item, Kind, hash64};
@@ -26,6 +28,8 @@ const PLACE: char = 'l';
 const CATEGORY: char = 'c';
 const ENDING: char = 'e';
 const GIVEN: char = 'g';
+/// Each folder that a file is in, from the outermost on, by its whole path; and the beginnings of a page's address.
+pub const FOLDER: char = 'o';
 const KIND: char = 'k';
 const SOURCE: char = 's';
 /// So many days, or a single one.
@@ -69,6 +73,10 @@ pub fn of(item: &Item, looks: bool) -> String {
     for name in [if opened.contains("://") { opened.split(['?', '#']).next().unwrap_or("") } else { opened }, &item.title] {
         endings(name).for_each(|e| line(ENDING, &e));
     }
+    // (nobody looks for a program by its folder)
+    if item.kind != Kind::App {
+        folders(opened).for_each(|f| line(FOLDER, f));
+    }
     for (name, v) in &item.extra {
         given(v).iter().for_each(|v| line(GIVEN, &pair(name, v)));
     }
@@ -83,7 +91,7 @@ pub fn of(item: &Item, looks: bool) -> String {
     all
 }
 
-fn in_one_line(text: &str) -> String {
+pub fn in_one_line(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 /// Days counted from so long ago that there are none before, and written so that they are in order.
@@ -149,11 +157,17 @@ fn whole(words: &Words) -> impl Iterator<Item = (u32, &str)> {
 }
 
 impl Wanted {
-    /// What only the marks tell.
-    pub fn of(f: &Filter) -> Wanted {
-        let by_words = |what: char, all: &[String]| all.iter().filter(|t| !t.trim().is_empty()).map(|text| Way { marks: whole(&Words::of(text)).map(|(at, w)| (at, format!("{what}{w}"))).collect(), last: Last::Begun }).collect::<Vec<_>>();
+    /// What only the marks tell, of a filter and of the folders that are looked in. `is_there`: something is in this folder.
+    pub fn of(f: &Filter, within: &[String], is_there: impl Fn(&str) -> bool) -> Wanted {
+        let by_words = |what: char, all: &[&String]| all.iter().filter(|t| !t.trim().is_empty()).map(|text| Way { marks: whole(&Words::of(text)).map(|(at, w)| (at, format!("{what}{w}"))).collect(), last: Last::Begun }).collect::<Vec<_>>();
         let by_all = |what: char, all: Vec<String>| all.into_iter().map(|t| Way::whole(format!("{what}{t}"))).collect::<Vec<_>>();
-        let mut must = vec![by_words(PERSON, &f.people), by_words(PLACE, &f.places), by_words(CATEGORY, &f.categories), by_all(ENDING, f.exts.iter().map(|e| fold(e)).collect())];
+        let mut must = vec![by_words(PERSON, &f.people.iter().collect::<Vec<_>>()), by_words(CATEGORY, &f.categories.iter().collect::<Vec<_>>()), by_all(ENDING, f.exts.iter().map(|e| fold(e)).collect())];
+        // a folder that is named by its whole path is just that one, and not also others that have the same words in theirs
+        let (whole, begun): (Vec<_>, Vec<_>) = f.places.iter().partition(|p| is_folder(p) && is_there(&folder(p)));
+        let mut places = by_words(PLACE, &begun);
+        places.extend(whole.iter().map(|p| Way::whole(mark(&folder(p)))));
+        must.push(places);
+        must.push(within.iter().map(|f| Way::whole(mark(f))).collect());
         must.retain(|ways| !ways.is_empty());
         // none of none will do
         must.extend(f.extra.iter().map(|(name, wanted)| by_all(GIVEN, given(wanted).iter().map(|v| pair(name, v)).collect())));

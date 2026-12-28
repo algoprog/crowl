@@ -7,15 +7,17 @@ use std::sync::Arc;
 use anyhow::Result;
 use crowler_core::collections::EVERYTHING;
 use crowler_core::config::{self, Collection, Config, Site};
+use crowler_core::index::Folder;
 use crowler_core::query::Filter;
 use crowler_core::{Group, said};
+use crowler_files::FilesReader;
 use serde_json::{Map, Value, json};
 
 use crate::batch::Unfit;
 use crate::engine::Engine;
 
 /// What can be said of a collection. `websites` are addresses: Crowler reads them for it.
-const FIELDS: [&str; 11] = ["id", "name", "about", "folders", "skip", "only", "sources", "websites", "apart", "assistants", "settings"];
+const FIELDS: [&str; 12] = ["id", "name", "about", "part_of", "folders", "skip", "only", "sources", "websites", "apart", "assistants", "settings"];
 
 /// How much there is of it, without what is in these tabs.
 fn counted(e: &Engine, id: &str, without: &[Group]) -> Result<(usize, BTreeMap<String, usize>)> {
@@ -23,23 +25,35 @@ fn counted(e: &Engine, id: &str, without: &[Group]) -> Result<(usize, BTreeMap<S
     Ok((kinds.values().sum(), kinds))
 }
 
-/// One of them: its places and settings, what is in it, whether some of that is being read now, and which of its folders
-/// are not there.
+/// One of them: its places and settings, the names on the way to it, what is in it and in its parts, whether some of that
+/// is being read now, and which of its folders are not there.
 pub fn one(e: &Engine, id: &str, without: &[Group]) -> Result<Option<Value>> {
     let c = e.ix.config();
     let Some(x) = c.collection(id).cloned().or_else(|| (id == EVERYTHING).then(|| c.everything())) else { return Ok(None) };
     let (items, kinds) = counted(e, id, without)?;
     let missing: Vec<&String> = x.folders.iter().filter(|f| !config::expand(f).is_dir()).collect();
-    let reading = |id: &str| e.board.shown(id).is_some_and(|s| s.reading);
-    let reads = if id == EVERYTHING { e.board.reading() } else { !x.folders.is_empty() && reading("files") || e.sources()?.iter().any(|s| s.shown.reading && x.has_source(&s.id)) };
+    let reads = if id == EVERYTHING {
+        e.board.reading()
+    } else {
+        let (parts, reading) = (c.with_parts(|p| p == id), e.board.shown("files").is_some_and(|s| s.reading));
+        let parts: Vec<&Collection> = parts.iter().filter_map(|id| c.collection(id)).collect();
+        reading && parts.iter().any(|x| !c.folders_of(x).is_empty()) || e.sources()?.iter().any(|s| s.shown.reading && parts.iter().any(|x| x.has_source(&s.id)))
+    };
     let mut v = serde_json::to_value(&x)?;
-    (v["items"], v["kinds"], v["reading"], v["missing"]) = (json!(items), json!(kinds), json!(reads), json!(missing));
+    (v["items"], v["kinds"], v["reading"], v["missing"], v["path"]) = (json!(items), json!(kinds), json!(reads), json!(missing), json!(if id == EVERYTHING { x.name } else { c.path_of(id) }));
     Ok(Some(v))
 }
-/// All of them, "everything" first.
+/// All of them, "everything" first, and the parts of one after it.
 pub fn list(e: &Engine) -> Result<Vec<Value>> {
     let c = e.ix.config();
-    std::iter::once(EVERYTHING).chain(c.collections.iter().map(|c| c.id.as_str())).filter_map(|id| one(e, id, &[]).transpose()).collect()
+    std::iter::once(EVERYTHING).chain(c.laid_out().iter().map(|(_, c)| c.id.as_str())).filter_map(|id| one(e, id, &[]).transpose()).collect()
+}
+/// The folders with enough in them to be offered like collections: those right in one, or the outermost.
+pub fn folders(e: &Engine, of: &str, least: Option<usize>, most: usize) -> Result<Vec<Folder>> {
+    match least.unwrap_or(e.ix.config().look.folders_from as usize) {
+        0 => Ok(vec![]),
+        least => e.ix.folders(of, &Filter::default(), least, most),
+    }
 }
 
 /// What was asked for cannot be done, and the one who asked can mend it.
@@ -87,33 +101,56 @@ fn websites(c: &mut Config, id: Option<&str>, v: &mut Value) -> Result<Vec<Site>
     Ok(new)
 }
 
-/// Makes a collection of what is said of it. `may` looks at the websites that are new with it.
-pub fn add(e: &Arc<Engine>, mut new: Value, may: impl FnOnce(&[Site]) -> Result<()>) -> Result<String> {
+/// The one that it is a part of may be called by its name, too. All are parts of everything: that says nothing.
+fn place(c: &Config, v: &mut Value) {
+    let Some(name) = v["part_of"].as_str().map(str::trim).filter(|n| !n.is_empty()) else { return };
+    v["part_of"] = json!(match c.collection_called(name) {
+        Some(up) => up.id.as_str(),
+        None if name.eq_ignore_ascii_case(EVERYTHING) => "",
+        None => name,
+    });
+}
+
+/// Whether a change may be made: the settings before it and with it, and the websites that are new.
+pub type May<'a> = &'a dyn Fn(&Config, &Config, &[Site]) -> Result<()>;
+/// The user may do anything.
+pub const ANYTHING: May = &|_, _, _| Ok(());
+
+/// Makes a collection of what is said of it, and gives back its id.
+pub fn add(e: &Arc<Engine>, mut new: Value, may: May) -> Result<String> {
     known(&new)?;
     e.change(|c| {
-        may(&websites(c, None, &mut new)?)?;
+        let before = c.clone();
+        let sites = websites(c, None, &mut new)?;
+        place(c, &mut new);
         let new: Collection = serde_json::from_value(new).map_err(|e| Unfit(format!("This cannot be set for a collection: {e}.")))?;
-        unfit(c.add_collection(new)).map(|c| c.id.clone())
+        let id = unfit(c.add_collection(new))?.id.clone();
+        may(&before, c, &sites).map(|()| id)
     })
 }
 /// Changes some of what a collection has. Lists take the place of those before, but for `websites`, which are added.
-pub fn change(e: &Arc<Engine>, id: &str, mut patch: Value, may: impl FnOnce(&[Site]) -> Result<()>) -> Result<()> {
+pub fn change(e: &Arc<Engine>, id: &str, mut patch: Value, may: May) -> Result<()> {
     known(&patch)?;
     e.change(|c| {
         if id == EVERYTHING {
             return unfit(c.change_everything(&patch));
         }
-        may(&websites(c, Some(id), &mut patch)?)?;
-        unfit(c.change_collection(id, &patch)).map(drop)
+        let before = c.clone();
+        let sites = websites(c, Some(id), &mut patch)?;
+        place(c, &mut patch);
+        unfit(c.change_collection(id, &patch))?;
+        may(&before, c, &sites)
     })
 }
-/// Removes a collection. What was in it stays in everything, but for files in folders that nobody else has. Websites that
-/// were read for it stay too: they are the settings' own.
-pub fn remove(e: &Arc<Engine>, id: &str) -> Result<bool> {
+/// Removes a collection. What was in it stays in everything, but for files in folders that nobody else has, and its parts
+/// stay a level up. Websites that were read for it stay too: they are the settings' own.
+pub fn remove(e: &Arc<Engine>, id: &str, may: May) -> Result<bool> {
     e.change(|c| {
-        let before = c.collections.len();
-        c.collections.retain(|c| c.id != id);
-        Ok(c.collections.len() < before)
+        let before = c.clone();
+        if !c.remove_collection(id) {
+            return Ok(false);
+        }
+        may(&before, c, &[]).map(|()| true)
     })
 }
 
@@ -145,17 +182,45 @@ pub fn check_for_assistant(v: &Value) -> Result<()> {
             return no(format!("The folder {f} can only be added by the user, in Crowler's settings, under Collections. An assistant may add folders below the home folder that are not hidden and not a system's own."));
         }
     }
-    let hidden = &v["settings"]["files"]["hidden"];
-    if !hidden.is_null() && *hidden != false {
-        return no("Only the user can have hidden files read, in Crowler's settings, under Collections.".into());
-    }
     if v.get("assistants").is_some() {
         return no("Only the user decides which collections assistants may look in, in Crowler's settings, under Collections.".into());
     }
     Ok(())
 }
-/// The same for websites that are new with it.
-pub fn check_websites(e: &Engine, new: &[Site]) -> Result<()> {
+/// Nor may it have files read that were left out until now: in a folder where the user leaves them out, or in one that is
+/// new. That can come of a collection's own settings, of where it stands among the others, and of one that is removed.
+fn check_left_out(before: &Config, now: &Config) -> Result<()> {
+    let left_out = |c: &Config, x: Option<&Collection>| {
+        let files = x.and_then(|x| c.with_own(|o| o.id == x.id)).map_or_else(|| c.files.clone(), |c| c.files);
+        let folders = x.map_or(vec![], |x| c.folders_of(x).to_vec());
+        let skip = files.skip.iter().cloned().chain(x.map_or(vec![], |x| c.skip_of(x))).collect::<Vec<_>>();
+        (files, folders, skip)
+    };
+    for x in &now.collections {
+        let there = before.collection(&x.id);
+        let ((was, had, out), (is, has, still)) = (left_out(before, there), left_out(now, Some(x)));
+        let (own, new) = (|say: &str| Err(Unfit(format!("“{}”: {say}", x.name)).into()), has.iter().any(|f| !had.contains(f)));
+        if is.hidden && !has.is_empty() && (new || !was.hidden) {
+            return own("hidden files would be read there. Set `settings.files.hidden` to false for it: only the user can have them read, in Crowler's settings, under Collections.");
+        }
+        if !is.gitignore && !has.is_empty() && (new || was.gitignore) {
+            return own("files that a .gitignore leaves out would be read there. Set `settings.files.gitignore` to true for it: only the user can have them read, in Crowler's settings, under Collections.");
+        }
+        if let Some(gone) = out.iter().find(|o| !still.contains(o)) {
+            return own(&format!("“{gone}” is left out there, and only the user can change that, in Crowler's settings, under Collections. In `skip` you can name more to leave out, beside what it has."));
+        }
+    }
+    Ok(())
+}
+/// What an assistant may not do is seen best by what comes of it: these are the settings before a change and with it, and
+/// the websites that are new.
+pub fn check_change(e: &Engine, before: &Config, now: &Config, new: &[Site]) -> Result<()> {
+    check_left_out(before, now)?;
+    let folders = |c: &Config| c.collections.iter().flat_map(|c| c.folders.iter().cloned()).collect::<BTreeSet<_>>();
+    let (had, reader) = (folders(before), FilesReader::of(before.clone(), e.tools.clone()));
+    if let Some(f) = folders(now).iter().find(|f| !had.contains(*f) && reader.leaves_out(&config::expand(f.trim()))) {
+        return Err(Unfit(format!("The user leaves the folder {f} out. Only they can add it, in Crowler's settings, under Collections.")).into());
+    }
     for s in new {
         if !unfit(e.crawler()?.only_public(s))? {
             return Err(Unfit(format!("{} is in the user's own network. Only they can add it, in Crowler's settings, under Websites.", s.name)).into());
@@ -202,9 +267,34 @@ mod tests {
         for f in ["~", "/", "/etc", "~/nowhere/at/all", "Documents"] {
             assert!(said(json!({"folders": [f]})).is_err(), "{f}");
         }
-        assert!(said(json!({"settings": {"files": {"hidden": true}}})).is_err() && said(json!({"assistants": true})).is_err());
-        assert!(said(json!({"name": "Work", "settings": {"files": {"hidden": false}, "indexing": {"learn": {"code": true}}}})).is_ok());
+        assert!(said(json!({"assistants": true})).is_err() && said(json!({"name": "Work", "settings": {"indexing": {"learn": {"code": true}}}})).is_ok());
         let v = json!({"id": "a", "about": "", "folders": [], "apart": false, "assistants": true, "settings": {}, "items": 3});
         assert_eq!(Value::Object(short(&v)), json!({"id": "a", "items": 3}));
+    }
+
+    #[test]
+    fn an_assistant_cannot_have_read_what_is_left_out() {
+        let mut c = Config::default();
+        for new in [json!({"name": "Work", "folders": ["~/Work"], "skip": ["private/"], "settings": {"files": {"hidden": true}}}), json!({"name": "Ferry", "part_of": "work"}), json!({"name": "Notes", "folders": ["~/Notes"], "skip": ["*.key"]})] {
+            c.add_collection(serde_json::from_value(new).unwrap()).unwrap();
+        }
+        let general = c.files.skip.clone();
+        let change = |id: &str, patch: Value| { let mut now = c.clone(); now.change_collection(id, &patch).unwrap(); check_left_out(&c, &now).map_err(|e| e.to_string()) };
+        let refused = |r: Result<(), String>, why: &str| assert!(r.as_ref().is_err_and(|e| e.contains(why)), "{why}: {r:?}");
+        for fine in [json!({"about": "x"}), json!({"skip": ["more/", "private/"]}), json!({"settings": {"files": {"hidden": false}}}), json!({"settings": {"files": {"hidden": null}}, "folders": ["~/Other"]})] {
+            assert_eq!(change("work", fine), Ok(()));
+        }
+        refused(change("work", json!({"skip": []})), "“private/” is left out there");
+        refused(change("work", json!({"folders": ["~/Work", "~/Other"]})), "hidden files would be read");
+        refused(change("notes", json!({"settings": {"files": {"hidden": true}}})), "“Notes”: hidden files");
+        refused(change("notes", json!({"settings": {"files": {"gitignore": false}}})), ".gitignore leaves out");
+        refused(change("notes", json!({"settings": {"files": {"skip": general[1..]}}})), &general[0]);
+        // by where it stands: what is left out above is left out in it, and what is read above would be read in it
+        refused(change("notes", json!({"part_of": "work"})), "hidden files would be read");
+        refused(change("ferry", json!({"folders": ["~/Ferry"]})), "hidden files would be read");
+        assert_eq!(change("ferry", json!({"folders": ["~/Ferry"], "settings": {"files": {"hidden": false}}})), Ok(()));
+        refused(change("ferry", json!({"part_of": ""})), "“private/” is left out there");
+        let mut now = c.clone();
+        assert!(now.remove_collection("work") && check_left_out(&c, &now).is_err());
     }
 }

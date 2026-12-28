@@ -59,7 +59,7 @@ fn tools() -> Value {
             json!({
                 "query": {"type": "string", "description": "What to look for: a description, a question, a name or words. It may hold \"an exact phrase\", -without, and filters: from:anna (who made or sent it), in:slack (a source, folder or site), type:pdf, after:2026-03-01, before:2026-04-01, is:pinned."},
                 "kinds": {"type": "array", "items": {"type": "string", "enum": kinds}, "description": "Only things of these kinds. Leave it out to look through all."},
-                "collections": names("Only what is in one of these collections of the user, by id or name. The tool collections lists them. Leave it out to look through everything."),
+                "collections": names("Only what is in one of these collections of the user, by id or name (“Taxes/2025” is a part of “Taxes”), or in one of these folders, by the whole path: ~/Code/ferry. The tool collections lists them. Leave it out to look through everything."),
                 "like": {"type": "integer", "description": "The id of a result: gives what is most like it. Instead of a query."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10, "description": "How many results."},
             }),
@@ -98,7 +98,7 @@ fn tools() -> Value {
         one(
             "collections",
             "The user's collections",
-            "Lists the user's collections: parts of what Crowler keeps, each with folders, websites and settings of its own, and how much is in each. Use it when the user names one, or to keep searches to one project or topic.",
+            "Lists the user's collections: parts of what Crowler keeps, each with folders, websites and settings of its own, and how much is in each. Then the folders with most in them: each folder can be searched like a collection. Use it when the user names one, or to keep searches to one project or topic.",
             json!({}),
             &[],
         ),
@@ -109,9 +109,10 @@ fn tools() -> Value {
             json!({
                 "name": {"type": "string", "description": "The name of a new collection, or the id or name of one there is."},
                 "about": {"type": "string", "description": "What is in it, in a line."},
+                "part_of": {"type": "string", "description": "The collection it is to be a part of, by id or name: a search in that one looks in this one too. “” takes it out again."},
                 "folders": names("Folders that are read for it: whole paths, or ones that begin with ~. They take the place of those it had."),
                 "only": names("Only files that fit one of these patterns, as in a .gitignore: *.pdf or /reports/. Leave it out for all files."),
-                "skip": names("Files and folders that are left out, as in a .gitignore."),
+                "skip": names("Files and folders that are left out, as in a .gitignore, beside those that were left out before."),
                 "websites": names("Addresses of websites to read for it, such as https://docs.example.com/guide. They are added to those it has."),
                 "sources": names("Sources that belong to it as a whole, by the ids that the tool sources lists. They take the place of those it had."),
                 "apart": {"type": "boolean", "description": "True: what is in it is found only by searches in this collection, not among everything."},
@@ -415,7 +416,7 @@ mod tests {
                 seen.fetch_add(1, Ordering::Relaxed);
             }
         }
-        assert_eq!(seen.into_inner(), 22);
+        assert_eq!(seen.into_inner(), 23);
         // the first 512 characters say it all
         assert!(INSTRUCTIONS.chars().count() < 2000 && INSTRUCTIONS.split("\n\n").next().unwrap().chars().count() <= 512, "{}", INSTRUCTIONS.split("\n\n").next().unwrap().chars().count());
     }

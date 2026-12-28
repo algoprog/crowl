@@ -305,13 +305,14 @@ pub fn jobs(e: &Engine, c: &Config) -> Vec<Job> {
     let mark = |v: &dyn erased::Json| v.json();
     if c.files.on && (!c.files.folders.is_empty() || c.collections.iter().any(|c| !c.folders.is_empty())) {
         let r = Arc::new(FilesReader::of(c.clone(), e.tools.clone()));
-        // what of a collection says which files are read, and how; their order says whose settings go first
+        // what of a collection says which files are read, and how, also of one above it; their order says whose word goes first
         let own = |x: &Collection| {
             let mut own = x.settings.clone();
             own.retain(|group, _| group != "ranking");
-            mark(&(&x.id, &x.folders, &x.skip, &x.only, x.has_source("files"), own))
+            mark(&(&x.id, &x.part_of, &x.folders, &x.skip, &x.only, x.has_source("files"), own))
         };
-        let marks = [mark(&c.files), mark(&(c.indexing.read_pictures, &c.indexing.pages_as_pictures, c.indexing.page_pictures, c.indexing.video_pictures))].into_iter().chain(c.collections.iter().filter(|c| !c.folders.is_empty() || c.has_source("files")).map(own));
+        let with_files = c.tree().with_above(|i| !c.folders_of(&c.collections[i]).is_empty() || c.collections[i].has_source("files"));
+        let marks = [mark(&c.files), mark(&(c.indexing.read_pictures, &c.indexing.pages_as_pictures, c.indexing.page_pictures, c.indexing.video_pictures))].into_iter().chain(with_files.into_iter().map(|i| own(&c.collections[i])));
         all.push(Job { id: "files".into(), name: "Files".into(), lane: Lane::Files, mark: marks.collect(), every: 12 * HOUR, least: 0, roots: r.watch(), what: What::Files(r) });
     }
     for r in &e.readers {

@@ -146,6 +146,13 @@ impl Part {
     pub fn zones(&self) -> &Zones {
         self.zones.get_or_init(|| zones(&self.items, self.passages))
     }
+    pub fn marks(&self) -> &InvertedIndexReader {
+        &self.marks
+    }
+    /// The item that a passage is of. None: it was taken out.
+    pub fn item(&self, passage: DocId) -> Option<u32> {
+        self.alive.as_ref().is_none_or(|a| a.is_alive(passage)).then(|| self.items.first(passage)).flatten().map(|i| i as u32)
+    }
     /// These lists will be read soon, but for those longer than `most`, and the lengths of the passages for which `some`
     /// holds: it is asked for so many at a time, by the number of the first.
     fn expect<'a>(&self, lists: impl Iterator<Item = (usize, &'a TermInfo)>, most: usize, some: impl Fn(usize) -> bool) {
@@ -261,10 +268,11 @@ impl Ready {
         Ok(!without.is_empty())
     }
 
-    /// The items that pass what a filter asks of the marks. None: it asks nothing of them. With `known`, what else is
-    /// known of every item is asked of them too where so few have it that this takes less than to look each up.
-    pub fn passing(&self, f: &Filter, known: Option<&Known>) -> Result<Option<Passing>> {
-        let (mut wanted, known) = (Wanted::of(f), known.map(|k| Wanted::known(f, k)).filter(|k| !k.is_empty()));
+    /// The items that pass what a filter asks of the marks, and that are in one of the folders `within`, when there are
+    /// some. None: it asks nothing of them. With `known`, what else is known of every item is asked of them too where so
+    /// few have it that this takes less than to look each up.
+    pub fn passing(&self, f: &Filter, within: &[String], known: Option<&Known>) -> Result<Option<Passing>> {
+        let (mut wanted, known) = (Wanted::of(f, within, |folder| self.has_folder(folder)), known.map(|k| Wanted::known(f, k)).filter(|k| !k.is_empty()));
         if wanted.is_empty() && known.is_none() {
             return Ok(None);
         }
@@ -1038,7 +1046,7 @@ mod tests {
                 4 => {
                     // only those of one or two people, some of whom are nearly everywhere
                     let people = (0..rng.random_range(1..3)).map(|_| common(&mut rng)).collect();
-                    let (items, there) = l.passing(&Filter { people, ..Default::default() }, None).unwrap().unwrap();
+                    let (items, there) = l.passing(&Filter { people, ..Default::default() }, &[], None).unwrap().unwrap();
                     assert_eq!(*there, places_of(&r, &items), "round {round}");
                     lifts.retain(|i, _| items.has(*i));
                     places = Some(there);

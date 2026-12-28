@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { Told } from '@shared/types'
 import { app, config, KEYS_HINT, set, useTold } from '../lib/app'
-import { keys } from '../lib/say'
+import { keys, named } from '../lib/say'
 import { Icon } from '../parts/bits'
 import { Eyes, Glyph } from '../parts/glyphs'
 import { Group, Keys, Row, Toggle } from './fields'
-import { AddFolders, Allow, named, turn, useSources } from './sources'
+import { AddFolders, Allow, turn, useSources } from './sources'
 
 const STEPS = ['Hello', 'What to search', 'Your key'] as const
 

@@ -40,7 +40,14 @@
 .narrower button.on { background: var(--sel); color: var(--acc); font-weight: 550; }
 .narrow.within { position: relative; }
 .within > button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.within .narrower { right: 0; grid-template-columns: 240px; }
+.within .narrower { right: 0; grid-template-columns: 280px; }
+.within h4:not(:first-child) { padding-top: 12px; }
+/* a folder: the sign that unfolds it, then its name */
+.fold1 { display: grid; grid-template-columns: 22px minmax(0, 1fr); align-items: center; }
+.narrower .twist { display: grid; place-items: center; width: 22px; height: 28px; padding: 0; color: var(--faint); }
+.twist .glyph { transition: transform .16s; }
+.twist[aria-expanded=true] .glyph { transform: rotate(90deg); }
+.narrower .fold1.on button:last-child { background: var(--sel); color: var(--acc); font-weight: 550; }
 .within p { padding: 7px 9px 3px; color: var(--faint); font-size: 12px; }
 
 .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280px, 46%) 1fr; }

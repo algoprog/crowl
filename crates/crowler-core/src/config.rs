@@ -63,11 +63,15 @@ settings! {
         name: String = String::new(),
         /// What is in it, in a line: for you, and for AI assistants that choose where to look.
         about: String = String::new(),
+        /// The collection that this one is a part of, by its id: who looks in that one looks in this one too. What a part
+        /// does not say itself, it takes from there. Empty: it is a part of none.
+        part_of: String = String::new(),
         /// Folders that are read for it. "~" is the home folder.
         folders: Vec<String> = vec![],
         /// Left out of them, as in a .gitignore, beside what is left out everywhere.
         skip: Vec<String> = vec![],
-        /// Only files that fit one of these, as in a .gitignore ("*.pdf"). Empty: all.
+        /// Only files that fit one of these, as in a .gitignore ("*.pdf"). Empty: all. Without folders of its own, those
+        /// of the one it is a part of are looked through for them, or those of everything.
         only: Vec<String> = vec![],
         /// Whole sources that belong to it, by id ("web:docs", "slack", "apple-notes").
         sources: Vec<String> = vec![],
@@ -87,6 +91,9 @@ settings! {
         accent: String = "#f5b83d".into(),
         /// "roomy" or "tight" rows.
         rows: String = "roomy".into(),
+        /// Folders with at least so many things in them are offered where one chooses a collection, and named to AI
+        /// assistants: each folder can be searched like a collection. 0: none is offered.
+        folders_from: u32 = 25,
         /// Text size, 1 is normal.
         scale: f32 = 1.0,
         /// "top" or "center" of the screen the pointer is on.
@@ -500,6 +507,14 @@ pub fn expand(path: &str) -> PathBuf {
 
 pub fn home() -> PathBuf {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// The one path to a file or folder that is there, without links. Windows writes it in a form that no program shows and
+/// few open ("\\?\C:\x", "\\?\UNC\server\x"): here it is as people know it.
+pub fn real(p: &Path) -> Option<PathBuf> {
+    let p = p.canonicalize().ok()?;
+    let usual = p.to_str().and_then(|s| s.strip_prefix(r"\\?\")).map(|s| s.strip_prefix(r"UNC\").map_or(s.into(), |s| format!(r"\\{s}")));
+    Some(usual.map_or(p, PathBuf::from))
 }
 
 /// A full path, with the home folder as "~".

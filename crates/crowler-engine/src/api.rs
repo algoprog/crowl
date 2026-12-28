@@ -15,7 +15,7 @@ use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
-use crowler_core::collections::EVERYTHING;
+use crowler_core::collections::{EVERYTHING, is_folder};
 use crowler_core::config::{Config, EXPLAINED, Llm as LlmSettings};
 use crowler_core::index::Request;
 use crowler_core::query::Filter;
@@ -137,6 +137,7 @@ fn for_all() -> Router<Arc<Engine>> {
         .route("/v1/complete", get(complete))
         .route("/v1/item/{id}", get(item))
         .route("/v1/item/{id}/similar", get(similar))
+        .route("/v1/similar", post(like))
         .route("/v1/item/{id}/opened", post(opened))
         .route("/v1/item/{id}/pin", post(pin))
         .route("/v1/item/{id}/picture", get(item_picture))
@@ -174,6 +175,7 @@ fn for_the_user() -> Router<Arc<Engine>> {
         .route("/v1/source/{id}", patch(source_do))
         .route("/v1/collections", get(async |State(e): E| -> Got { Ok(Json(json!(apart(move || collections::list(&e)).await?))) }).post(add_collection))
         .route("/v1/collections/{id}", get(collection).patch(change_collection).delete(remove_collection))
+        .route("/v1/folders", get(folders))
         .route("/v1/site/{id}", get(async |State(e): E, Path(id): Path<String>| -> Got { Ok(Json(json!(apart(move || e.crawler()?.status(&id)).await?))) }))
         .route("/v1/connect", post(connect))
         .route("/v1/assistants", get(async |State(e): E| -> Got { Ok(Json(apart(move || Ok(assistants::state(&e))).await?)) }))
@@ -317,12 +319,12 @@ async fn search(a: Asks, Json(mut r): Json<Request>) -> Got {
     });
     Ok(Json(json!(found.await?)))
 }
-/// The user's collections go by their names too, and one that is not there is said. An app knows its own.
+/// The user's collections go by their names too, folders by their paths, and one that is not there is said. An app knows
+/// its own.
 fn named(p: &Place, f: &mut Filter) -> anyhow::Result<()> {
     if let Place::User(e) = p {
-        let c = e.ix.config();
         for some in [&mut f.collections, &mut f.not_in].into_iter().filter(|some| !some.is_empty()) {
-            *some = c.collections_called(some, &[]).map_err(|err| Unfit(said(&err)))?;
+            *some = e.ix.called(some, &[]).map_err(|err| Unfit(said(&err)))?;
         }
     }
     Ok(())
@@ -340,7 +342,9 @@ struct ByAddress {
 }
 fn by_address(a: &ByAddress) -> Filter {
     let list = |s: &str| s.split(',').filter(|x| !x.is_empty()).map(String::from).collect::<Vec<_>>();
-    Filter { kinds: list(&a.kind).iter().filter_map(|k| Kind::from_id(k)).collect(), groups: list(&a.group).iter().filter_map(|g| Group::from_id(g)).collect(), sources: list(&a.source), collections: list(&a.collection), ..Default::default() }
+    // (a folder may have a comma in its name)
+    let collections = if is_folder(&a.collection) { vec![a.collection.clone()] } else { list(&a.collection) };
+    Filter { kinds: list(&a.kind).iter().filter_map(|k| Kind::from_id(k)).collect(), groups: list(&a.group).iter().filter_map(|g| Group::from_id(g)).collect(), sources: list(&a.source), collections, ..Default::default() }
 }
 async fn search_by_address(who: Asks, Query(a): Query<ByAddress>) -> Got {
     let filter = by_address(&a);
@@ -377,7 +381,7 @@ async fn collection(State(e): E, Path(id): Path<String>) -> Got {
 }
 async fn add_collection(State(e): E, Json(new): Json<Value>) -> Got {
     let made = apart(move || {
-        let id = collections::add(&e, new, |_| Ok(()))?;
+        let id = collections::add(&e, new, collections::ANYTHING)?;
         collections::one(&e, &id, &[])
     });
     Ok(Json(json!(made.await?)))
@@ -387,7 +391,7 @@ async fn change_collection(State(e): E, Path(id): Path<String>, Json(p): Json<Va
         return Err(none("collection"));
     }
     let now = apart(move || {
-        collections::change(&e, &id, p, |_| Ok(()))?;
+        collections::change(&e, &id, p, collections::ANYTHING)?;
         collections::one(&e, &id, &[])
     });
     Ok(Json(json!(now.await?)))
@@ -396,7 +400,19 @@ async fn remove_collection(State(e): E, Path(id): Path<String>) -> Got {
     if id == EVERYTHING {
         return Err(bad("“everything” cannot be removed: it is all that Crowler keeps."));
     }
-    if apart(move || collections::remove(&e, &id)).await? { Ok(Json(json!({}))) } else { Err(none("collection")) }
+    if apart(move || collections::remove(&e, &id, collections::ANYTHING)).await? { Ok(Json(json!({}))) } else { Err(none("collection")) }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Folders {
+    r#in: String,
+    least: Option<usize>,
+    most: usize,
+}
+async fn folders(State(e): E, Query(f): Query<Folders>) -> Got {
+    let most = if f.most == 0 { 100 } else { f.most.min(1000) };
+    Ok(Json(json!(apart(move || collections::folders(&e, f.r#in.trim(), f.least, most)).await?)))
 }
 
 // ---- items
@@ -420,11 +436,21 @@ async fn item(a: Asks, Path(id): Path<u32>, Query(w): Query<Which>) -> Got {
     .ok_or_else(|| none("item"))
 }
 
-async fn similar(a: Asks, Path(id): Path<u32>, Query(w): Query<ByAddress>) -> Got {
-    let mut filter = by_address(&w);
+/// Things like one that Crowler has.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Like {
+    id: u32,
+    filter: Filter,
+    limit: usize,
+}
+async fn similar(who: Asks, Path(id): Path<u32>, Query(w): Query<ByAddress>) -> Got {
+    like(who, Json(Like { id, filter: by_address(&w), limit: w.limit })).await
+}
+async fn like(a: Asks, Json(mut l): Json<Like>) -> Got {
     let found = a.apart(move |_, p| {
-        named(p, &mut filter)?;
-        p.ix().similar(id, &filter, if w.limit == 0 { 30 } else { w.limit.min(200) })
+        named(p, &mut l.filter)?;
+        p.ix().similar(l.id, &l.filter, if l.limit == 0 { 30 } else { l.limit.min(200) })
     });
     Ok(Json(json!(found.await?)))
 }
@@ -587,6 +613,9 @@ async fn ingest(a: Asks, Path(source): Path<String>, Json(mut b): Json<Batch>) -
                 let c = e.ix.config();
                 for i in b.items.iter_mut().filter(|i| !i.collections.is_empty()) {
                     i.collections = c.collections_called(&i.collections, &[]).map_err(|err| Unfit(said(&err)))?;
+                    if let Some(f) = i.collections.iter().find(|c| is_folder(c)) {
+                        return Err(Unfit(format!("“{f}” is a folder. What you hand in can be in collections that somebody made.")).into());
+                    }
                     i.collections.retain(|id| id != EVERYTHING);
                 }
             }

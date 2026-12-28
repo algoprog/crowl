@@ -1,10 +1,12 @@
 //! The command line: asks the running engine and prints what it says.
 
+use std::collections::HashMap;
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use crowler_core::collections::{is_folder, shown};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 
@@ -13,17 +15,19 @@ use crate::take;
 
 const HELP: &str = "Crowler finds what is on this computer and in your accounts.
 
-  crowler search WORDS...     find things (add --json, --limit N, --kind mail,document, --source slack, --collection work)
+  crowler search WORDS...     find things (add --json, --limit N, --kind mail,document, --source slack, and to look only
+                              in some: --collection work, --collection ~/Code/ferry, --collection . for this folder)
   crowler ask QUESTION...     answer a question from your own things
   crowler show NUMBER         the text of a result
   crowler status              what is kept, and what is being read
   crowler sources             what can be read, and what is switched on
   crowler read SOURCE         read a source now
   crowler collections         your collections, and what is in each
+  crowler folders [PATH]      the folders with most in them, or those in one: each can be searched like a collection
   crowler collection NAME     makes a collection, or changes the one of that name. Any of these, as often as needed:
                               --folder PATH, --only '*.pdf', --skip PATTERN, --website ADDRESS, --source ID add to it,
-                              --about TEXT, --set apart=true, --set settings.indexing.learn.code=true change it,
-                              and --remove takes it away
+                              --part-of NAME, --about TEXT, --set apart=true, --set settings.indexing.learn.code=true
+                              change it, and --remove takes it away
   crowler set PATH VALUE      change a setting: crowler set look.theme '\"dark\"'
   crowler pause [MINUTES]     stop indexing for a while; `crowler resume` goes on
   crowler connect [NAME]      let an AI assistant search with Crowler, such as claude-code or codex; without a name, which
@@ -31,7 +35,8 @@ const HELP: &str = "Crowler finds what is on this computer and in your accounts.
   crowler mcp                 what an assistant starts to talk with Crowler (Model Context Protocol)
   crowler serve               run without the app
 
-In the words: \"exact phrase\", -without, in:slack, in:work (a collection), from:anna, type:pdf, before:2024-05, after:monday.";
+In the words: \"exact phrase\", -without, in:slack, in:work (a collection), in:~/Code (a folder), from:anna, type:pdf,
+before:2024-05, after:monday.";
 
 /// The running Crowler, as other programs reach it.
 pub struct Crowler {
@@ -63,6 +68,9 @@ impl Crowler {
     pub async fn get(&self, path: &str) -> Result<Value> {
         self.json(self.web.get(format!("{}{path}", self.base))).await
     }
+    async fn get_with(&self, path: &str, with: &[(&str, &str)]) -> Result<Value> {
+        self.json(self.web.get(reqwest::Url::parse_with_params(&format!("{}{path}", self.base), with)?)).await
+    }
     pub async fn post(&self, path: &str, body: Value) -> Result<Value> {
         self.json(self.web.post(format!("{}{path}", self.base)).json(&body)).await
     }
@@ -83,6 +91,15 @@ fn beside(all: &mut Value, more: Value) {
         (a, b) => *a = b,
     }
 }
+/// A folder as it is typed here, by its whole path: "." is the one where the command runs.
+fn whole(folder: String) -> String {
+    if folder.starts_with('~') { folder } else { std::path::absolute(&folder).map_or(folder, |p| p.to_string_lossy().into_owned()) }
+}
+/// Collections by their names, some with commas between them, and folders by their paths.
+fn places(typed: Vec<String>) -> Vec<String> {
+    let folder = |t: &str| t == "." || t == ".." || t.starts_with("./") || t.starts_with("../") || t.starts_with(".\\") || t.starts_with("..\\") || is_folder(t) && !t.contains("://");
+    typed.into_iter().flat_map(|t| if folder(&t) { vec![whole(t)] } else { t.split(',').filter(|x| !x.trim().is_empty()).map(String::from).collect() }).collect()
+}
 /// All values of an option that may be given several times.
 fn take_all(a: &mut Vec<String>, name: &str) -> Vec<String> {
     std::iter::from_fn(|| take(a, name)).collect()
@@ -102,7 +119,7 @@ pub fn run(dir: &Path, mut a: Vec<String>) -> Result<()> {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
         return rt.block_on(collection(&Crowler::here(dir, web()?)?, a.split_off(1), raw));
     }
-    let (limit, kind, source, within) = (take(&mut a, "--limit"), take(&mut a, "--kind"), take(&mut a, "--source"), take(&mut a, "--collection"));
+    let (limit, kind, source, within) = (take(&mut a, "--limit"), take(&mut a, "--kind"), take(&mut a, "--source"), places(take_all(&mut a, "--collection")));
     let what = a.remove(0);
     let words = a.join(" ");
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
@@ -114,7 +131,7 @@ pub fn run(dir: &Path, mut a: Vec<String>) -> Result<()> {
         match what.as_str() {
             "search" | "find" => {
                 let list = |s: &Option<String>| s.as_deref().unwrap_or("").split(',').filter(|x| !x.is_empty()).map(String::from).collect::<Vec<_>>();
-                let v = ask.post("/v1/search", json!({"text": words, "limit": limit.and_then(|l| l.parse::<usize>().ok()).unwrap_or(10), "filter": {"kinds": list(&kind), "sources": list(&source), "collections": list(&within)}})).await?;
+                let v = ask.post("/v1/search", json!({"text": words, "limit": limit.and_then(|l| l.parse::<usize>().ok()).unwrap_or(10), "filter": {"kinds": list(&kind), "sources": list(&source), "collections": within}})).await?;
                 if raw { println!("{}", serde_json::to_string_pretty(&v)?) } else { results(&v) }
             }
             "ask" => answer(&ask, &words).await?,
@@ -158,7 +175,22 @@ pub fn run(dir: &Path, mut a: Vec<String>) -> Result<()> {
                     println!("{}", serde_json::to_string_pretty(&v)?);
                     return Ok(());
                 }
-                v.as_array().into_iter().flatten().for_each(told);
+                // a part comes after what it is a part of
+                let mut deep: HashMap<&str, usize> = HashMap::new();
+                for c in v.as_array().into_iter().flatten() {
+                    let own = c["part_of"].as_str().and_then(|up| deep.get(up)).map_or(0, |d| d + 1);
+                    deep.insert(c["id"].as_str().unwrap_or(""), own);
+                    told(c, own);
+                }
+            }
+            "folders" => {
+                let of = if words.is_empty() || words.contains("://") { words } else { whole(words) };
+                let v = ask.get_with("/v1/folders", &[("in", &of)]).await?;
+                if raw {
+                    println!("{}", serde_json::to_string_pretty(&v)?);
+                    return Ok(());
+                }
+                v.as_array().into_iter().flatten().for_each(|f| println!("{:>8}  {}", f["items"], shown(f["path"].as_str().unwrap_or(""))));
             }
             "set" => {
                 let (path, value) = words.split_once(' ').context("crowler set PATH VALUE")?;
@@ -172,11 +204,11 @@ pub fn run(dir: &Path, mut a: Vec<String>) -> Result<()> {
     })
 }
 
-/// A collection in a few lines.
-fn told(c: &Value) {
+/// A collection in a few lines, so deep among those it is a part of.
+fn told(c: &Value, deep: usize) {
     let texts = |k: &str| c[k].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect::<Vec<_>>();
     let missing = texts("missing");
-    println!("{:<16} {:<28} {:>7}  {}", c["id"].as_str().unwrap_or(""), c["name"].as_str().unwrap_or(""), c["items"], if c["reading"] == true { "reading" } else { "" });
+    println!("{:<16} {:<28} {:>7}  {}", format!("{}{}", "  ".repeat(deep), c["id"].as_str().unwrap_or("")), c["name"].as_str().unwrap_or(""), c["items"], if c["reading"] == true { "reading" } else { "" });
     for f in texts("folders") {
         println!("    {f}{}", if missing.contains(&f) { "  (it is not there now)" } else { "" });
     }
@@ -194,10 +226,9 @@ fn told(c: &Value) {
 /// `crowler collection NAME ...`: makes it, changes it, shows it or takes it away.
 async fn collection(ask: &Crowler, mut a: Vec<String>, raw: bool) -> Result<()> {
     let remove = a.iter().position(|x| x == "--remove").map(|i| a.remove(i)).is_some();
-    let folder = |f: String| if f.starts_with('~') { f } else { std::path::absolute(&f).map_or(f, |p| p.to_string_lossy().into_owned()) };
-    let folders: Vec<String> = take_all(&mut a, "--folder").into_iter().map(folder).collect();
+    let folders: Vec<String> = take_all(&mut a, "--folder").into_iter().map(whole).collect();
     let more = [("folders", folders), ("only", take_all(&mut a, "--only")), ("skip", take_all(&mut a, "--skip")), ("sources", take_all(&mut a, "--source"))];
-    let (sites, about, sets) = (take_all(&mut a, "--website"), take(&mut a, "--about"), take_all(&mut a, "--set"));
+    let (sites, about, part_of, sets) = (take_all(&mut a, "--website"), take(&mut a, "--about"), take(&mut a, "--part-of"), take_all(&mut a, "--set"));
     if let Some(unknown) = a.iter().find(|x| x.starts_with("--")) {
         bail!("“{unknown}” is not something a collection has. `crowler help` says what it has.");
     }
@@ -208,7 +239,7 @@ async fn collection(ask: &Crowler, mut a: Vec<String>, raw: bool) -> Result<()> 
     let all = ask.get("/v1/collections").await?;
     let same = |c: &&Value, k: &str| c[k].as_str().is_some_and(|x| x.to_lowercase() == name.to_lowercase());
     let all = all.as_array().cloned().unwrap_or_default();
-    let there = all.iter().find(|c| same(c, "id")).or_else(|| all.iter().find(|c| same(c, "name")));
+    let there = ["id", "name", "path"].iter().find_map(|k| all.iter().find(|c| same(c, k)));
     let path = there.map(|c| format!("/v1/collections/{}", c["id"].as_str().unwrap_or("")));
     if remove {
         let path = path.with_context(|| format!("There is no collection “{name}”."))?;
@@ -229,8 +260,10 @@ async fn collection(ask: &Crowler, mut a: Vec<String>, raw: bool) -> Result<()> 
     if !sites.is_empty() {
         new["websites"] = json!(sites);
     }
-    if let Some(about) = about {
-        new["about"] = json!(about);
+    for (k, said) in [("about", about), ("part_of", part_of)] {
+        if let Some(said) = said {
+            new[k] = json!(said);
+        }
     }
     for s in sets {
         let (path, value) = s.split_once('=').context("crowler collection NAME --set PATH=VALUE")?;
@@ -244,7 +277,7 @@ async fn collection(ask: &Crowler, mut a: Vec<String>, raw: bool) -> Result<()> 
             ask.post("/v1/collections", new).await?
         }
     };
-    if raw { println!("{}", serde_json::to_string_pretty(&now)?) } else { told(&now) }
+    if raw { println!("{}", serde_json::to_string_pretty(&now)?) } else { told(&now, 0) }
     Ok(())
 }
 

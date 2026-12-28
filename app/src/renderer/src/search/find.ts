@@ -19,7 +19,7 @@ export function times(now = new Date()): Time[] {
   ]
 }
 
-export interface Look { text: string; tab: Group | null; time: Time | null; source: string | null; /** Collections, by id. None: everything. */ within: string[]; picture: string | null; only: number[]; looks: boolean; limit: number }
+export interface Look { text: string; tab: Group | null; time: Time | null; source: string | null; /** Collections by id, and folders by path. None: everything. */ within: string[]; picture: string | null; only: number[]; looks: boolean; limit: number }
 
 export interface Found {
   answer: Answer | null

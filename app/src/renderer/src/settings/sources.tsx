@@ -1,7 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import type { Guest, Kind, Source, Told } from '@shared/types'
 import { Kept, api, app, config, get, post, set, status, trouble, useTold } from '../lib/app'
-import { KINDS, ago, bytes, many, readying } from '../lib/say'
+import { KINDS, ago, bytes, many, named, readying } from '../lib/say'
 import { Icon } from '../parts/bits'
 import { Eyes, Glyph } from '../parts/glyphs'
 import { Bar, Choose, Count, Field, Group, Pick, Row, Some, Sure, Toggle, Words } from './fields'
@@ -186,8 +186,6 @@ export function Places({ now, set: put, none }: { now: string[]; set: (all: stri
 }
 export const both = (a: string[], b: string[]) => [...new Set([...a, ...b])]
 /** What a folder is called. "~" is all of the user's own. */
-export const named = (folder: string) => (folder === '~' ? 'My home folder' : folder.split(/[/\\]/).filter(Boolean).at(-1) ?? folder)
-
 /** Adds folders to those that are read, or all of the user's own at once. */
 export function AddFolders({ now, set: put }: { now: string[]; set: (all: string[]) => void }) {
   return (
