@@ -144,10 +144,14 @@ impl Kept {
         let mut db = db.lock();
         let r = f(&mut db);
         if r.as_ref().is_err_and(damaged) {
-            // (closed first: Windows takes no file away that is open)
+            // closed first: Windows takes no file away that is open. When another program has it open, too, it stays as it
+            // is until somebody has it alone, and what this one learns is known until this one ends
             *db = Connection::open_in_memory()?;
-            _ = std::fs::remove_file(file);
-            *db = open(file)?;
+            tables(&db)?;
+            match std::fs::remove_file(file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => tracing::info!("what greps keep is damaged, and cannot be made again now: {e}"),
+                _ => *db = open(file)?,
+            }
         }
         Ok(Some(r?))
     }
@@ -276,6 +280,19 @@ fn tidy(db: &Connection, most: u64) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// What it is made of.
+fn tables(db: &Connection) -> rusqlite::Result<()> {
+    // no journal beside it that outlives a change: whoever may not write here could not read it with one. What a crash
+    // costs is learned again
+    db.execute_batch(&format!(
+        "PRAGMA auto_vacuum = FULL; PRAGMA journal_mode = DELETE; PRAGMA synchronous = OFF; BEGIN IMMEDIATE;
+         CREATE TABLE IF NOT EXISTS folders (key INTEGER PRIMARY KEY, day INTEGER NOT NULL, data BLOB NOT NULL);
+         CREATE TABLE IF NOT EXISTS lists (key INTEGER PRIMARY KEY, day INTEGER NOT NULL, data BLOB NOT NULL);
+         CREATE TABLE IF NOT EXISTS tidied (key INTEGER PRIMARY KEY, day INTEGER NOT NULL);
+         PRAGMA user_version = {FORM}; COMMIT;"
+    ))
+}
+
 /// Opens it, or makes it. One that is damaged or of another version is made again. One that may only be read is.
 fn open(file: &Path) -> Result<Connection> {
     let ready = || -> Result<Connection> {
@@ -284,15 +301,7 @@ fn open(file: &Path) -> Result<Connection> {
         let form: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         anyhow::ensure!(form == 0 || form == FORM, "it is of another version");
         if form == 0 {
-            // no journal beside it that outlives a change: whoever may not write here could not read it with one. What a
-            // crash costs is learned again
-            db.execute_batch(&format!(
-                "PRAGMA auto_vacuum = FULL; PRAGMA journal_mode = DELETE; PRAGMA synchronous = OFF; BEGIN IMMEDIATE;
-                 CREATE TABLE IF NOT EXISTS folders (key INTEGER PRIMARY KEY, day INTEGER NOT NULL, data BLOB NOT NULL);
-                 CREATE TABLE IF NOT EXISTS lists (key INTEGER PRIMARY KEY, day INTEGER NOT NULL, data BLOB NOT NULL);
-                 CREATE TABLE IF NOT EXISTS tidied (key INTEGER PRIMARY KEY, day INTEGER NOT NULL);
-                 PRAGMA user_version = {FORM}; COMMIT;"
-            ))?;
+            tables(&db)?;
             #[cfg(unix)]
             std::fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
         }
@@ -390,10 +399,21 @@ mod tests {
         assert_eq!((of(&again, 1, "a", 5), again.list(1)), (None, None));
         assert!(Marks::read(vec![1, 0, 0, 0, 9]).is_none() && Marks::read(vec![]).is_none() && Marks::read(vec![0; 4]).is_some());
         // it happened while somebody had it open
+        drop(k);
         again.put_list(1, b"a list").unwrap();
         std::fs::write(&file, "a disk that lost it. ".repeat(900)).unwrap();
         assert!(again.list(1).is_none());
         again.put_list(1, b"a list").unwrap();
+        let other = Kept::new(Some(&file), MANY);
+        assert!(other.list(1).is_some());
+        // and while two had: Windows does not let one of them take it away, but what it learns helps it all the same
+        std::fs::write(&file, "a disk that lost it again. ".repeat(900)).unwrap();
+        assert!(again.list(1).is_none());
+        again.put_list(1, b"a list").unwrap();
+        assert!(again.list(1).is_some());
+        drop((again, other));
+        let k = Kept::new(Some(&file), MANY);
+        k.put_list(1, b"a list").unwrap();
         assert!(Kept::new(Some(&file), MANY).list(1).is_some());
     }
 

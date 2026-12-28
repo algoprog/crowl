@@ -529,12 +529,16 @@ pub(crate) fn merge(into: &mut Value, patch: &Value) {
 }
 
 /// "~/x" as a full path. Windows takes "C:/x" too, but the index knows what lies there as "C:\x": so it is written here.
+/// (One like "/x" is none of Windows: an app may have handed in what lies so on another computer.)
 pub fn expand(path: &str) -> PathBuf {
     let at = match path.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => home().join(rest.trim_start_matches(['/', '\\'])),
         _ => PathBuf::from(path),
     };
-    if cfg!(windows) { at.components().collect() } else { at }
+    match at.to_str() {
+        Some(p) if cfg!(windows) && at.is_absolute() => Path::new(&p.replace('/', "\\")).components().collect(),
+        _ => at,
+    }
 }
 
 pub fn home() -> PathBuf {
@@ -612,5 +616,7 @@ mod tests {
         assert!(p.is_absolute() && short(&p.to_string_lossy()).replace('\\', "/") == "~/Documents/a.pdf");
         assert_eq!(expand("/tmp/~x"), PathBuf::from("/tmp/~x"));
         assert_eq!(expand("C:/Users/ada/Tax papers/").to_string_lossy(), if cfg!(windows) { r"C:\Users\ada\Tax papers" } else { "C:/Users/ada/Tax papers/" });
+        assert_eq!(expand("//nas/scans/2025").to_string_lossy(), if cfg!(windows) { r"\\nas\scans\2025" } else { "//nas/scans/2025" });
+        assert_eq!(expand("/harbour/ada").to_string_lossy(), "/harbour/ada");
     }
 }

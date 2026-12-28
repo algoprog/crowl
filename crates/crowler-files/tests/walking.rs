@@ -124,6 +124,9 @@ fn one_walk_says_of_each_file_which_collections_it_is_in() {
     for (p, heard) in [("docs/a.log", false), ("docs/work/b.log", true), ("docs/work/.plan.txt", true), ("docs/.plan.txt", false), ("docs/node_modules/x/d.js", true), ("docs/node_modules/y/d.js", false), ("extra/e.txt", true)] {
         assert_eq!(r.hears(&root.join(p)), heard, "{p}");
     }
+    // (Windows may say only now that something was put into a folder)
+    t.read(&r, &AppSource::default()).unwrap();
+    t.same.clear();
     // other collections: nothing is read again, and each file is where it belongs now
     let mut some: Vec<serde_json::Value> = serde_json::from_value(some).unwrap();
     some[0]["folders"] = serde_json::json!(["@/docs/work/deep"]);
