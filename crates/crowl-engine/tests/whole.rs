@@ -1,10 +1,10 @@
 //! The engine as a program: started on a made-up folder, asked over HTTP, with a stand-in for the language model.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -410,7 +410,7 @@ fn keeps_an_apps_texts_here_when_it_asks_for_that() {
     let (s, v) = e.ask(&diary, "POST", "/v1/embeddings", Some(json!({"input": "Secretly picked hyacinths.", "input_type": "query"})));
     assert!(s == 503 && v["error"].as_str().unwrap().contains("this computer"), "{v}");
     search(&plants, "snowdrops");
-    let heard = |what: &str| read.lock().unwrap().iter().any(|t| t.contains(what));
+    let heard = |what: &str| read.lock().unwrap().texts.iter().any(|t| t.contains(what));
     assert!(heard("Openly") && heard("rent") && heard("Query: snowdrops") && !heard("Secretly") && !heard("hyacinths"));
     // nor of what an app says its words are enough for
     assert!(found(&search(&plants, "crocus"))[0] == "row" && !heard("Row 17"));
@@ -608,16 +608,23 @@ fn pretend(pieces: &'static [&'static str]) -> (u16, Receiver<Value>) {
     let (port, asked, _) = pretend_and_note(pieces);
     (port, asked)
 }
-/// The same, with the texts it made vectors of.
-fn pretend_and_note(pieces: &'static [&'static str]) -> (u16, Receiver<Value>, Arc<Mutex<Vec<String>>>) {
+/// What it was asked to make vectors of.
+#[derive(Default)]
+struct Noted {
+    texts: Vec<String>,
+    /// Requests it works on, and the most there were at the same time.
+    now: usize,
+    most: usize,
+}
+/// The same, with what it noted.
+fn pretend_and_note(pieces: &'static [&'static str]) -> (u16, Receiver<Value>, Arc<Mutex<Noted>>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     let (to, asked) = channel();
-    let read = Arc::new(Mutex::new(vec![]));
+    let read = Arc::new(Mutex::new(Noted::default()));
     let note = read.clone();
     std::thread::spawn(move || {
-        for s in l.incoming() {
-            let mut s = s.unwrap();
+        let answer = move |mut s: TcpStream, to: Sender<Value>, note: Arc<Mutex<Noted>>| {
             let mut r = BufReader::new(s.try_clone().unwrap());
             let (mut first, mut long) = (String::new(), 0);
             r.read_line(&mut first).unwrap();
@@ -636,17 +643,23 @@ fn pretend_and_note(pieces: &'static [&'static str]) -> (u16, Receiver<Value>, A
             if first.contains("/models") {
                 let b = json!({"data": [{"id": "small-one", "max_model_len": 4096}, {"id": "text-embed"}]}).to_string();
                 write!(s, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{b}", b.len()).unwrap();
-                continue;
+                return;
             }
             let b: Value = serde_json::from_slice(&b).unwrap();
             if first.contains("/embeddings") {
                 let texts: Vec<&str> = b["input"].as_array().unwrap().iter().map(|x| x.as_str().or(x["text"].as_str()).unwrap()).collect();
-                note.lock().unwrap().extend(texts.iter().map(|t| t.to_string()));
+                {
+                    let mut n = note.lock().unwrap();
+                    n.texts.extend(texts.iter().map(|t| t.to_string()));
+                    n.now += 1;
+                    n.most = n.most.max(n.now);
+                }
                 let all: Vec<Value> = texts.iter().enumerate().map(|(i, t)| json!({"index": i, "embedding": of_words(t)})).collect();
                 let b = json!({"data": all}).to_string();
                 std::thread::sleep(Duration::from_millis(100));
+                note.lock().unwrap().now -= 1;
                 write!(s, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{b}", b.len()).unwrap();
-                continue;
+                return;
             }
             to.send(b).unwrap();
             write!(s, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n").unwrap();
@@ -655,6 +668,10 @@ fn pretend_and_note(pieces: &'static [&'static str]) -> (u16, Receiver<Value>, A
                 s.flush().unwrap();
             }
             write!(s, "data: [DONE]\n\n").unwrap();
+        };
+        for s in l.incoming() {
+            let (s, to, note) = (s.unwrap(), to.clone(), note.clone());
+            std::thread::spawn(move || answer(s, to, note));
         }
     });
     (port, asked, read)
@@ -779,7 +796,9 @@ fn learns_texts_and_pictures_without_pauses_and_leaves_code_and_logs_to_their_wo
     let first: Vec<&Value> = r["results"].as_array().unwrap().iter().take(6).collect();
     assert!(first.iter().all(|x| x["item"]["kind"] == "image" && x["why"].as_array().unwrap().iter().any(|w| w["why"] == "looks")), "{first:?}");
 
-    let heard = |what: &str| read.lock().unwrap().iter().any(|t| t.contains(what));
+    // as many requests at the same time as a server gets by default, beside those that are not for learning
+    assert!((4..8).contains(&read.lock().unwrap().most), "{}", read.lock().unwrap().most);
+    let heard = |what: &str| read.lock().unwrap().texts.iter().any(|t| t.contains(what));
     // found by their words all the same (what the stand-in makes of a text may put another file before them)
     for (words, file) in [("moor boat quay", "moor.rs"), ("pump started keeper", "pump.log")] {
         let all = e.titles(words);
@@ -815,12 +834,12 @@ fn films_are_found_by_what_they_show_and_when_also_those_other_programs_keep() {
     assert_eq!(e.titles("brest")[0], "Summer in Brest.mp4");
 
     // each moment is learned together with what is known of the film
-    let said = |of: &str, at: &str| read.lock().unwrap().iter().any(|t| t.contains(of) && t.contains("\nvideo ") && t.contains(&format!("\nat {at}")));
-    assert!(said("Summer in Brest.mp4", "0:00") && said("Summer in Brest.mp4", "0:08"), "{:?}", read.lock().unwrap());
+    let said = |of: &str, at: &str| read.lock().unwrap().texts.iter().any(|t| t.contains(of) && t.contains("\nvideo ") && t.contains(&format!("\nat {at}")));
+    assert!(said("Summer in Brest.mp4", "0:00") && said("Summer in Brest.mp4", "0:08"), "{:?}", read.lock().unwrap().texts);
     // the words on a slide lead to the moment it is shown
     let all = e.post("/v1/search", json!({"text": "warm coat"}));
     let h = all["results"][0].clone();
-    assert_eq!((h["item"]["title"].as_str(), h["place"].as_str(), h["picture"].as_bool()), (Some("Summer in Brest.mp4"), Some("at 0:08"), Some(true)), "{all}\n{:?}", read.lock().unwrap());
+    assert_eq!((h["item"]["title"].as_str(), h["place"].as_str(), h["picture"].as_bool()), (Some("Summer in Brest.mp4"), Some("at 0:08"), Some(true)), "{all}\n{:?}", read.lock().unwrap().texts);
     assert_eq!(e.send("GET", &format!("/v1/picture/{}?most=200", h["chunk"]), None).0, 200);
 
     // a film that another program keeps, handed in with what that knows of it

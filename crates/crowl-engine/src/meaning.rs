@@ -300,12 +300,16 @@ impl std::fmt::Display for Ended {
 }
 impl std::error::Error for Ended {}
 
+/// Passages given to a model at once.
+pub const TEXTS: usize = 32;
+
 /// A server that speaks OpenAI's embeddings.
 pub struct Api {
     base: String,
     model: String,
     key: Option<String>,
     pictures: bool,
+    at_once: usize,
     web: reqwest::Client,
     on: tokio::runtime::Handle,
 }
@@ -364,6 +368,7 @@ impl Meaning {
                 model: c.api.model.clone(),
                 key: crate::keys::get(&c.api.key)?,
                 pictures: c.api.pictures,
+                at_once: c.api.at_once.clamp(1, 256),
                 web: crate::llm::web()?,
                 on,
             }))),
@@ -384,6 +389,13 @@ impl Meaning {
         match self {
             Meaning::Local(l) => l.start.vision.is_some(),
             Meaning::Api(a) => a.pictures,
+        }
+    }
+    /// How many times `TEXTS` passages, or how many pictures, it is given at the same time.
+    pub fn at_once(&self) -> usize {
+        match self {
+            Meaning::Local(_) => 1,
+            Meaning::Api(a) => a.at_once,
         }
     }
     /// Whether what it is given stays on this computer.
@@ -423,7 +435,11 @@ impl Meaning {
                 Ok(v.chunks_exact(t.dims).enumerate().map(|(i, v)| (!t.bad.contains(&i)).then(|| v.to_vec())).collect())
             }
             Meaning::Api(a) => {
-                let v = a.embed(json!(texts), Duration::from_secs(180))?;
+                let v = std::thread::scope(|s| {
+                    let all: Vec<_> = texts.chunks(TEXTS).map(|t| s.spawn(move || a.embed(json!(t), Duration::from_secs(180)))).collect();
+                    all.into_iter().map(|t| t.join().unwrap_or_else(|_| Err(anyhow!("The embedding server could not be asked.")))).collect::<Result<Vec<_>>>()
+                })?
+                .concat();
                 ensure!(v.len() == n, "The embedding server gave back {} vectors for {n} texts.", v.len());
                 Ok(v.into_iter().map(Some).collect())
             }

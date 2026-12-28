@@ -182,6 +182,9 @@ settings! {
         key: String = String::new(),
         /// It takes pictures too (as data addresses).
         pictures: bool = false,
+        /// Requests it gets at the same time while things are learned, each with up to 32 passages or a picture. A
+        /// server with a good graphics card does more of them in the same time.
+        at_once: usize = 4,
     }
 
     About {

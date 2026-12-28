@@ -8,15 +8,15 @@ use crowl_core::config::Category;
 use crowl_core::index::Index;
 use crowl_core::store::Todo;
 use crowl_core::{Kind, Media, in_background, now, said};
+use parking_lot::Mutex;
 
 use crate::engine::Engine;
-use crate::meaning::{Ended, Meaning};
+use crate::meaning::{Ended, Meaning, TEXTS};
 use crate::pictures::Thumbs;
 
 const SECOND: Duration = Duration::from_secs(1);
-/// Passages given to the model at once, and pictures between two such rounds.
-const TEXTS: u32 = 32;
-const PICTURES: u32 = 4;
+/// Pictures between two rounds of passages.
+const PICTURES: usize = 4;
 /// Items gone over at once, when it changed what is learned.
 const OVER: u32 = 500;
 /// The model is not loaded for each thing that comes in: a few of them wait this long for others. Until then they are
@@ -90,8 +90,8 @@ pub fn vectors(e: Arc<Engine>) {
             Err(err) => tracing::warn!("what is kept could not be gone over: {err:#}"),
         }
         if m.rests() {
-            let n: usize = all.iter().filter(|x| x.0.vectors().is_some()).map(|x| x.0.to_embed(TEXTS, None).map_or(0, |t| t.len())).sum();
-            if n > 0 && n < TEXTS as usize && few.get_or_insert_with(Instant::now).elapsed() < TOGETHER {
+            let n: usize = all.iter().filter(|x| x.0.vectors().is_some()).map(|x| x.0.to_embed(TEXTS as u32, None).map_or(0, |t| t.len())).sum();
+            if n > 0 && n < TEXTS && few.get_or_insert_with(Instant::now).elapsed() < TOGETHER {
                 drop(all);
                 drop(guests);
                 e.bell.wait(&mut seen, 10 * SECOND);
@@ -118,7 +118,10 @@ pub fn vectors(e: Arc<Engine>) {
                     e.tell_status();
                     e.tell_index();
                 }
-                std::thread::sleep(e.breath(t.elapsed()));
+                // another computer does the work: this one need not rest
+                if m.stays_here() {
+                    std::thread::sleep(e.breath(t.elapsed()));
+                }
             }
             Err(err) => {
                 e.tell("trouble", serde_json::json!(said(&err)));
@@ -134,7 +137,7 @@ fn some(e: &Engine, m: &Meaning, ix: &Index, turn: u64, pictures_first: bool) ->
         if pictures && !m.sees() {
             continue;
         }
-        let todo = ix.to_embed(if pictures { PICTURES } else { TEXTS }, Some(pictures))?;
+        let todo = ix.to_embed((if pictures { PICTURES } else { TEXTS } * m.at_once()) as u32, Some(pictures))?;
         if !todo.is_empty() {
             return if pictures { look(e, m, ix, turn, todo) } else { read(m, ix, turn, todo) };
         }
@@ -154,42 +157,30 @@ fn read(m: &Meaning, ix: &Index, turn: u64, todo: Vec<Todo>) -> anyhow::Result<u
 fn look(e: &Engine, m: &Meaning, ix: &Index, turn: u64, todo: Vec<Todo>) -> anyhow::Result<usize> {
     let c = ix.config();
     let kept = ix.kept();
-    // pictures are opened side by side, while the model looks at them one by one
-    let made = std::thread::scope(|s| -> anyhow::Result<Vec<Made>> {
-        let open: Vec<_> = todo
-            .iter()
-            .map(|t| {
-                let (tools, kept) = (&e.tools, &kept);
-                s.spawn(move || {
-                    in_background();
-                    let media = t.chunk.media.as_ref()?;
-                    crowl_files::look(media, kept, if t.chunk.page { 1800 } else { 1100 }, tools).ok()
-                })
-            })
-            .collect();
-        let mut made = vec![];
-        for (t, p) in todo.iter().zip(open) {
-            let squares = match (t.chunk.page, &t.chunk.media) {
-                // a film has many, and they are found as well with a third of the detail (docs/bench/films.txt)
-                (_, Some(Media::Moment(..))) => c.indexing.photo_tokens / 3,
-                (true, _) => c.indexing.page_tokens,
-                _ => c.indexing.photo_tokens,
-            };
-            let v = match p.join().ok().flatten() {
-                // it is gone, or cannot be opened
-                None => None,
-                Some(p) => {
-                    let (before, after) = ix.around(t);
-                    match m.picture(&p, &before, &after, squares) {
-                        Ok(v) => Some(v),
-                        Err(err) if err.is::<Ended>() => m.picture(&p, &before, &after, squares).ok(),
-                        Err(err) => return Err(err),
-                    }
-                }
-            };
-            made.push((t.chunk.id, t.item.id, true, v));
+    let one = |t: &Todo, turn: &Mutex<()>| -> anyhow::Result<Option<Vec<f32>>> {
+        in_background();
+        let squares = match (t.chunk.page, &t.chunk.media) {
+            // a film has many, and they are found as well with a third of the detail (docs/bench/films.txt)
+            (_, Some(Media::Moment(..))) => c.indexing.photo_tokens / 3,
+            (true, _) => c.indexing.page_tokens,
+            _ => c.indexing.photo_tokens,
+        };
+        let open = |media| crowl_files::look(media, &kept, if t.chunk.page { 1800 } else { 1100 }, &e.tools).ok();
+        // none: it is gone, or cannot be opened
+        let Some(p) = t.chunk.media.as_ref().and_then(open) else { return Ok(None) };
+        let (before, after) = ix.around(t);
+        // the model here looks at one after the other, a server at several at the same time
+        let _turn = (m.at_once() == 1).then(|| turn.lock());
+        match m.picture(&p, &before, &after, squares) {
+            Err(err) if err.is::<Ended>() => Ok(m.picture(&p, &before, &after, squares).ok()),
+            v => v.map(Some),
         }
-        Ok(made)
+    };
+    let turns = Mutex::new(());
+    let made = std::thread::scope(|s| {
+        let all: Vec<_> = todo.iter().map(|t| s.spawn(|| one(t, &turns))).collect();
+        // one that upsets what opens pictures is left out
+        all.into_iter().zip(&todo).map(|(v, t)| Ok((t.chunk.id, t.item.id, true, v.join().unwrap_or(Ok(None))?))).collect::<anyhow::Result<Vec<Made>>>()
     })?;
     ix.embedded(turn, &made)?;
     Ok(made.len())
@@ -199,6 +190,7 @@ fn look(e: &Engine, m: &Meaning, ix: &Index, turn: u64, todo: Vec<Todo>) -> anyh
 pub fn sorting(e: Arc<Engine>) {
     in_background();
     while !e.ending.is() {
+        let mut again = 60 * SECOND;
         for ix in [&e.ix].into_iter().chain(e.guests.open().iter().map(|g| &g.ix)) {
             loop {
                 match ix.sort(false, &|| !e.ending.is()) {
@@ -207,13 +199,14 @@ pub fn sorting(e: Arc<Engine>) {
                     Err(err) => {
                         // they are found all the same, only not as quickly
                         tracing::warn!("the vectors stay as they are: {err:#}");
+                        again = 1800 * SECOND;
                         break;
                     }
                 }
             }
         }
         let t = Instant::now();
-        while t.elapsed() < 60 * SECOND && !e.ending.is() {
+        while t.elapsed() < again && !e.ending.is() {
             std::thread::sleep(SECOND);
         }
     }
