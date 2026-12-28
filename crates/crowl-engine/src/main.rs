@@ -95,9 +95,24 @@ pub fn disk_free(dir: &Path) -> Option<u64> {
     fs4::available_space(at).ok()
 }
 
+/// Each part of an index is a file that stays open, and an index has more of them the larger it is. At first a program
+/// may only have a few hundred open, on macOS 256.
+#[cfg(unix)]
+fn may_open_many() {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let now = getrlimit(Resource::Nofile);
+    // macOS says that there is no end to it, and yet refuses more than this
+    let most = now.maximum.unwrap_or(u64::MAX).min(10_240);
+    if now.current.is_some_and(|n| n < most) && let Err(e) = setrlimit(Resource::Nofile, Rlimit { current: Some(most), maximum: now.maximum }) {
+        tracing::warn!("no more than {:?} files can be open: {e}", now.current);
+    }
+}
+
 /// Runs until it is told to stop, or (with `--with-parent`) until the program that started it ends.
 fn serve(dir: &Path, with_parent: bool, how: engine::Start) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("{} cannot be used", dir.display()))?;
+    #[cfg(unix)]
+    may_open_many();
     let lock = std::fs::File::create(dir.join("engine.lock"))?;
     if lock.try_lock().is_err() {
         bail!("Crowl is already running.");
