@@ -1205,7 +1205,9 @@ impl Index {
             varied(&mut hits, c.ranking.variety);
         }
         hits.truncate(limit);
-        let texts: HashMap<u32, Chunk> = hits.par_iter().filter_map(|h| self.store.chunks_of(h.item.id, 0, 1).ok()?.pop()).map(|c| (c.item, c)).collect();
+        // the list is of use without them too
+        let texts = self.store.first_of(&hits.iter().map(|h| h.item.id).collect::<Vec<_>>()).unwrap_or_default();
+        let texts: HashMap<u32, Chunk> = texts.into_iter().map(|c| (c.item, c)).collect();
         for h in &mut hits {
             if let Some(c) = texts.get(&h.item.id) {
                 (h.chunk, h.place) = (c.id, c.place.clone());

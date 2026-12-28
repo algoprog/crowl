@@ -491,6 +491,10 @@ impl Store {
     pub fn chunks(&self, want: &[u64]) -> Result<Vec<Chunk>> {
         self.each(&format!("SELECT {CHUNK} FROM chunks c WHERE c.id = ?1"), &want.iter().map(|i| *i as i64).collect::<Vec<_>>(), chunk)
     }
+    /// The first passage of each of these items that has any.
+    pub fn first_of(&self, items: &[u32]) -> Result<Vec<Chunk>> {
+        self.each(&format!("SELECT {CHUNK} FROM chunks c WHERE c.item = ?1 ORDER BY c.ord LIMIT 1"), &items.iter().map(|i| *i as i64).collect::<Vec<_>>(), chunk)
+    }
     pub fn chunks_of(&self, item: u32, from: u32, most: u32) -> Result<Vec<Chunk>> {
         let mut texts = self.pack.reader();
         self.reading(|c| Ok(c.prepare_cached(&format!("SELECT {CHUNK} FROM chunks c WHERE c.item = ?1 AND c.ord >= ?2 ORDER BY c.ord LIMIT ?3"))?.query_map([item, from, most], |r| chunk(r, &mut texts))?.collect::<rusqlite::Result<_>>()?))
