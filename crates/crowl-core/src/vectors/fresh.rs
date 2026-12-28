@@ -141,6 +141,10 @@ impl Fresh {
     /// Gives the room made ahead back to the disk, and first closes the gaps removals left, when they are worth it.
     /// Says whether it did.
     pub fn tidy(&mut self) -> Result<bool> {
+        // the table keeps the room of the most it ever held
+        if self.of_chunk.capacity() / 8 > self.of_chunk.len() {
+            self.of_chunk.shrink_to(self.of_chunk.len() * 2);
+        }
         if self.free.len() < GROW || self.free.len() * 8 < self.rows {
             if self.room > self.rows + GROW {
                 self.size(self.rows.max(1))?;

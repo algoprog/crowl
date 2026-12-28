@@ -1218,7 +1218,9 @@ mod tests {
                 true
             }).unwrap());
             sort_all(&v, 100, true);
-            assert!(v.len() == 5999 && v.sorted().len() == 1 && v.inner.read().fresh.of_chunk.len() <= 100);
+            assert!(v.len() == 5999 && v.sorted().len() == 1);
+            let left = { let i = v.inner.read(); (i.fresh.of_chunk.len(), i.fresh.of_chunk.capacity()) };
+            assert!(left.0 <= 100 && left.1 < 1000, "how many are left, and what the table has room for: {left:?}");
             assert!(!v.has(11) && v.has(21) && first(&v, 7000) == 21 && first(&v, 20) != 21);
             // and the same while parts are put together
             put(&v, &all, 6000..9000);
