@@ -1,5 +1,5 @@
 //! Writes web pages as Markdown, one file for each, to look at or to be scored:
-//! `cargo run --release -p crowl-page --example clean -- FOLDER OUT`
+//! `cargo run --release -p crowl-page --example pages -- FOLDER OUT`
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};

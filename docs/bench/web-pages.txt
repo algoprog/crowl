@@ -1,4 +1,4 @@
-How cleanly web pages become text: cargo run --release -p crowl-page --example clean -- FOLDER OUT
+How cleanly web pages become text: cargo run --release -p crowl-page --example pages -- FOLDER OUT
 WCXB (github.com/Murrough-Foley/web-content-extraction-benchmark, CC BY 4.0): pages of seven kinds with what is their
 main text. F1 of the words a page, the mean of all pages, as the test's own program counts it. 26 December 2026.
 
