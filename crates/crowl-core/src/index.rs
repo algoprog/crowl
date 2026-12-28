@@ -528,7 +528,7 @@ impl Index {
     /// with these.
     pub fn refresh_often(&self) -> Result<()> {
         const MOST: usize = 1000;
-        let ids: Vec<u32> = self.foremost(&self.allowed(&Filter::default())?, false, true, MOST).into_iter().map(|x| x.1).collect();
+        let ids: Vec<u32> = self.foremost(&self.allowed(&Filter::default(), false)?, false, true, MOST).into_iter().map(|x| x.1).collect();
         let items: HashMap<u32, Item> = self.store.items(&ids)?.into_iter().map(|i| (i.id, i)).collect();
         self.words.set_often(ids.iter().filter_map(|i| Some(items.get(i)?.title.as_str())));
         Ok(())
@@ -838,7 +838,8 @@ impl Index {
 
     // ---- searching
 
-    fn allowed(&self, f: &Filter) -> Result<Allowed> {
+    /// `found`: only what the word index and the vectors find will be asked about, and not what is just coming in.
+    fn allowed(&self, f: &Filter, found: bool) -> Result<Allowed> {
         let mut kinds = 0u32;
         for k in f.kinds.iter().copied().chain(f.groups.iter().flat_map(|g| Kind::ALL.iter().copied().filter(move |k| k.group() == *g))) {
             kinds |= 1 << k as u8;
@@ -852,7 +853,11 @@ impl Index {
         }
         let sources = self.searched(&f.sources);
         let bits = sources.as_ref().map_or(u32::MAX, |s| s.iter().enumerate().filter(|(_, may)| **may).fold(0, |bits, (i, _)| bits | 1 << (i & 31)));
-        let (only, places) = self.words.passing(f)?.unzip();
+        let known = found.then(|| crate::lexical::Known {
+            kinds,
+            sources: sources.as_ref().map(|may| self.sources.read().iter().filter(|(n, _)| may.get(*n as usize) == Some(&true)).map(|(_, id)| id.clone()).collect()),
+        });
+        let (only, places) = self.words.passing(f, known.as_ref())?.unzip();
         let facts = self.facts.view();
         Ok(Allowed { asked: facts.asking(), facts, kinds, sources, bits, after: f.after.unwrap_or(Millis::MIN), before: f.before.unwrap_or(Millis::MAX), pinned: f.pinned, looks: f.looks, only, places })
     }
@@ -872,7 +877,9 @@ impl Index {
         let t = Instant::now();
         let q = self.read(r);
         let filter = q.filter.clone().and(&r.filter);
-        let mut allowed = self.allowed(&filter)?;
+        let blank = q.words.is_empty() && q.phrases.is_empty();
+        let browsed = blank && (r.picture.is_empty() || question.is_none());
+        let mut allowed = self.allowed(&filter, !browsed)?;
         if !r.only.is_empty() {
             let these: Items = r.only.iter().copied().collect();
             allowed.only = Some(Arc::new(match &allowed.only {
@@ -881,8 +888,7 @@ impl Index {
             }));
         }
         let limit = if r.limit == 0 { 40 } else { r.limit.min(2000) };
-        let blank = q.words.is_empty() && q.phrases.is_empty();
-        if blank && (r.picture.is_empty() || question.is_none()) {
+        if browsed {
             return self.browse(&q, filter, &allowed, limit);
         }
         let c = self.config();
@@ -1252,7 +1258,7 @@ impl Index {
 
     /// Whether a search with this filter may find an item.
     pub fn finds(&self, item: u32, f: &Filter) -> Result<bool> {
-        let a = self.allowed(f)?;
+        let a = self.allowed(f, false)?;
         Ok(a.facts.brief(item).is_some_and(|b| a.passes(item, &b)))
     }
 
@@ -1260,7 +1266,7 @@ impl Index {
     /// is not known.
     pub fn similar(&self, item: u32, f: &Filter, limit: usize) -> Result<Vec<Hit>> {
         let chunks = self.store.chunks_of(item, 0, 12)?;
-        let allowed = self.allowed(f)?;
+        let allowed = self.allowed(f, true)?;
         let c = Config { ranking: crate::config::Ranking { used: 0.0, fresh: 0.0, ..Default::default() }, ..(*self.config()).clone() };
         let most = limit * 6 + 20;
         if let Some(v) = self.vectors() {
@@ -1787,6 +1793,102 @@ mod tests {
         assert_eq!(only(Filter { groups: vec![Group::Messages], ..Default::default() }).len(), 1);
         assert_eq!(only(Filter { exts: vec!["pdf".into()], ..Default::default() }).len(), 1);
         assert_eq!(only(Filter { places: vec!["documents".into()], ..Default::default() }).len(), 3);
+    }
+
+    #[test]
+    fn each_filter_finds_just_what_fits() {
+        use std::collections::BTreeSet;
+        const DAY: Millis = 86_400_000;
+        let d = tempfile::tempdir().unwrap();
+        let ix = Index::open(&d.path().join("index"), Config::default()).unwrap();
+        ix.set_model("test", 64).unwrap();
+        let names = ["files", "mail:home", "mail:work", "notes\tof mine"];
+        let sources = names.map(|s| ix.source(s, s).unwrap());
+        let t = now();
+        // `again`: what is known of it is another, its words are the same
+        let put = |i: u64, again: u64| {
+            let same = |n: u64, of: u64| crate::model::hash64(&[&format!("{i} {n}")]) % of;
+            let h = |n: u64, of: u64| crate::model::hash64(&[&format!("{i} {n} {again}")]) % of;
+            let kind = [Kind::Document, Kind::Document, Kind::Document, Kind::Sheet, Kind::Mail, Kind::Mail, Kind::Mail, Kind::Note, Kind::Event, Kind::Image][same(0, 10) as usize];
+            let mut f = item(kind, &format!("/n/{i}"), &format!("Harbour {i}"), &format!("The keeper of the harbour has {i} boats."));
+            let date = |n: u64| (h(n, 9) > 0).then(|| t - (h(n + 1, 400) * DAY as u64 + h(n + 2, DAY as u64)) as i64);
+            (f.created, f.modified) = (date(1), date(4));
+            f.people = vec![["Anna Rossi", "Ben Okafor", "Cleo Brandt"][same(7, 3) as usize].into()];
+            f.starred = h(8, 30) == 0;
+            f.extra = json!({"level": h(9, 5)}).as_object().unwrap().clone();
+            if kind == Kind::Image {
+                f.parts.push(Part::Picture { media: Media::File(format!("/n/{i}")), place: String::new(), words: String::new(), page: false });
+            }
+            ix.put(sources[same(10, 4) as usize], 1, f).unwrap()
+        };
+        let check = |seed: u64| {
+            let all: Vec<Item> = ix.store.items(&(1..=700).collect::<Vec<_>>()).unwrap();
+            assert_eq!(all.len(), 700);
+            let mut asked = 0;
+            for n in 0..80u64 {
+                let h = |k: u64, of: u64| crate::model::hash64(&[&format!("{seed} {n} {k}")]) % of;
+                let mut f = Filter::default();
+                match h(0, 3) {
+                    0 => f.kinds = vec![[Kind::Sheet, Kind::Event, Kind::Image, Kind::Document][h(1, 4) as usize]],
+                    1 => f.groups = vec![[Group::Mail, Group::Notes][h(1, 2) as usize]],
+                    _ => {}
+                }
+                if h(2, 3) == 0 {
+                    f.sources = vec![["mail", "mail:work", names[3]][h(3, 3) as usize].into()];
+                }
+                if h(4, 2) == 0 {
+                    f.after = Some(t - (h(5, 420) * DAY as u64 + h(6, DAY as u64)) as i64);
+                }
+                if h(7, 3) == 0 {
+                    f.before = Some(f.after.unwrap_or(t - 400 * DAY) + (h(8, 60) * DAY as u64 + h(9, DAY as u64)) as i64);
+                }
+                (f.pinned, f.looks) = (h(10, 6) == 0, h(11, 6) == 0);
+                if h(12, 5) == 0 {
+                    f.people = vec!["ben".into()];
+                }
+                if h(13, 5) == 0 {
+                    f.extra = json!({"level": [1, 3]}).as_object().unwrap().clone();
+                }
+                let fits = |i: &&Item| {
+                    let date = i.date() / 60_000 * 60_000;
+                    (f.kinds.is_empty() || f.kinds.contains(&i.kind))
+                        && (f.groups.is_empty() || f.groups.contains(&i.kind.group()))
+                        && f.sources.iter().all(|s| i.source == *s || i.source.starts_with(&format!("{s}:")))
+                        && f.after.is_none_or(|a| date >= a)
+                        && f.before.is_none_or(|b| date < b)
+                        && (!f.pinned || i.pinned || i.starred)
+                        && (!f.looks || i.kind == Kind::Image)
+                        && (f.people.is_empty() || i.people[0].starts_with("Ben"))
+                        && (f.extra.is_empty() || [1, 3].contains(&i.extra["level"].as_u64().unwrap()))
+                };
+                let want: BTreeSet<u32> = all.iter().filter(fits).map(|i| i.id).collect();
+                let found: BTreeSet<u32> = ix.search(&Request { text: "harbour".into(), filter: f.clone(), limit: 2000, ..Default::default() }, None).unwrap().results.iter().map(|h| h.item.id).collect();
+                assert_eq!(found, want, "{f:?}");
+                let allowed = ix.allowed(&f, true).unwrap();
+                asked += (f.people.is_empty() && f.extra.is_empty() && allowed.only.is_some()) as usize;
+                if !f.looks {
+                    let near = ix.near(&ix.vectors().unwrap(), &meaning("harbour"), 2000, &allowed, None).unwrap();
+                    assert_eq!(near.texts.iter().map(|h| h.item).collect::<BTreeSet<_>>(), want, "{f:?}");
+                }
+            }
+            assert!((20..70).contains(&asked), "{asked} filters asked the marks what is known of all");
+        };
+        (0..700).for_each(|i| _ = put(i, 0));
+        settle(&ix);
+        check(1);
+        // changed so that no word of it did, but a picture may be another: each is found by what it is now
+        let image = |i: u64| ix.store.item(i as u32 + 1).unwrap().unwrap().kind == Kind::Image;
+        assert!((0..700).step_by(3).all(|i| put(i, 1) == Put::Same || image(i)));
+        (5..700).step_by(40).for_each(|i| ix.pin(i, true).unwrap());
+        assert!(ix.store.waiting().unwrap().2 > 200);
+        settle(&ix);
+        check(2);
+        // handed in as it is, or pinned as it was, there is nothing to write
+        assert!((0..700).step_by(3).all(|i| put(i, 1) == Put::Same));
+        ix.pin(5, true).unwrap();
+        assert_eq!(ix.store.waiting().unwrap().2, 0);
+        ix.pin(5, false).unwrap();
+        assert_eq!(ix.store.waiting().unwrap().2, 1);
     }
 
     #[test]

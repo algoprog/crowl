@@ -24,7 +24,7 @@ use tantivy::schema::{Field, IndexRecordOption};
 use tantivy::{DocId, InvertedIndexReader, Searcher, TERMINATED, Term};
 
 use super::Lift;
-use super::marks::Wanted;
+use super::marks::{Known, Wanted};
 use super::tops::{self, Bounds, Rest, STRETCH, Told, Tops};
 use crate::ahead::Ahead;
 use crate::best::{Hit, Top};
@@ -70,8 +70,8 @@ pub struct Ready {
     /// By field: the usual length, and by the code of a length what that takes from a word.
     usual: [f32; FIELDS],
     lengths: [[f32; 256]; FIELDS],
-    /// What the last filters let through, the latest one last.
-    passing: Mutex<Vec<(String, Passing)>>,
+    /// What the last filters let through, the latest one last. None: the marks are of no use for it.
+    passing: Mutex<Vec<(String, Option<Passing>)>>,
     fields: [Field; FIELDS],
     /// Where the lists of the last words are.
     lists: Mutex<HashMap<(usize, String), Lists>>,
@@ -90,6 +90,10 @@ pub struct Place {
 }
 /// So many filters are kept, while what they let through takes no more memory than this.
 const KEPT: (usize, usize) = (8, 32 << 20);
+/// The marks are asked for what is known of items without them too, when so many have it at most: one for so many
+/// passages there are, and no more than this. To go through them takes a moment, but only for the first search of some.
+const KNOWN: u64 = 4;
+const NAMED: u64 = 1 << 22;
 /// And so many words, each in all parts.
 const WORDS: usize = 20_000;
 impl Place {
@@ -255,23 +259,38 @@ impl Ready {
         Ok(!without.is_empty())
     }
 
-    /// The items that pass what a filter asks of the marks. None: it asks nothing of them.
-    pub fn passing(&self, f: &Filter) -> Result<Option<Passing>> {
-        let Some(wanted) = Wanted::of(f) else { return Ok(None) };
-        let named = format!("{:?}", (&f.people, &f.places, &f.categories, &f.exts, &f.extra));
+    /// The items that pass what a filter asks of the marks. None: it asks nothing of them. With `known`, what else is
+    /// known of every item is asked of them too where so few have it that this takes less than to look each up.
+    pub fn passing(&self, f: &Filter, known: Option<&Known>) -> Result<Option<Passing>> {
+        let (mut wanted, known) = (Wanted::of(f), known.map(|k| Wanted::known(f, k)).filter(|k| !k.is_empty()));
+        if wanted.is_empty() && known.is_none() {
+            return Ok(None);
+        }
+        let named = format!("{wanted:?} {known:?}");
         if let Some((_, passing)) = self.passing.lock().iter().find(|k| k.0 == named) {
-            return Ok(Some(passing.clone()));
+            return Ok(passing.clone());
+        }
+        if let Some(known) = known {
+            let parts: Vec<&InvertedIndexReader> = self.parts.iter().map(|p| &*p.marks).collect();
+            wanted.and_few(known, &parts, (self.passages() / KNOWN).min(NAMED))?;
+        }
+        if wanted.is_empty() {
+            self.keep(named, None);
+            return Ok(None);
         }
         let of = |p: &Part| wanted.find(&p.marks, &p.items, p.alive.as_ref(), p.passages).map(|(items, passages)| (items, Place::new(p.id, passages)));
         let (items, places): (Vec<Items>, Vec<Place>) = self.parts.par_iter().map(of).collect::<Result<Vec<_>>>()?.into_iter().unzip();
         let passing = (Arc::new(items.into_par_iter().reduce(Items::default, |a, b| a.or(&b))), Arc::new(places));
+        self.keep(named, Some(passing.clone()));
+        Ok(Some(passing))
+    }
+    fn keep(&self, named: String, passing: Option<Passing>) {
         let mut kept = self.passing.lock();
-        kept.push((named, passing.clone()));
+        kept.push((named, passing));
         let room = |p: &Passing| p.0.room() + p.1.iter().map(|p| p.passages.room()).sum::<usize>();
-        while kept.len() > 1 && (kept.len() > KEPT.0 || kept.iter().map(|k| room(&k.1)).sum::<usize>() > KEPT.1) {
+        while kept.len() > 1 && (kept.len() > KEPT.0 || kept.iter().flat_map(|k| &k.1).map(room).sum::<usize>() > KEPT.1) {
             kept.remove(0);
         }
-        Ok(Some(passing))
     }
 
     /// The passages at these places, each with its item, by the numbers the store has for them. None: the parts are others
@@ -1017,7 +1036,7 @@ mod tests {
                 4 => {
                     // only those of one or two people, some of whom are nearly everywhere
                     let people = (0..rng.random_range(1..3)).map(|_| common(&mut rng)).collect();
-                    let (items, there) = l.passing(&Filter { people, ..Default::default() }).unwrap().unwrap();
+                    let (items, there) = l.passing(&Filter { people, ..Default::default() }, None).unwrap().unwrap();
                     assert_eq!(*there, places_of(&r, &items), "round {round}");
                     lifts.retain(|i, _| items.has(*i));
                     places = Some(there);

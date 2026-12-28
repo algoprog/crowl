@@ -39,6 +39,13 @@ pub const LIVE: u8 = 4;
 /// There is a picture of it: a photo, a page that was looked at, a picture in it.
 pub const LOOKS: u8 = 8;
 const MINUTE: Millis = 60_000;
+fn in_minutes(date: Millis) -> i32 {
+    (date / MINUTE).clamp(i32::MIN as i64, i32::MAX as i64) as i32
+}
+/// The day of a date as it is kept here, counted from the first of 1970.
+pub fn day(date: Millis) -> i32 {
+    in_minutes(date).div_euclid(24 * 60)
+}
 
 impl Brief {
     #[allow(clippy::too_many_arguments)]
@@ -47,7 +54,7 @@ impl Brief {
             kind: kind as u8,
             flags: flags | LIVE,
             src,
-            date: (date / MINUTE).clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+            date: in_minutes(date),
             used: (used / MINUTE).clamp(0, u32::MAX as i64) as u32,
             opened: (opened / MINUTE).clamp(0, u32::MAX as i64) as u32,
             uses: uses.min(u16::MAX as u32) as u16,

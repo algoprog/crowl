@@ -626,7 +626,7 @@ struct Sample {
 /// Whether a filter lets so few through that it takes less to ask for each row of a list whether it may be found than
 /// to compare them all.
 fn few(some: &[Sample]) -> bool {
-    some.iter().filter(|s| s.may).count() * 64 < some.len()
+    some.iter().filter(|s| s.may).count() * 16 < some.len()
 }
 
 /// Lists read in the first round of a search, and in all of it; and those of which hardly any row may be found, where
@@ -772,24 +772,28 @@ impl Search<'_> {
     /// The same for lists of which hardly any row may be found, each with its middle, part and number: only those that
     /// may are compared, and tell how much more alike than its middle a row is.
     fn rare(&self, parts: &[Arc<Part>], lists: &[(f32, u32, u32)], sieve: Option<&Sieve>, before: [Top; 2]) -> ([Top; 2], Sums) {
-        let may = |(middle, p, l): &(f32, u32, u32)| {
-            let (b, mut may) = (parts[*p as usize].list(*l as usize), vec![]);
-            may.extend(b.rows.iter().enumerate().filter(|(_, r)| sieve.is_none_or(|s| s.may(r.item())) && self.only.row(r)).map(|(i, _)| (*p, *l as usize, i, *middle)));
-            if let Some(late) = self.only.item {
-                late.expect(&mut may.iter().map(|x| b.rows[x.2].item()));
+        // of many at once, so that what is needed of them comes from the disk at the same time
+        let may = |some: &[(f32, u32, u32)]| {
+            let of = |p: u32, l: u32| parts[p as usize].list(l as usize);
+            let mut may = vec![];
+            for (middle, p, l) in some {
+                may.extend(of(*p, *l).rows.iter().zip(0u32..).filter(|(r, _)| sieve.is_none_or(|s| s.may(r.item())) && self.only.row(r)).map(|(r, i)| (*p, *l, i, *middle, r.item())));
             }
-            may.retain(|x| self.only.item(&b.rows[x.2]) && b.here(x.2));
+            if let Some(late) = self.only.item {
+                late.expect(&mut may.iter().map(|x| x.4));
+                may.retain(|x| late.may(x.4));
+            }
+            may.retain(|x| of(x.0, x.1).here(x.2 as usize));
             may
         };
-        let mut those: Vec<(u32, usize, usize, f32)> = lists.par_iter().with_min_len(64).flat_map_iter(may).collect();
-        // of each part many at once, so that what is needed of them comes from the disk at the same time
+        let mut those: Vec<(u32, u32, u32, f32, u32)> = lists.par_chunks(64).flat_map_iter(may).collect();
         those.sort_by_key(|x| x.0);
         let floors = [before[0].floor, before[1].floor];
         let none = || ([Top::new(self.k), Top::new(self.k)], Sums::default());
         let join = |([a, b], x): ([Top; 2], Sums), ([c, d], y): ([Top; 2], Sums)| ([a.join(c), b.join(d)], x.add(&y));
         let found = those.par_chunk_by(|a, b| a.0 == b.0).flat_map(|of| of.par_chunks(512)).fold(none, |(mut best, mut reach), some| {
-            let rows = parts[some[0].0 as usize].those(&some.iter().map(|x| (x.1, x.2)).collect::<Vec<_>>());
-            for ((b, i), (.., middle)) in rows.into_iter().zip(some) {
+            let rows = parts[some[0].0 as usize].those(&some.iter().map(|x| (x.1 as usize, x.2 as usize)).collect::<Vec<_>>());
+            for ((b, i), (_, _, _, middle, _)) in rows.into_iter().zip(some) {
                 let r = &b.rows[i];
                 let (kind, score) = (r.picture() as usize, self.q.whole(r, b.layers(i)));
                 reach.see((score - middle) as f64, 1.0);

@@ -56,6 +56,14 @@ impl Kind {
     pub fn from_id(id: &str) -> Option<Kind> {
         Kind::ALL.iter().copied().find(|k| k.id() == id)
     }
+    /// The date that says most about an item of this kind: when it was made or sent, else changed. Of files and notes the
+    /// other way round.
+    pub fn dated(self, created: Option<Millis>, modified: Option<Millis>) -> Option<Millis> {
+        match self.group() {
+            Group::Files | Group::Notes if self != Kind::Event => modified.or(created),
+            _ => created.or(modified),
+        }
+    }
 }
 
 /// The tabs over the results.
@@ -225,12 +233,9 @@ pub struct Item {
 }
 
 impl Item {
-    /// The date that says most about it: when it was made or sent, else changed, else found.
+    /// The date that says most about it, or when it was found.
     pub fn date(&self) -> Millis {
-        match self.kind.group() {
-            Group::Files | Group::Notes if self.kind != Kind::Event => self.modified.or(self.created).unwrap_or(self.added),
-            _ => self.created.or(self.modified).unwrap_or(self.added),
-        }
+        self.kind.dated(self.created, self.modified).unwrap_or(self.added)
     }
 }
 

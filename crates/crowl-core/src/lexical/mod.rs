@@ -28,6 +28,7 @@ use tantivy::store::{Compressor, ZstdCompressor};
 use tantivy::{Index, IndexReader, IndexSettings, IndexWriter, ReloadPolicy, Searcher, SegmentReader, TantivyDocument, Term};
 
 pub use add::{Passing, Place};
+pub use marks::Known;
 use add::{Asked, FIELDS, Ready, Way};
 use common::Common;
 use gone::OfItems;
@@ -41,7 +42,7 @@ use crate::words::{CrowlTokenizer, Words};
 const TOKENS: &str = "crowl";
 const MARKS: &str = "marks";
 /// Changes when what goes into the index does: an index of another making is made again.
-pub const MAKING: &str = "4";
+pub const MAKING: &str = "5";
 /// The file that says of which making it is.
 const MADE: &str = "making";
 /// The file with the common words.
@@ -248,7 +249,7 @@ impl Lexical {
                     d.add_text(self.f.title, &item.title);
                     d.add_text(self.f.names, &names);
                     d.add_text(self.f.about, &about);
-                    d.add_text(self.f.marks, marks::of(item));
+                    d.add_text(self.f.marks, marks::of(item, chunks.iter().any(|c| c.media.is_some())));
                 } else {
                     d.add_text(self.f.about, format!("{}\n{names}\n{about}", item.title));
                 }
@@ -315,10 +316,10 @@ impl Lexical {
         self.reload()
     }
 
-    /// The items that pass what a filter says of people, places, categories, endings and `extra`. None: it says nothing
-    /// of these.
-    pub fn passing(&self, f: &Filter) -> Result<Option<Passing>> {
-        self.ready().passing(f)
+    /// The items that pass what a filter says of people, places, categories, endings and `extra`; with `known`, also what
+    /// it says of the rest where that leaves few. Among them may be some that a date leaves out. None: this tells nothing.
+    pub fn passing(&self, f: &Filter, known: Option<&Known>) -> Result<Option<Passing>> {
+        self.ready().passing(f, known)
     }
     /// The passages at these places, each with its item. None: the index is another by now.
     pub fn at(&self, places: &[Place]) -> Option<Vec<(u32, u64)>> {
@@ -739,7 +740,7 @@ pub(crate) mod tests {
         // in two parts
         put(&all[..3]);
         put(&all[3..]);
-        let having = |f: Filter| l.passing(&f).unwrap().map(|p| p.0.iter().collect::<Vec<_>>());
+        let having = |f: Filter| l.passing(&f, None).unwrap().map(|p| p.0.iter().collect::<Vec<_>>());
         let v = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let places = |s: &[&str]| having(Filter { places: v(s), ..Default::default() }).unwrap();
         let people = |s: &[&str]| having(Filter { people: v(s), ..Default::default() }).unwrap();
@@ -757,7 +758,7 @@ pub(crate) mod tests {
         assert_eq!((places(&["south", "home"]), places(&["elsewhere"])), (vec![1, 2, 6], vec![3]));
         // people: the words of a name in their order, the last may be begun
         assert_eq!((people(&["anna"]), people(&["anna r"]), people(&["Anna Rossi", "annable"])), (vec![1, 2, 3], vec![1], vec![1, 3]));
-        assert_eq!((people(&["jo.annable@example.com"]), people(&["rossi ben"]), people(&["ben"])), (vec![3], vec![], vec![1, 2, 3]));
+        assert_eq!((people(&["jo.annable@example.com"]), people(&["rossi ben"]), people(&["anna okafor"]), people(&["ben"])), (vec![3], vec![], vec![], vec![1, 2, 3]));
         assert_eq!((exts(&["pdf"]), exts(&["GZ"]), exts(&["tar.gz", "txt"]), exts(&["html"]), exts(&["df"])), (vec![1, 5], vec![2], vec![2, 3], vec![4], vec![]));
         assert_eq!(having(Filter { categories: v(&["boats"]), ..Default::default() }).unwrap(), [4, 5]);
         for (what, found) in [

@@ -1,6 +1,7 @@
 //! What filters go by, in a field of its own that only the first passage of an item has. Each line of it begins with a
 //! letter that says what it is. People, places and categories go in word by word, each with its place, so that a part of
-//! a name finds them too. Endings, and what an item was handed in with under `extra`, go in whole.
+//! a name finds them too. All else goes in whole: endings, what an item was handed in with under `extra`, and what is
+//! known of every item (`facts`), which is asked of the marks where only few have it.
 
 use std::collections::HashSet;
 
@@ -14,8 +15,9 @@ use tantivy::schema::IndexRecordOption;
 use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
 use tantivy::{DocId, DocSet, InvertedIndexReader, TERMINATED};
 
+use crate::facts::day;
 use crate::items::Items;
-use crate::model::{Item, hash64};
+use crate::model::{Item, Kind, hash64};
 use crate::query::Filter;
 use crate::words::{Words, fold};
 
@@ -24,17 +26,26 @@ const PLACE: char = 'l';
 const CATEGORY: char = 'c';
 const ENDING: char = 'e';
 const GIVEN: char = 'g';
+const KIND: char = 'k';
+const SOURCE: char = 's';
+/// So many days, or a single one.
+const SPAN: char = 'm';
+const DAY: char = 'd';
+const DAYS: i32 = 32;
+/// Starred or pinned; and there is a picture of it.
+const KEPT: char = 'f';
+const LOOKS: char = 'i';
 /// What is longer than this ends no name.
 const LONGEST_ENDING: usize = 20;
 /// And what is longer than this goes in as a number made of it.
 const LONGEST_GIVEN: usize = 64;
 
-/// The field's text for an item.
-pub fn of(item: &Item) -> String {
+/// The field's text for an item. `looks`: there is a picture of it.
+pub fn of(item: &Item, looks: bool) -> String {
     let mut all = String::new();
     let mut seen = HashSet::new();
     let mut line = |what: char, text: &str| {
-        let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        let text = in_one_line(text);
         if !text.is_empty() && seen.insert((what, text.clone())) {
             all.push(what);
             all.push_str(&text);
@@ -61,7 +72,26 @@ pub fn of(item: &Item) -> String {
     for (name, v) in &item.extra {
         given(v).iter().for_each(|v| line(GIVEN, &pair(name, v)));
     }
+    line(KIND, item.kind.id());
+    line(SOURCE, &item.source);
+    let day = counted(day(item.date()));
+    line(DAY, &of_day(day));
+    line(SPAN, &of_day(day / DAYS));
+    for (what, is) in [(KEPT, item.starred || item.pinned), (LOOKS, looks)] {
+        line(what, if is { "1" } else { "" });
+    }
     all
+}
+
+fn in_one_line(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+/// Days counted from so long ago that there are none before, and written so that they are in order.
+fn counted(day: i32) -> i32 {
+    day + (1 << 22)
+}
+fn of_day(n: i32) -> String {
+    format!("{n:06x}")
 }
 
 /// All that a name ends with after a point: "gz" and "tar.gz".
@@ -86,13 +116,32 @@ fn pair(name: &str, value: &str) -> String {
     if s.len() > LONGEST_GIVEN || s.contains(char::is_control) { format!("#{:x}", hash64(&[name, value])) } else { s }
 }
 
-/// Marks that stand to each other as these do. The last one may be the beginning of one.
+/// Marks that stand to each other as these do.
+#[derive(Debug)]
 struct Way {
     marks: Vec<(u32, String)>,
-    begins: bool,
+    last: Last,
+}
+/// What the last mark of a way stands for: itself, all that begin so, or all from there up to another.
+#[derive(Debug)]
+enum Last {
+    Itself,
+    Begun,
+    Upto(String),
+}
+impl Way {
+    fn whole(mark: String) -> Way {
+        Way { marks: vec![(0, mark)], last: Last::Itself }
+    }
 }
 /// What a filter asks of the marks: one way of each of these.
+#[derive(Debug)]
 pub struct Wanted(Vec<Vec<Way>>);
+/// The kinds that may be found, a bit for each, and the names of the sources. None: all.
+pub struct Known {
+    pub kinds: u32,
+    pub sources: Option<Vec<String>>,
+}
 
 /// The words that together stand for all of a text, with their places: a name written in one is that name, not its parts.
 fn whole(words: &Words) -> impl Iterator<Item = (u32, &str)> {
@@ -100,15 +149,46 @@ fn whole(words: &Words) -> impl Iterator<Item = (u32, &str)> {
 }
 
 impl Wanted {
-    /// None: the filter says nothing of what stands here.
-    pub fn of(f: &Filter) -> Option<Wanted> {
-        let by_words = |what: char, all: &[String]| all.iter().filter(|t| !t.trim().is_empty()).map(|text| Way { marks: whole(&Words::of(text)).map(|(at, w)| (at, format!("{what}{w}"))).collect(), begins: true }).collect::<Vec<_>>();
-        let by_all = |what: char, all: Vec<String>| all.into_iter().map(|t| Way { marks: vec![(0, format!("{what}{t}"))], begins: false }).collect::<Vec<_>>();
+    /// What only the marks tell.
+    pub fn of(f: &Filter) -> Wanted {
+        let by_words = |what: char, all: &[String]| all.iter().filter(|t| !t.trim().is_empty()).map(|text| Way { marks: whole(&Words::of(text)).map(|(at, w)| (at, format!("{what}{w}"))).collect(), last: Last::Begun }).collect::<Vec<_>>();
+        let by_all = |what: char, all: Vec<String>| all.into_iter().map(|t| Way::whole(format!("{what}{t}"))).collect::<Vec<_>>();
         let mut must = vec![by_words(PERSON, &f.people), by_words(PLACE, &f.places), by_words(CATEGORY, &f.categories), by_all(ENDING, f.exts.iter().map(|e| fold(e)).collect())];
         must.retain(|ways| !ways.is_empty());
         // none of none will do
         must.extend(f.extra.iter().map(|(name, wanted)| by_all(GIVEN, given(wanted).iter().map(|v| pair(name, v)).collect())));
-        (!must.is_empty()).then_some(Wanted(must))
+        Wanted(must)
+    }
+    /// What a filter asks of what is known of every item. Of a date the marks tell only the day.
+    pub fn known(f: &Filter, k: &Known) -> Wanted {
+        let mut must = vec![];
+        if k.kinds != u32::MAX {
+            must.push(Kind::ALL.iter().filter(|x| k.kinds >> **x as u8 & 1 == 1).map(|x| Way::whole(format!("{KIND}{}", x.id()))).collect());
+        }
+        must.extend(k.sources.iter().map(|s| s.iter().map(|s| Way::whole(format!("{SOURCE}{}", in_one_line(s)))).collect()));
+        if f.after.is_some() || f.before.is_some() {
+            must.push(days(f.after.map_or(0, |a| counted(day(a))), f.before.map_or(1 << 23, |b| counted(day(b)) + 1)));
+        }
+        must.extend([(KEPT, f.pinned), (LOOKS, f.looks)].iter().filter(|x| x.1).map(|(what, _)| vec![Way::whole(format!("{what}1"))]));
+        Wanted(must)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    /// Takes on of the other what no more than so many passages have, in all these parts together.
+    pub fn and_few(&mut self, other: Wanted, parts: &[&InvertedIndexReader], most: u64) -> Result<()> {
+        for ways in other.0 {
+            let mut having = 0;
+            for w in &ways {
+                for p in parts {
+                    having += w.lists(p)?.iter().flatten().flat_map(|x| &x.1).map(|l| l.doc_freq as u64).sum::<u64>();
+                }
+            }
+            if having <= most {
+                self.0.push(ways);
+            }
+        }
+        Ok(())
     }
 
     /// The items of so many passages that have what is wanted, and which of the passages are theirs.
@@ -139,6 +219,12 @@ impl Wanted {
         let zones: Vec<usize> = first.zones().filter(|z| first.some_in(*z)).collect();
         Ok(zones.par_chunks(1024).map(one).reduce(Default::default, |a, b| (a.0.or(&b.0), a.1.or(&b.1))))
     }
+}
+/// The marks of the days from one up to another: of all their spans, and of each day of those that are not in it whole.
+fn days(from: i32, to: i32) -> Vec<Way> {
+    let (first, last) = ((from + DAYS - 1) / DAYS, to / DAYS);
+    let some = if first < last { vec![(DAY, from, first * DAYS), (SPAN, first, last), (DAY, last * DAYS, to)] } else { vec![(DAY, from, to)] };
+    some.into_iter().filter(|(_, from, to)| from < to).map(|(what, from, to)| Way { marks: vec![(0, format!("{what}{}", of_day(from)))], last: Last::Upto(format!("{what}{}", of_day(to))) }).collect()
 }
 /// The first passage behind those of an item, which stand side by side from `first` on.
 fn behind(items: &Column<u64>, first: DocId, item: u64, passages: u32) -> DocId {
@@ -180,24 +266,37 @@ impl Named {
 }
 
 impl Way {
-    /// Names the passages that have it.
-    fn find(&self, marks: &InvertedIndexReader, named: &mut Named) -> Result<()> {
-        let mut lists: Vec<(u32, Vec<TermInfo>)> = vec![];
+    /// Where the lists of its marks are, with the place of each. None: one of them is nowhere.
+    fn lists(&self, marks: &InvertedIndexReader) -> Result<Option<Vec<(u32, Vec<TermInfo>)>>> {
+        let mut lists = vec![];
         for (i, (at, mark)) in self.marks.iter().enumerate() {
             let mut here = vec![];
-            if self.begins && i + 1 == self.marks.len() {
-                let mut all = marks.terms().range().ge(mark).into_stream()?;
-                while all.advance() && all.key().starts_with(mark.as_bytes()) {
-                    here.push(all.value().clone());
+            let from = || marks.terms().range().ge(mark);
+            match &self.last {
+                Last::Begun if i + 1 == self.marks.len() => {
+                    let mut all = from().into_stream()?;
+                    while all.advance() && all.key().starts_with(mark.as_bytes()) {
+                        here.push(all.value().clone());
+                    }
                 }
-            } else {
-                here.extend(marks.terms().get(mark)?);
+                Last::Upto(to) => {
+                    let mut all = from().lt(to).into_stream()?;
+                    while all.advance() {
+                        here.push(all.value().clone());
+                    }
+                }
+                _ => here.extend(marks.terms().get(mark)?),
             }
             if here.is_empty() {
-                return Ok(());
+                return Ok(None);
             }
             lists.push((*at, here));
         }
+        Ok(Some(lists))
+    }
+    /// Names the passages that have it.
+    fn find(&self, marks: &InvertedIndexReader, named: &mut Named) -> Result<()> {
+        let Some(mut lists) = self.lists(marks)? else { return Ok(()) };
         if let [(_, lists)] = &lists[..] {
             for l in lists {
                 let mut blocks = marks.read_block_postings_from_terminfo(l, IndexRecordOption::Basic)?;
@@ -264,6 +363,8 @@ pub struct Cut<'a> {
     what: char,
     next: usize,
     from: usize,
+    /// Where the last word stands.
+    last: usize,
     words: &'a mut Words,
     token: &'a mut Token,
 }
@@ -276,7 +377,7 @@ impl Tokenizer for Cutter {
         self.token.reset();
         self.token.position = 0;
         self.words.read("");
-        Cut { left: text, what: ' ', next: 0, from: 0, words: &mut self.words, token: &mut self.token }
+        Cut { left: text, what: ' ', next: 0, from: 0, last: 0, words: &mut self.words, token: &mut self.token }
     }
 }
 impl TokenStream for Cut<'_> {
@@ -285,19 +386,21 @@ impl TokenStream for Cut<'_> {
         while self.next == self.words.len() {
             let Some((line, left)) = self.left.split_once('\n') else { return false };
             self.left = left;
-            self.from = self.token.position + APART;
+            self.from = self.last + APART;
             let in_words = line.starts_with([PERSON, PLACE, CATEGORY]);
             self.words.read(if in_words { &line[1..] } else { "" });
             (self.what, self.next) = (line.chars().next().unwrap_or(' '), 0);
             if !in_words {
-                self.token.position = self.from;
+                // where it stands is never asked: with the same place for all, that takes no room
+                self.token.position = 0;
                 self.token.text.push_str(line);
                 return true;
             }
         }
         let w = self.words.get(self.next);
         self.next += 1;
-        self.token.position = self.from + w.pos as usize;
+        self.last = self.from + w.pos as usize;
+        self.token.position = self.last;
         self.token.text.push(self.what);
         self.token.text.push_str(w.text);
         true
@@ -307,5 +410,29 @@ impl TokenStream for Cut<'_> {
     }
     fn token_mut(&mut self) -> &mut Token {
         self.token
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Millis;
+
+    #[test]
+    fn days_are_told_by_their_spans() {
+        // whether one of these ways has what an item of this day is marked with
+        let has = |ways: &[Way], day: i32| {
+            let marks = [format!("{DAY}{}", of_day(day)), format!("{SPAN}{}", of_day(day / DAYS))];
+            ways.iter().map(|w| { let Last::Upto(to) = &w.last else { panic!() }; marks.iter().filter(|m| **m >= w.marks[0].1 && *m < to).count() }).sum::<usize>()
+        };
+        let first = counted(-40);
+        for from in first..first + 70 {
+            for to in from - 2..from + 110 {
+                let ways = days(from, to);
+                assert!(ways.len() <= 3 && (from - 40..to + 40).all(|d| has(&ways, d) == (d >= from && d < to) as usize), "{from} {to}");
+            }
+        }
+        // from the first there may be, and up to the last
+        assert!(has(&days(0, first), first - 1) == 1 && has(&days(0, 1 << 23), counted(day(Millis::MIN))) == 1 && has(&days(first, 1 << 23), counted(day(Millis::MAX))) == 1);
     }
 }

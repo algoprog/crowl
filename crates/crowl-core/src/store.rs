@@ -18,7 +18,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, param
 use serde_json::{Map, Value};
 
 use crate::chunk::Piece;
-use crate::facts::{Brief, LOOKS, PINNED, STARRED};
+use crate::facts::{Brief, LOOKS, PINNED, STARRED, day};
 use crate::model::{Chunk, Found, Item, Kind, Media, Millis, hash64, now};
 use crate::pack::{Pack, Reader};
 
@@ -435,9 +435,15 @@ impl Store {
         let left = if f.words_only { WORDS_ONLY } else { LEFT };
         // an address that is also the name is kept once; a space says there is nothing to open
         let open = if f.open == f.ext { "" } else if f.open.is_empty() { " " } else { f.open.as_str() };
-        let old: Option<u32> = t.prepare_cached("SELECT id FROM items WHERE key = ?1")?.query_row([key(src, &f.ext)], |r| r.get(0)).optional()?;
+        // what the word index has of an item beside its words
+        let marks = |kind: Kind, created, modified, added| (kind as u8, day(kind.dated(created, modified).unwrap_or(added)));
+        let old: Option<(u32, bool)> = t.prepare_cached("SELECT id, kind, created, modified, added, open, starred, extra FROM items WHERE key = ?1")?.query_row([key(src, &f.ext)], |r| {
+            let added = r.get(4)?;
+            let same = marks(Kind::from_u8(r.get(1)?), r.get(2)?, r.get(3)?, added) == marks(kind, f.created, f.modified, added);
+            Ok((r.get(0)?, same && r.get_ref(5)?.as_str()? == open && r.get::<_, bool>(6)? == f.starred && r.get_ref(7)?.as_str()? == m.extra))
+        }).optional()?;
         let id = match old {
-            Some(id) => {
+            Some((id, _)) => {
                 t.prepare_cached("UPDATE items SET kind = ?2, title = ?3, open = ?4, place = ?5, author = ?6, people = ?7, created = ?8, modified = ?9, version = ?10, hash = ?11, mime = ?12, size = ?13, uses = max(uses, ?14), used = max(ifnull(used, 0), ifnull(?15, 0)), starred = ?16, extra = ?17, scan = ?18 WHERE id = ?1")?.execute(params![id, kind as u8, f.title, open, f.place, f.author, m.people, f.created, f.modified, f.version, m.hash, f.mime, f.size as i64, f.uses, f.used, f.starred, m.extra, scan])?;
                 id
             }
@@ -475,8 +481,10 @@ impl Store {
             t.prepare_cached("DELETE FROM chunks WHERE id = ?1")?.execute([*g as i64])?;
         }
         changed |= !gone.is_empty();
-        if changed || old.is_none() {
+        if changed || old.is_none_or(|(_, same)| !same) {
             t.prepare_cached(TO_WORDS)?.execute([id])?;
+        }
+        if changed || old.is_none() {
             t.prepare_cached("UPDATE items SET labelled = 0 WHERE id = ?1")?.execute([id])?;
         }
         Ok(PutDone { id, put: if old.is_none() { Put::New } else if changed { Put::Changed } else { Put::Same }, gone })
@@ -657,7 +665,12 @@ impl Store {
         self.writing(|t| Ok(t.execute_batch("DELETE FROM picks; DELETE FROM asked; UPDATE items SET opens = 0, opened = NULL WHERE opens > 0 OR opened IS NOT NULL;")?))
     }
     pub fn pin(&self, id: u32, on: bool) -> Result<()> {
-        self.writing(|t| Ok(t.execute("UPDATE items SET pinned = ?2 WHERE id = ?1", params![id, on])?)).map(drop)
+        self.writing(|t| {
+            if t.execute("UPDATE items SET pinned = ?2 WHERE id = ?1 AND pinned <> ?2", params![id, on])? > 0 {
+                t.execute(TO_WORDS, [id])?;
+            }
+            Ok(())
+        })
     }
     /// How often things were used outside Crowl, when that alone changed.
     pub fn set_uses(&self, src: u16, uses: &[(String, u32, Option<Millis>)]) -> Result<Vec<u32>> {
@@ -966,9 +979,8 @@ impl Store {
 fn brief(r: &Row, at: usize) -> rusqlite::Result<Brief> {
     let kind = Kind::from_u8(r.get(at)?);
     let (created, modified, added): (Option<Millis>, Option<Millis>, Millis) = (r.get(at + 4)?, r.get(at + 5)?, r.get(at + 6)?);
-    let by_change = matches!(kind.group(), crate::model::Group::Files | crate::model::Group::Notes) && kind != Kind::Event;
     let flags = if r.get(at + 2)? { STARRED } else { 0 } | if r.get(at + 3)? { PINNED } else { 0 };
-    let date = if by_change { modified.or(created) } else { created.or(modified) }.unwrap_or(added);
+    let date = kind.dated(created, modified).unwrap_or(added);
     Ok(Brief::new(kind, r.get(at + 1)?, flags, date, r.get(at + 7)?, r.get(at + 8)?, r.get(at + 9)?, r.get(at + 10)?))
 }
 
