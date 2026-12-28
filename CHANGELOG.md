@@ -2,6 +2,23 @@
 
 Each version of Crowl, newest first. A release takes its notes from the first part.
 
+## 0.3.0 · not out yet
+
+Crowl stays quick however much it has to look through, from a few thousand things to many millions.
+
+- **A search hardly slows down when there is more to search.** A million passages are searched by words and by meaning in about 5 ms, where it took 40. Crowl reads only the parts of its index that can matter, so the index need not fit in memory.
+- **It opens at once,** also with a million things in it, and then needs 40 MB of memory for them instead of 90.
+- **Only from one person, in one place, of one kind or time:** such searches took longest and now take a few milliseconds.
+- **A folder's name finds what is in the folder.** A file of the same name that lies elsewhere no longer comes along. Names of people and folders in a filter go by whole words, and the last may be the beginning of one.
+- **What you use most comes up with its first letters,** also among very many other things that begin the same way.
+- **Your own server for search by meaning** now gets several requests at the same time, so that a good one learns your things many times sooner. `at_once` under `meaning.api` in `settings.json` says how many.
+- **Programs that search through Crowl** get more than twice as many answers a second from a large index.
+- **Much less is written to your disk.** When a folder comes in it is less than a tenth of what it was, and nothing at all for files that did not change.
+- **It leaves 1 GB of your disk free.** With less than that Crowl takes in nothing new, says so, and goes on by itself once there is room. An index on a disk that other programs fill to the last byte stays whole.
+- After this update Crowl writes part of its index anew. For each million passages it takes less than a minute until all are found by their words again. Nothing has to be learned again.
+
+[Which file is for your computer](https://github.com/algoprog/crowl#get-it). The Mac app is signed, and Apple has checked it. The Windows installer is not signed, so Windows warns of it the first time: choose "More info", then "Run anyway".
+
 ## 0.2.1 · 26 December 2026
 
 Crowl reads websites and accounts more surely, and needs no extra download for it.

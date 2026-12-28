@@ -1,6 +1,6 @@
 # Measurements
 
-On a Mac with an M2 Pro (10 cores, 16 GB), 24 to 26 December 2026, while other programs kept many of its cores busy.
+On a Mac with an M2 Pro (10 cores, 16 GB), 24 to 28 December 2026, while other programs kept many of its cores busy.
 
 | File | What it shows |
 | --- | --- |
@@ -8,6 +8,7 @@ On a Mac with an M2 Pro (10 cores, 16 GB), 24 to 26 December 2026, while other p
 | `bits-….txt` | What is lost when vectors are kept in fewer bits, or with fewer numbers |
 | `embedding.txt`, `picture-budget.txt` | The model in 4 bits beside the original, and how finely it looks at pictures |
 | `passages.txt` | How long the passages should be that long documents are cut into |
+| `scale.txt` | How searching, memory and room grow from ten thousand to ten million things, what that rests on, and what a billion would take |
 | `speed.txt` | One comparison with very many vectors |
 | `folder.txt` | A folder of text files, from the first look to the search |
 | `idle.txt` | What Crowl uses while it waits |
@@ -36,6 +37,10 @@ twice as much to read. Both sets are long documents and were only asked for the 
 - **Meetings** (QMSum, 150 of its 197 documents) and **books and films** (NarrativeQA, 25 of its 355 documents) from
   [LongEmbed](https://huggingface.co/datasets/dwzhu/LongEmbed) at `10039a580487dacecf79db69166e17ace3ede392`: its folders
   `qmsum` and `narrativeqa`, each with `corpus.jsonl`, `queries.jsonl` and `qrels.jsonl`.
+- **Wikipedia** (Natural Questions, also from BEIR): the first million of its passages and all 3,452 questions, with vectors of
+  1,024 numbers that another model made, from
+  [BEIR with vectors](https://huggingface.co/datasets/CohereLabs/beir-embed-english-v3) at
+  `f018922a46a51388348a307ec2fef28019a33026`. `tools/bench/large_set.py` makes the set of the files in its folder `nq`.
 - **Documents, scans, web pages and films** are named in `documents.txt`, `web-pages.txt` and `films.txt`.
 
 ## Measuring again
@@ -45,9 +50,12 @@ cargo run --release -p crowl-embed --example corpus -- MODEL.gguf SET VECTORS [V
 cargo run --release -p crowl-core --example hybrid -- SET VECTORS
 cargo run --release -p crowl-core --example bits -- SET VECTORS
 cargo run --release -p crowl-core --example speed -- ROWS BITS
+python3 tools/bench/large_set.py NQ SET 1000000                      # the million passages of Wikipedia, then:
+cargo run --release -p crowl-core --example scale -- fill SET INDEX 1000000     # more than a million are put together from two each
+cargo run --release -p crowl-core --example scale -- ask SET INDEX
 cargo bench -p crowl-files --bench speed                    # reading files and pictures
 cargo run --release -p crowl-files --example clean -- FOLDER OUT     # documents as Markdown; WORDS=system reads pictures too
-cargo run --release -p crowl-page --example clean -- FOLDER OUT      # web pages as Markdown
+cargo run --release -p crowl-page --example pages -- FOLDER OUT      # web pages as Markdown
 cargo run --release -p crowl-files --example moments -- OUT FILM...  # the key moments of films
 cargo run --release -p crowl-files --example worth -- FOLDER         # how much of a folder is learned
 cargo run --release -p crowl-embed --example memory -- MODEL.gguf cpu 2048 32

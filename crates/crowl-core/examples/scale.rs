@@ -267,72 +267,89 @@ fn ask(set: &str, dir: &Path, most: usize, patch: &Value) -> anyhow::Result<()> 
 
     let texts: HashMap<String, String> = lines(format!("{set}/queries.jsonl"))?.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).map(|q| (q["_id"].as_str().unwrap_or_default().to_string(), q["text"].as_str().unwrap_or_default().to_string())).collect();
     let questions: Vec<(&str, Vec<f32>)> = asked.iter().enumerate().take(most).map(|(i, q)| (texts[q].as_str(), vectors.row(i))).collect();
-    let run = |what: &str, n: usize, make: &(dyn Fn(&str, usize) -> Request + Sync), by_meaning: bool| -> anyhow::Result<()> {
-        let (mut all, mut words, mut near) = (vec![], vec![], vec![]);
-        let mut found = 0;
-        let w = Done::now();
-        for (i, (q, v)) in questions.iter().enumerate().take(n) {
-            let t = Instant::now();
-            let a = ix.search(&make(q, i), by_meaning.then_some(v.as_slice()))?;
-            all.push(ms(t));
-            words.push(a.took[0] as f64);
-            near.push(a.took[1] as f64);
-            found += a.results.len();
-        }
-        let n = n.min(questions.len()) as f64;
-        println!("  {what:<28} {:<20} words {:<18} meaning {:<18} {}, {:.0} results", half(&mut all), half(&mut words), half(&mut near), w.each(n).work(), found as f64 / n);
-        Ok(())
-    };
     let plain = |q: &str| Request { text: q.to_string(), limit: 40, ..Default::default() };
-    println!("one search after the other, middle time (slowest twentieth):");
-    let few = 200;
-    run("words", few, &|q, _| plain(q), false)?;
-    run("words and meaning", few, &|q, _| plain(q), true)?;
-    run("again, all in memory", few, &|q, _| plain(q), true)?;
-    run("the first three letters", few, &|q, _| Request { text: q.split(' ').max_by_key(|w| w.len()).unwrap_or(q).chars().take(3).collect(), typing: true, limit: 40, ..Default::default() }, false)?;
-    run("one letter", few / 4, &|q, _| Request { text: q.chars().take(1).collect(), typing: true, limit: 40, ..Default::default() }, false)?;
-    run("the last word still typed", few, &|q, _| Request { text: q.chars().take(q.chars().count() * 3 / 4).collect(), typing: true, limit: 40, ..Default::default() }, false)?;
-    run("a slip", few, &|q, _| { let w = q.split(' ').max_by_key(|w| w.len()).unwrap_or(q); let c: Vec<char> = w.chars().collect(); let m = c.len() / 2; plain(&c.iter().enumerate().map(|(i, x)| if i == m { c[i - 1] } else if i + 1 == m { c[i + 1] } else { *x }).collect::<String>()) }, false)?;
-    run("only mail", few, &|q, _| { let mut r = plain(q); r.filter.groups = vec![Group::Mail]; r }, true)?;
-    run("only of last week", few, &|q, _| { let mut r = plain(q); r.filter.after = Some(now() - 7 * 86_400_000); r }, true)?;
-    run("only of one of 2000 people", few, &|q, i| { let mut r = plain(q); r.filter.people = vec![format!("{} {}", name(i as u64 & 0x3f), name(i as u64 >> 1 & 0x1f))]; r }, true)?;
-    run("only of one place", few, &|q, i| { let mut r = plain(q); r.filter.places = vec![name(i as u64)]; r }, true)?;
-    run("nothing typed", 20, &|_, _| plain(""), false)?;
-    run("nothing typed, only mail", 20, &|_, _| { let mut r = plain(""); r.filter.groups = vec![Group::Mail]; r }, false)?;
-    let mut like = vec![];
-    for i in 0..20 {
-        let t = Instant::now();
-        ix.similar(i * 97 + 1, &Default::default(), 20)?;
-        like.push(ms(t));
+    let typing = |text: String| Request { text, typing: true, limit: 40, ..Default::default() };
+    let longest = |q: &str| q.split(' ').max_by_key(|w| w.len()).unwrap_or(q).chars().collect::<Vec<char>>();
+    const MANY: usize = 200;
+    const FEW: usize = 20;
+    /// What is asked for with the question of that number.
+    type Asked<'a> = &'a (dyn Fn(&str, usize) -> Request + Sync);
+    // how many questions, whether by meaning too, and whether also with nothing of the index in memory
+    let ways: [(&str, usize, bool, bool, Asked); 12] = [
+        ("words", MANY, false, true, &|q, _| plain(q)),
+        ("words and meaning", MANY, true, true, &|q, _| plain(q)),
+        ("the first three letters", MANY, false, false, &|q, _| typing(longest(q).iter().take(3).collect())),
+        ("one letter", FEW, false, false, &|q, _| typing(q.chars().take(1).collect())),
+        ("the last word still typed", MANY, false, false, &|q, _| typing(q.chars().take(q.chars().count() * 3 / 4).collect())),
+        ("a slip", MANY, false, false, &|q, _| { let mut w = longest(q); let m = w.len() / 2; if m > 0 { w.swap(m - 1, m); } plain(&w.iter().collect::<String>()) }),
+        ("only mail", FEW, true, true, &|q, _| { let mut r = plain(q); r.filter.groups = vec![Group::Mail]; r }),
+        ("only of last week", FEW, true, true, &|q, _| { let mut r = plain(q); r.filter.after = Some(now() - 7 * 86_400_000); r }),
+        ("only of one of 2000 people", FEW, true, true, &|q, i| { let mut r = plain(q); r.filter.people = vec![format!("{} {}", name(i as u64 & 0x3f), name(i as u64 >> 1 & 0x1f))]; r }),
+        ("only of one place", FEW, true, true, &|q, i| { let mut r = plain(q); r.filter.places = vec![name(i as u64)]; r }),
+        ("nothing typed", FEW, false, false, &|_, _| plain("")),
+        ("nothing typed, only mail", FEW, false, false, &|_, _| { let mut r = plain(""); r.filter.groups = vec![Group::Mail]; r }),
+    ];
+    println!("one search after the other, asked twice and the second time counted: middle time (slowest twentieth)");
+    for (what, n, by_meaning, _, make) in &ways {
+        for second in [false, true] {
+            let (mut all, mut words, mut near, mut found, w) = (vec![], vec![], vec![], 0, Done::now());
+            for (i, (q, v)) in questions.iter().enumerate().take(*n) {
+                let t = Instant::now();
+                let a = ix.search(&make(q, i), by_meaning.then_some(v.as_slice()))?;
+                all.push(ms(t));
+                words.push(a.took[0] as f64);
+                near.push(a.took[1] as f64);
+                found += a.results.len();
+            }
+            if second {
+                let n = all.len() as f64;
+                let w = w.each(n);
+                println!("  {what:<28} {:<20} words {:<18} meaning {:<18} {}, {:.0} results, {:.1} MB read", half(&mut all), half(&mut words), half(&mut near), w.work(), found as f64 / n, w.read);
+            }
+        }
     }
-    println!("  {:<28} {}", "more like one", half(&mut like));
-
-    println!("with nothing of the index in memory:");
-    for (what, by_meaning) in [("words", false), ("words and meaning", true)] {
-        let (mut all, before) = (vec![], Done::now());
-        for (q, v) in questions.iter().take(40) {
-            forget(dir)?;
+    for second in [false, true] {
+        let (mut all, w) = (vec![], Done::now());
+        for i in 0..FEW as u32 {
             let t = Instant::now();
-            ix.search(&plain(q), by_meaning.then_some(v.as_slice()))?;
+            ix.similar(i * 97 + 1, &Default::default(), 20)?;
             all.push(ms(t));
         }
-        println!("  {what:<28} {:<20} {:.1} MB read", half(&mut all), before.each(all.len() as f64).read);
+        if second {
+            println!("  {:<28} {:<20} {}", "more like one", half(&mut all), w.each(FEW as f64).work());
+        }
     }
 
     // many at once: how many get done
     for (what, by_meaning) in [("words and meaning", true), ("words", false)] {
+        let ask = |i: usize| {
+            let (q, v) = &questions[i % MANY.min(questions.len())];
+            ix.search(&plain(q), by_meaning.then_some(v.as_slice())).ok();
+        };
+        (0..MANY).for_each(ask);
         let (next, t) = (AtomicUsize::new(0), Instant::now());
         std::thread::scope(|s| {
             for _ in 0..16 {
                 s.spawn(|| {
                     while t.elapsed() < Duration::from_secs(4) {
-                        let (q, v) = &questions[next.fetch_add(1, Ordering::Relaxed) % questions.len()];
-                        ix.search(&plain(q), by_meaning.then_some(v.as_slice())).ok();
+                        ask(next.fetch_add(1, Ordering::Relaxed));
                     }
                 });
             }
         });
         println!("sixteen at once, {what}: {:.0} a second", next.load(Ordering::Relaxed) as f64 / t.elapsed().as_secs_f64());
+    }
+
+    println!("with nothing of the index in memory:");
+    for (what, n, by_meaning, _, make) in ways.iter().filter(|w| w.3) {
+        let (mut all, w) = (vec![], Done::now());
+        for (i, (q, v)) in questions.iter().enumerate().take((*n).min(2 * FEW)) {
+            forget(dir)?;
+            let t = Instant::now();
+            ix.search(&make(q, i), by_meaning.then_some(v.as_slice()))?;
+            all.push(ms(t));
+        }
+        println!("  {what:<28} {:<20} {:.1} MB read", half(&mut all), w.each(all.len() as f64).read);
     }
     println!("memory: {}", memory());
 

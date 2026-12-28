@@ -1,0 +1,212 @@
+How searching, memory and room grow with the number of things. Mac with an M2 Pro (10 cores, 16 GB), 27 and 28 December 2026.
+cargo run --release -p crowl-core --example scale -- fill SET INDEX ROWS, and then -- ask SET INDEX
+
+The things are passages of Wikipedia (Natural Questions), 515 letters each on average, with a title, one of 2,048 people, one
+of 2,048 places, a day of the last ten years, and a vector of 1,024 numbers. Three of five are documents, one is mail and one
+a note. The first million are real. The other nine million are put together from two of them each, text and vector. The
+questions are those of the set, asked by people. 0.2.1 is the version before, and 0.3.0 the one all others are of.
+
+Four threads at low priority, while other programs kept most of the cores busy. Each number is the middle one of three rounds,
+with the slowest twentieth in brackets. The time depends on the other programs, the instructions of the processor hardly do.
+
+1. One search after the other, each asked for the second time, so that what it needs is in memory. "One person" and "one
+place" are another one with each question, and "the last week" is one in 25 things.
+
+milliseconds                       10,000       100,000     1,000,000    10,000,000
+by words                        1.5 (2.6)     1.7 (2.8)     2.2 (3.6)    4.9 (12.1)
+by words and meaning            2.3 (3.7)     3.4 (5.3)     4.7 (7.5)   12.6 (21.6)
+the first three letters         1.5 (2.5)     1.7 (3.3)     2.7 (4.7)    5.9 (12.9)
+one letter                      1.9 (2.7)     3.9 (5.1)   15.7 (17.3)   16.9 (28.6)
+the last word still typed       1.7 (3.1)     2.0 (4.0)    3.3 (15.7)    7.3 (27.0)
+a misspelt word                 0.9 (1.8)     1.9 (3.1)     3.0 (5.5)    6.2 (14.9)
+both, only mail                 1.8 (2.6)     3.6 (5.0)     6.9 (9.0)   29.0 (52.0)
+both, only the last week        0.9 (1.7)     3.6 (4.3)    5.9 (14.7)   31.3 (48.2)
+both, only one person           0.2 (0.4)     0.5 (0.8)     2.6 (4.5)   15.4 (33.2)
+both, only one place            0.2 (0.5)     0.4 (0.9)     2.1 (3.7)   18.4 (24.9)
+nothing typed                   0.6 (1.2)     0.8 (1.7)     0.8 (1.1)     1.2 (2.2)
+nothing typed, only mail        0.4 (0.9)     0.9 (1.5)     3.7 (9.3)    8.7 (10.0)
+more like one thing             1.7 (3.0)     2.5 (4.9)     3.2 (5.3)   11.8 (19.1)
+
+million instructions               10,000       100,000     1,000,000    10,000,000
+by words                               20            22            31            64
+by words and meaning                   28            33            51           144
+the first three letters                18            22            34            63
+one letter                             24            40           144           170
+the last word still typed              21            25            51            98
+a misspelt word                        12            23            37            65
+both, only mail                        24            34            62           252
+both, only the last week               12            32            54           279
+both, only one person                 2.2           3.8            21           157
+both, only one place                  2.0           3.4            17           111
+nothing typed                         8.7            17            17            20
+nothing typed, only mail              5.5            16           104           213
+more like one thing                    20            23            31            97
+
+The index of ten million takes 10.5 GB, and 70 % of the memory was free before these rounds. In three others little of it was,
+and part of what a search needs had to be read from the disk each time: 2 MB by words, which then took 13 ms, 43 MB by words
+and by meaning (59 ms) and 170 MB for one person (214 ms).
+
+The same with 0.2.1, in turns with the above:
+
+0.2.1                                                    milliseconds              million instructions
+                                   10,000       100,000     1,000,000      10,000    100,000  1,000,000
+by words                        1.6 (2.3)     2.3 (3.8)    6.7 (15.2)          27         32         75
+by words and meaning            2.0 (3.4)     4.7 (7.6)   39.3 (52.3)          45        112        736
+the first three letters         1.6 (3.0)     2.1 (3.6)    6.4 (16.7)          24         30         66
+one letter                      2.0 (5.0)     5.1 (7.1)   41.7 (57.2)          32         66        395
+the last word still typed       1.9 (3.5)     2.3 (6.8)    8.6 (46.7)          28         39        139
+a misspelt word                 1.2 (2.3)     2.7 (4.3)    7.0 (13.0)          19         40         95
+both, only mail                 1.7 (2.8)     3.3 (4.8)   19.3 (25.3)          31         58        269
+both, only the last week        1.4 (2.0)     2.9 (4.1)   13.9 (18.8)          18         48        170
+both, only one person           2.1 (3.5)   14.9 (23.7)     179 (275)          25        212      2,078
+both, only one place            1.3 (2.1)   11.3 (13.5)     113 (143)          20        169      1,656
+nothing typed                   1.0 (1.4)     1.3 (1.6)     6.6 (8.8)          13         29        187
+nothing typed, only mail        0.9 (1.5)     1.0 (1.6)     2.8 (7.0)          12         19         86
+more like one thing             1.6 (2.4)     3.1 (3.9)   35.1 (44.7)          36         95        667
+
+What the window asks for all the time:
+
+milliseconds                       10,000       100,000     1,000,000    10,000,000           0.2.1
+how many of each kind                 0.0           0.0           0.0           0.0           342.4
+what to label next                    0.1           0.1           0.1           0.1           793.8
+
+2. With nothing of the index in memory, as after the computer has started: the time, and what is read from the disk.
+
+milliseconds, read                 10,000       100,000     1,000,000    10,000,000           0.2.1
+by words                         16, 3 MB      16, 5 MB     29, 13 MB     80, 38 MB       60, 12 MB
+by words and meaning             23, 6 MB     24, 21 MB     52, 53 MB   199, 141 MB     344, 240 MB
+both, only mail                  19, 6 MB     31, 32 MB     72, 98 MB   247, 276 MB     322, 239 MB
+both, only the last week         12, 2 MB     52, 24 MB     82, 67 MB   298, 255 MB     407, 128 MB
+both, only one person             5, 1 MB      12, 5 MB     48, 44 MB   257, 393 MB    1044, 265 MB
+both, only one place              4, 1 MB      11, 5 MB     43, 44 MB   267, 390 MB    1086, 268 MB
+
+3. Many at once, sixteen threads asking 200 questions in turns.
+
+searches a second                  10,000       100,000     1,000,000    10,000,000           0.2.1
+by words                            1,749         1,308         1,280           332             579
+by words and meaning                1,081           970           800           133              31
+
+Other programs ask over Crowl's local service. By words, with one, 4 and 16 of them at once:
+
+searches a second                          10,000               100,000             1,000,000
+0.2.1                           388, 1,085, 1,239       336, 851, 1,108          91, 356, 496
+0.3.0                           407, 1,224, 1,762       354, 986, 1,256       320, 962, 1,214
+
+4. Opening it, memory and room. The memory is Crowl's own, without what the system keeps of the files while there is room.
+
+                                   10,000       100,000     1,000,000    10,000,000           0.2.1
+opened, ms                             33            45            44            71           2,125
+memory once open, MB                  9.0            10            10            15              35
+memory after all this, MB              42            44            39            59              86
+room: texts and facts, MB             5.0            47           511         6,241             425
+room: words, MB                       2.0            16           140         1,395             131
+room: vectors, MB                     2.0            29           288         2,832             275
+
+5. How good it is. The right passages are among the first million: of the other nine tenths many are halves of a right one
+with the same title, so that ten million cannot be compared with the rest, only with looking at everything.
+
+nDCG@10, recall@10                 10,000       100,000     1,000,000    10,000,000           0.2.1
+by words                     0.0370 5.5 % 0.3995 57.3 % 0.3613 55.3 % 0.1607 25.3 %   0.3623 55.5 %
+by meaning                   0.0603 7.3 % 0.6399 78.3 % 0.6573 84.6 % 0.6027 77.0 %   0.6604 85.0 %
+by both                      0.0603 7.3 % 0.6304 78.3 % 0.6530 84.4 % 0.5724 73.0 %   0.6541 84.8 %
+
+A search by meaning reads only a part of the vectors: from the nearest list on, until the best of the next one would have to
+be so many deviations better than usual to be among the best 50. Crowl takes 3.5.
+
+                               lists read   of the nearest 10   nDCG@10, recall@10
+a million, 2.5                        249              96.4 %      0.6536   83.8 %
+a million, 3.5                        555              98.5 %      0.6573   84.6 %
+a million, 4.5                      1,099              99.6 %      0.6576   84.7 %
+a million, 5.5                      1,985              99.8 %      0.6591   84.9 %
+a million, all of them              4,433             100   %      0.6591   84.9 %
+ten million, 2.5                      429              92.2 %      0.5897   76.6 %
+ten million, 3.5                    1,031              95.7 %      0.5878   76.4 %
+ten million, 4.5                    2,178              96.5 %      0.5870   76.1 %
+ten million, 5.5                    3,332              97.2 %      0.5894   76.4 %
+ten million, all of them           48,089             100   %      0.5894   76.1 %
+(The nearest: 200 and 60 questions. The right ones: 1,000 and 400.)
+
+With a filter, of the nearest 10 and the nearest 75 that looking at everything finds: one person, one place 100 % at both
+sizes; four places at once 100 % at a million, 97.5 and 96.9 % at ten million; twenty places 99.5 and 99.0 %, and 95.8 and
+95.9 %; the last week 100 and 98.5 %, and 92.8 and 94.2 %; only mail 100 and 99.5 %, and 95.5 and 95.3 %.
+
+6. Putting things in. 20,000 more of them, in lots of 200, as they come from a folder or an account. For each: how much the
+processor worked, and what was written to the disk. The vectors were there already.
+
+million instructions, KB written          into none      into 100,000    into a million  into ten million
+keeping them                           0.9, 10.8 KB      1.0, 24.3 KB      1.3, 34.9 KB      1.1, 40.3 KB
+writing their words                     0.3, 0.4 KB       0.3, 0.4 KB       0.3, 0.5 KB       0.3, 0.5 KB
+sorting in their vectors                0.4, 5.0 KB       0.4, 3.8 KB       0.5, 3.5 KB       0.5, 4.0 KB
+a second                                      6,667             3,333             2,222             1,667
+
+A million, from none on:
+
+seconds, million instructions, KB written                     0.2.1                 0.3.0
+keeping them                                   339 s, 1.4, 131.8 KB   151 s, 1.1, 51.6 KB
+writing their words                              195 s, 0.6, 0.8 KB     22 s, 0.3, 0.3 KB
+sorting in their vectors                        123 s, 0.5, 25.4 KB    94 s, 0.7, 27.3 KB
+tidying up, once there is time                   103 s, 0.9, 2.2 KB     99 s, 1.4, 3.2 KB
+own memory at most between these steps, MB                      184                   140
+
+0.2.1 kept each thing by itself. Now they are kept in lots, and nothing is written for what did not change. A folder of 35,000
+text files (31 MB), until all of them were found by their words: 3.5 GB written by 0.2.1 and 0.25 GB by 0.3.0, for a quarter
+less work of the processor. Looked over for changes later: 22 MB written, and now none.
+
+Ten million were kept in two hours, by a version before this one that still did so one by one, with 47 MB of memory. Their
+words were written in 5 minutes. Their vectors were sorted into one part in 26 minutes, with 0.8 GB of memory at most.
+
+7. What it rests on, and what was tried.
+
+By meaning. Vectors that are near each other lie together in lists of 256 at most, and the lists in groups of 128. Only the
+middles of these are held against the question before the nearest lists are read, never more than 4,096. Ordering the lists by
+more than the nearness of their middle, or making them in more rounds, found nothing more. The newest vectors, up to 33,000,
+are not sorted yet and all compared, and while none are sorted that is so up to 100,000.
+
+By words. For common words Crowl keeps how much each counts at most in every stretch of 128 passages, in 4 bits: 48 MB for ten
+million passages, 4 % of the lists. Of the passages that have a word of the question (94,000 of a million), one of the best
+100 can only be in 12 % of the stretches. At ten million that made a search 2.3 times less work (31 instead of 72 million
+instructions, by words alone) and nine times as many a second with sixteen at once (876 instead of 97). What tantivy keeps for
+its own blocks of 128 entries was of no use here: 95 % of them and more would still be read. Nor was only looking up the
+common words among the passages with a rare one.
+
+Filters. People, places, kinds, sources, days and what is pinned are looked up in the word index. The last four take 5 bytes
+for each thing there. For a name of several words it is first seen which passages have all of them, and only in those where
+the words stand. That more than halved the work of a search by words among the things of one person (124 instead of 276
+million instructions at ten million). When few passages are left (6,300 of ten million), each of them is compared, so that
+none is missed. When fewer than one in 16 are left, only the rows of the near lists that may be found are read. One person by
+lists instead of one by one, at ten million: 97.3 % of the nearest 10, and no less to read from the disk.
+
+What is known of each thing for the order of results takes 20 bytes, in a file that is looked up by number.
+
+Many at once. A search reads some hundred small rows of the store, and SQLite locks its file for each question put to it. That
+was a third of all the work with sixteen searches at once. Now all the rows are read under one lock.
+
+Reading from the disk. What a search will need is asked of the system all at once. 20 MB in pieces of 64 KB took 90 ms one
+after the other and 6 ms this way (on a Mac by F_RDADVISE; madvise waits for each: 69 ms).
+
+Texts are packed one by one, 515 letters in 192 bytes. A dictionary eight times as large, or one learned from more texts,
+saves 1 to 4 % of that. Sixteen texts packed together save 14 to 18 %, but one then takes 10 to 15 times as long to read.
+Neither was taken.
+
+8. A billion passages, worked out from the above and not tried.
+
+Room: 140 GB for the words, 210 GB for the vectors of Crowl's own model (768 numbers; 280 GB for 1,024), 500 to 620 GB for the
+texts and what is known of them. Together 0.85 to 1 TB, for 515 GB of plain text.
+
+Memory: about 0.2 GB once open, nearly all of it small tables that say of which thing each passage is, and up to 23 MB more
+for each search. Opening it takes about 0.3 s. While the largest part of the vectors is sorted, 134 million of them, 1.1 to
+1.3 GB, and about 0.5 GB while the largest part of the words is made. That happens in the background.
+
+A search in memory: by meaning 10 to 15 ms, as no more than 4,096 lists are read; by words 10 to 60 ms on 8 cores, more for
+several common words. A computer that has too little memory for the index reads from the disk: up to 0.3 GB by meaning and
+about as much by words, 0.1 to 0.3 s with a quick disk. The dearest is somebody with 60,000 passages, looked for the first
+time: each of them is compared, which takes five small reads. Together that is 1.3 GB, and 5 GB on a Mac, whose system reads
+in larger pages, so one to three seconds.
+
+Putting them in: 1,400 to 5,000 a second, which is 2 to 8 days, and about 70 TB written in all, nearly all of it by the store.
+Learning a billion passages by their meaning is what takes longest: Crowl's own model does 26 a second here, which would be
+more than a year. For that many it takes a server with graphics chips, named under `meaning.api`: at 2,000 a second it is 6
+days.
+
+What is not made for more: things are numbered up to 4 billion. Two of a billion get the same mark by chance once in 40 such
+indexes, and one of the two would then not be found.

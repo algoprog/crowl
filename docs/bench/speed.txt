@@ -28,3 +28,19 @@ all bits of all: 261 (242), quick first look: 137 (136), quick, a tenth let thro
 With six passages an item: 253 (240), 132 (135), 40 (48)
 With all cores busy with other things, a million rows took 7.3 ms (6.7 ms) in the quick first look, and all bits 13.3 ms
 (12.4 ms): the best of four rounds, both programs in turns.
+
+Version 0.3.0 sorts very many vectors into lists of near ones, and a question reads only the nearest lists. 28 December 2026,
+four threads, 768 numbers in 2 bits, 40 questions; ten million on 27 December with an earlier state of it. The middle time, and
+the work of the processor in million cycles, for all rows and for the near ones; how many of the truly nearest 10, 100 and 300
+are among those; and comparisons a second with sixteen at once.
+
+                         all rows           near ones     the nearest 10, 100, 300     a second
+   100,000      1.45 ms, 4.9 M      0.42 ms, 1.4 M          1.000, 1.000, 0.996       12,111
+   300,000      3.78 ms,  17 M      0.66 ms, 2.4 M          1.000, 1.000, 0.995        7,615
+ 1,000,000      8.38 ms,  50 M      1.10 ms, 4.7 M          1.000, 0.999, 0.994        4,282
+10,000,000      60.2 ms, 524 M      9.95 ms,  42 M          1.000, 0.997, 0.985          110
+
+Ten million take 2.1 GB, and the memory of this Mac was needed by other programs meanwhile, so that some of it had to be read
+from the disk again and again. Where a filter lets one in a thousand through, both ways take about as long up to a million, and
+at ten million the near ones a seventh, but then only two thirds of the truly nearest 300 are among them. Crowl itself compares
+all of so few.

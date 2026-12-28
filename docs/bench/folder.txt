@@ -24,3 +24,12 @@ all files looked over for changes after 0.6 s; 28.7 MB of memory
 Version 0.2.0, 26 December 2026, the same 35000 files: as much work for the processor as before, 33 s until all are found by
 words (0.1.0: 32 s), the middle one of four rounds with both in turns. By the clock that was 23 to 32 s (22 to 24 s), but a
 virus scanner and builds of other programs were at work, and Crowl steps back for those. Searches took 4 to 8 ms (4 to 6 ms).
+
+Version 0.3.0, 28 December 2026, 35000 files made of 9000 passages of Wikipedia, 31.4 MB: the middle one of three rounds with
+0.2.1 in turns, whose numbers stand in brackets. Other programs kept most of the cores busy.
+all found by words after 17.6 s (21.4 s); until then 0.25 GB written to the disk (3.5 GB), and a quarter less work of the processor
+at most 136 MB of memory of its own (151 MB)
+kept, once tidied: 40299 passages; texts and what is known of each file 23.0 MB (21.9 MB), words 8.4 MB (7.6 MB)
+a search for one word 3.5 ms (4.1 ms), for the start of a word 3.7 ms (4.0 ms), for four words 3.8 ms (4.2 ms)
+started again: the first answer after 127 ms (125 ms)
+all files looked over for changes after 0.3 s (0.6 s), with nothing written (22 MB) and 20 MB of memory of its own (32 MB)

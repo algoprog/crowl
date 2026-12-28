@@ -63,6 +63,8 @@ for hit in ask("/v1/search", {"text": "kitchen tiles", "limit": 5, "filter": {"k
 | `GET /v1/sources` | What is read, and how far it is |
 | `GET`, `PATCH /v1/settings` | The settings. Send only what should change; `null` puts a setting back |
 
+`people`, `places` and `categories` go by whole words that stand side by side, and only the last may be the beginning of one: `anna ro` finds Anna Rossi, `Documents/Work` what lies in that folder or below it. `exts` have to be whole.
+
 ## Hand Crowl things to find
 
 `POST /v1/ingest/NAME` puts things into the index under a name of your own, such as `plants`:

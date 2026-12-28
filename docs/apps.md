@@ -101,6 +101,8 @@ Send large collections in pieces of a few hundred items. `DELETE /v1/source/NAME
 | `limit` | How many, 40 if you do not say |
 | `filter` | Any of `sources` (your collections), `kinds`, `people`, `places`, `after` and `before` (milliseconds), `pinned`, and `extra`: `{"extra": {"bed": ["south", "west"]}}` finds what has one of these there |
 
+**`people` and `places`** go by whole words that stand side by side, and only the last may be the beginning of one: `anna` and `anna ro` find Anna Rossi, `nna` does not. `south bed` finds the place `Garden / South bed`. What is under **`extra`** has to be the same in full. Of several in one list one is enough, and everything the filter names has to hold.
+
 ```json
 { "results": [{
     "item": { "id": 12, "ext": "7", "source": "entries", "title": "Quince", "open": "", "extra": { "bed": "south" } },
