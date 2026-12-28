@@ -17,8 +17,8 @@ use crate::best;
 use crate::chunk::{self, Form, OVERVIEW, Sizes};
 use crate::config::{About, Config};
 use crate::facts::{Brief, Facts, LOOKS, PINNED, STARRED, View, ZONE, Zone};
-use crate::items::Items;
-use crate::lexical::{Lexical, Lift, Meant, Places};
+use crate::items::{Items, Sieve};
+use crate::lexical::{Lexical, Lift, Meant, Place};
 use crate::model::{Chunk, Found, Group, Item, Kind, Media, Millis, now};
 use crate::query::{self, Filter, HintKind, Known, QWord, Query};
 use crate::rank::{self, Lifts, Lookup, Why};
@@ -41,7 +41,7 @@ struct Allowed {
     /// Those that pass what the word index tells (people, places, categories, endings), or that were named one by one.
     only: Option<Arc<Items>>,
     /// Where their passages are in the word index.
-    places: Option<Arc<Places>>,
+    places: Option<Arc<Vec<Place>>>,
     asked: Asked,
 }
 
@@ -115,8 +115,8 @@ impl Lift for Allowed {
     fn expect(&self, items: &mut dyn Iterator<Item = u32>) {
         self.facts.expect(items, &self.asked);
     }
-    fn places(&self) -> Option<&Places> {
-        self.places.as_deref()
+    fn places(&self) -> Option<&[Place]> {
+        self.places.as_ref().map(|p| &p[..])
     }
 }
 
@@ -126,6 +126,9 @@ impl Late for Rest<'_> {
     fn may(&self, item: u32) -> bool {
         let Rest(allowed, but) = self;
         Some(item) != *but && allowed.likely(item) && (!allowed.asks_each() || allowed.facts.brief(item).is_some_and(|b| allowed.late(item, &b)))
+    }
+    fn sieve(&self) -> Option<Sieve> {
+        Sieve::of(self.0.only.as_ref()?)
     }
     fn expect(&self, items: &mut dyn Iterator<Item = u32>) {
         if self.0.asks_each() {
@@ -906,14 +909,8 @@ impl Index {
 
     /// The nearest by meaning of what may be found, but for one item.
     fn near(&self, vs: &Vectors, v: &[f32], most: usize, allowed: &Allowed, but: Option<u32>) -> Result<Near> {
-        // so few items are looked up one by one
-        const FEW: usize = 2000;
-        if let Some(only) = allowed.only.as_ref().filter(|o| o.len() <= FEW) {
-            allowed.facts.expect(only.iter(), &allowed.asked);
-            let these: Vec<u32> = only.iter().filter(|i| Some(*i) != but && allowed.facts.brief(*i).is_some_and(|b| allowed.passes(*i, &b))).collect();
-            if let Some(passages) = self.store.passages_of(&these, FEW * 10)? {
-                return Ok(vs.among(v, most, &passages));
-            }
+        if let Some(passages) = self.few(vs.len(), allowed, but)? {
+            return Ok(vs.among(v, most, &passages));
         }
         let m = &self.config().meaning;
         let quick = match m.search.as_str() {
@@ -923,6 +920,29 @@ impl Index {
         };
         let rest = Rest(allowed, but);
         Ok(vs.search(v, most, quick, &Only { kinds: allowed.kinds, sources: allowed.sources.as_deref(), item: (allowed.asks() || but.is_some()).then_some(&rest) }))
+    }
+
+    /// The passages of what may be found but for one item, when a filter leaves so few that it takes less to compare each
+    /// than to look for them among `all` there are.
+    fn few(&self, all: usize, allowed: &Allowed, but: Option<u32>) -> Result<Option<Vec<u64>>> {
+        // the more of all may be found, the sooner the nearest of them are; the more there are of them, the longer it takes
+        // to compare each. For about so many both take the same
+        let most = ((all as f64).sqrt() as usize * 2).max(2000);
+        // in the store they are looked up one by one
+        const ITEMS: usize = 2000;
+        let Some(only) = &allowed.only else { return Ok(None) };
+        let passes = |i: u32| Some(i) != but && allowed.facts.brief(i).is_some_and(|b| allowed.passes(i, &b));
+        if let Some(places) = allowed.places.as_ref().filter(|p| p.iter().map(|p| p.passages.len()).sum::<usize>() <= most)
+            && let Some(all) = self.words.at(places)
+        {
+            allowed.facts.expect(all.iter().map(|p| p.0), &allowed.asked);
+            return Ok(Some(all.into_iter().filter(|p| passes(p.0)).map(|p| p.1).collect()));
+        }
+        if only.len() > ITEMS {
+            return Ok(None);
+        }
+        allowed.facts.expect(only.iter(), &allowed.asked);
+        self.store.passages_of(&only.iter().filter(|i| passes(*i)).collect::<Vec<_>>(), most)
     }
 
     #[allow(clippy::too_many_arguments)]

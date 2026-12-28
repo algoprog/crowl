@@ -25,6 +25,7 @@ use rayon::prelude::*;
 
 pub use crate::best::Hit;
 use crate::best::{Sums, Top};
+use crate::items::Sieve;
 use bits::{Asked, MARKED, Turn, add_layer, code, unit};
 use fresh::Fresh;
 use part::{Middle, Part};
@@ -237,6 +238,10 @@ pub trait Late: Sync {
     fn may(&self, item: u32) -> bool;
     /// These will be asked about soon.
     fn expect(&self, _items: &mut dyn Iterator<Item = u32>) {}
+    /// What says it of most items at once, when very many will be asked about.
+    fn sieve(&self) -> Option<Sieve> {
+        None
+    }
 }
 impl<F: Fn(u32) -> bool + Sync> Late for F {
     fn may(&self, item: u32) -> bool {
@@ -548,7 +553,8 @@ impl Vectors {
         let [texts, pictures] = s.all(&blocks, &[], best).0;
         drop(i);
         // of what is sorted, the nearest lists
-        Found::new([s.nearest(&parts, false, texts), s.nearest(&parts, true, pictures)], some)
+        let few = [0, 1].map(|kind| few(&some[kind]));
+        Found::new([s.nearest(&parts, false, texts, few[0]), s.nearest(&parts, true, pictures, few[1])], some)
     }
     /// How alike the question and each of these passages are, compared whole, and whether it is a picture. Those that have
     /// no vector are left out.
@@ -562,11 +568,14 @@ impl Vectors {
         let mut all: Vec<(Hit, bool)> = chunks.par_iter().with_min_len(256).filter_map(|c| i.fresh.of_chunk.get(c)).map(|r| like(&i.fresh.block(*r as usize..*r as usize + 1), 0)).collect();
         let parts = i.parts.clone();
         drop(i);
-        all.par_extend(parts.par_iter().flat_map(|p| {
-            let mut rows: Vec<usize> = p.find(chunks).into_iter().map(|x| x.1).collect();
+        // neighbours together, and so many by one thread
+        let mut chunks = chunks.to_vec();
+        chunks.sort_unstable();
+        all.par_extend(parts.par_iter().flat_map(|p| chunks.par_chunks(1024).flat_map_iter(|some| {
+            let mut rows: Vec<usize> = p.find(some).into_iter().map(|x| x.1).collect();
             rows.sort_unstable();
-            p.having(&rows).into_par_iter().with_min_len(256).map(|(b, i)| like(&b, i))
-        }));
+            p.having(&rows).into_iter().map(|(b, i)| like(&b, i)).collect::<Vec<_>>()
+        })));
         all
     }
     /// The `k` most alike of these passages, several of an item too. `pictures`: these as well, not only texts.
@@ -614,15 +623,25 @@ struct Sample {
     may: bool,
 }
 
-/// Lists read in the first round of a search, and in all of it.
+/// Whether a filter lets so few through that it takes less to ask for each row of a list whether it may be found than
+/// to compare them all.
+fn few(some: &[Sample]) -> bool {
+    some.iter().filter(|s| s.may).count() * 64 < some.len()
+}
+
+/// Lists read in the first round of a search, and in all of it; and those of which hardly any row may be found, where
+/// little more is read than what the rows are.
 const ROUND: usize = 48;
 const MOST: usize = 4096;
+const MOST_OF_FEW: usize = MOST * 4;
 /// Of a part with more lists than this only those of the nearest groups are looked at.
 const MANY_LISTS: usize = 1 << 15;
 const NEAR_GROUPS: usize = 256;
 /// Lists are read until the best row of the next would have to be that many deviations better than usual to be among
 /// so many of the best. With 2.5 it reads half as much, and finds 1 in 80 fewer of the right ones (docs/bench/scale.txt).
 const FAR: f64 = 3.5;
+/// The same where hardly any row may be found: there it is told by each of these, not by the best of a list.
+const FAR_OF_FEW: f64 = 4.0;
 const SURE_OF: usize = 50;
 /// So long one thread works alone.
 const ALONE: Duration = Duration::from_micros(250);
@@ -750,10 +769,44 @@ impl Search<'_> {
         top
     }
 
+    /// The same for lists of which hardly any row may be found, each with its middle, part and number: only those that
+    /// may are compared, and tell how much more alike than its middle a row is.
+    fn rare(&self, parts: &[Arc<Part>], lists: &[(f32, u32, u32)], sieve: Option<&Sieve>, before: [Top; 2]) -> ([Top; 2], Sums) {
+        let may = |(middle, p, l): &(f32, u32, u32)| {
+            let (b, mut may) = (parts[*p as usize].list(*l as usize), vec![]);
+            may.extend(b.rows.iter().enumerate().filter(|(_, r)| sieve.is_none_or(|s| s.may(r.item())) && self.only.row(r)).map(|(i, _)| (*p, *l as usize, i, *middle)));
+            if let Some(late) = self.only.item {
+                late.expect(&mut may.iter().map(|x| b.rows[x.2].item()));
+            }
+            may.retain(|x| self.only.item(&b.rows[x.2]) && b.here(x.2));
+            may
+        };
+        let mut those: Vec<(u32, usize, usize, f32)> = lists.par_iter().with_min_len(64).flat_map_iter(may).collect();
+        // of each part many at once, so that what is needed of them comes from the disk at the same time
+        those.sort_by_key(|x| x.0);
+        let floors = [before[0].floor, before[1].floor];
+        let none = || ([Top::new(self.k), Top::new(self.k)], Sums::default());
+        let join = |([a, b], x): ([Top; 2], Sums), ([c, d], y): ([Top; 2], Sums)| ([a.join(c), b.join(d)], x.add(&y));
+        let found = those.par_chunk_by(|a, b| a.0 == b.0).flat_map(|of| of.par_chunks(512)).fold(none, |(mut best, mut reach), some| {
+            let rows = parts[some[0].0 as usize].those(&some.iter().map(|x| (x.1, x.2)).collect::<Vec<_>>());
+            for ((b, i), (.., middle)) in rows.into_iter().zip(some) {
+                let r = &b.rows[i];
+                let (kind, score) = (r.picture() as usize, self.q.whole(r, b.layers(i)));
+                reach.see((score - middle) as f64, 1.0);
+                if score > best[kind].floor.max(floors[kind]) {
+                    best[kind].see(Hit { chunk: r.chunk(), item: r.item(), score });
+                }
+            }
+            (best, reach)
+        }).reduce(none, join);
+        join((before, Sums::default()), found)
+    }
+
     /// Goes on with the lists of texts or of pictures, the nearest first, until it is unlikely that more would help.
-    fn nearest(&self, parts: &[Arc<Part>], picture: bool, best: Top) -> Top {
+    /// `few`: hardly any row may be found.
+    fn nearest(&self, parts: &[Arc<Part>], picture: bool, best: Top, few: bool) -> Top {
         let may = |m: &Middle| m.kinds & self.only.kinds != 0 && m.sources & self.sources != 0;
-        let most = if self.quick { MOST } else { usize::MAX };
+        let most = if !self.quick { usize::MAX } else if few { MOST_OF_FEW } else { MOST };
         let mut near: Vec<(f32, u32, u32)> = vec![];
         for (n, p) in parts.iter().enumerate() {
             let [_, lists, groups] = p.of(picture);
@@ -778,17 +831,23 @@ impl Search<'_> {
         none.floor = f32::INFINITY;
         let mut both = if picture { [none, best] } else { [best, none] };
         let (mut at, mut reach) = (0, Sums::default());
+        let sieve = if few { self.only.item.and_then(|l| l.sieve()) } else { None };
+        let far = if few { FAR_OF_FEW } else { FAR };
         while at < near.len() {
             let round = &near[at..(at + (at / 4).max(ROUND)).min(near.len())];
-            parts.iter().enumerate().for_each(|(n, p)| p.expect(round.iter().filter(|x| x.1 as usize == n).map(|x| x.2 as usize)));
-            let blocks: Vec<Block> = round.iter().map(|(_, p, l)| parts[*p as usize].list(*l as usize)).collect();
-            let (now, more) = self.all(&blocks, &round.iter().map(|x| x.0).collect::<Vec<_>>(), both);
+            parts.iter().enumerate().for_each(|(n, p)| p.expect(round.iter().filter(|x| x.1 as usize == n).map(|x| x.2 as usize), !few));
+            let (now, more) = if few {
+                self.rare(parts, round, sieve.as_ref(), both)
+            } else {
+                let blocks: Vec<Block> = round.iter().map(|(_, p, l)| parts[*p as usize].list(*l as usize)).collect();
+                self.all(&blocks, &round.iter().map(|x| x.0).collect::<Vec<_>>(), both)
+            };
             (both, reach) = (now, reach.add(&more));
             at += round.len();
             if self.quick
                 && let Some(next) = near.get(at)
                 && let Some(floor) = both[picture as usize].nth(SURE_OF.min(self.k))
-                && next.0 as f64 + reach.mean() + FAR * reach.deviation() < floor as f64
+                && next.0 as f64 + reach.mean() + far * reach.deviation() < floor as f64
             {
                 break;
             }
@@ -928,6 +987,7 @@ impl Vectors {
 mod tests {
     use super::*;
     use rand::{Rng, SeedableRng, rngs::StdRng};
+    use crate::items::Items;
 
     fn random(rng: &mut StdRng, dims: usize) -> Vec<f32> {
         unit(&(0..dims).map(|_| rng.random::<f32>() + rng.random::<f32>() - 1.0).collect::<Vec<_>>())
@@ -1125,6 +1185,17 @@ mod tests {
         while v.sort(from, idle, &|| true).unwrap() {}
     }
 
+    /// Knows all that may be found by name.
+    struct Named<'a>(&'a Items);
+    impl Late for Named<'_> {
+        fn may(&self, item: u32) -> bool {
+            self.0.has(item)
+        }
+        fn sieve(&self) -> Option<Sieve> {
+            Sieve::of(self.0)
+        }
+    }
+
     #[test]
     fn what_is_sorted_is_found_as_before() {
         let d = tempfile::tempdir().unwrap();
@@ -1136,12 +1207,14 @@ mod tests {
         put(&v, &all, 0..40_000);
         let mail: Vec<bool> = (0..7).map(|s| s == 3).collect();
         let (odd, some) = (|i: u32| i % 2 == 1, |i: u32| i % 1000 == 7);
-        let ways = [Only::ALL, Only { kinds: 1 << 2, ..Only::ALL }, Only { sources: Some(&mail), ..Only::ALL }, Only { item: Some(&odd), ..Only::ALL }, Only { item: Some(&some), ..Only::ALL }];
+        let these = Items::from_iter((0..80_000).filter(|i| some(*i)));
+        let named = Named(&these);
+        let ways = [Only::ALL, Only { kinds: 1 << 2, ..Only::ALL }, Only { sources: Some(&mail), ..Only::ALL }, Only { item: Some(&odd), ..Only::ALL }, Only { item: Some(&some), ..Only::ALL }, Only { item: Some(&named), ..Only::ALL }];
         let look = |v: &Vectors, quick: bool| ask.iter().flat_map(|q| ways.iter().map(|w| v.search(q, 50, quick, w)).collect::<Vec<_>>()).collect::<Vec<_>>();
         let before = look(&v, false);
         let vector = v.vector(700).unwrap();
         let same = |now: &[Found], least: f32| {
-            for (w, name) in ["all", "a kind", "a source", "half", "few"].iter().enumerate() {
+            for (w, name) in ["all", "a kind", "a source", "half", "few", "few that are named"].iter().enumerate() {
                 let (mut there, mut of, mut far) = (0, 0, 0f32);
                 for (a, b) in before.iter().zip(now).skip(w).step_by(ways.len()) {
                     for (a, b) in [(&a.texts, &b.texts), (&a.pictures, &b.pictures)] {
@@ -1152,8 +1225,8 @@ mod tests {
                     for picture in [false, true] {
                         let (a, b) = (a.spread(picture, 1 << 30), b.spread(picture, 1 << 30));
                         far = far.max((a.mean - b.mean).abs()).max((a.deviation - b.deviation).abs());
-                        // of the last way only a handful may be found: how many can be no more than a guess
-                        assert!(w == ways.len() - 1 || (a.count as f32 / b.count as f32 - 1.0).abs() < 0.3, "{name}: {a:?} {b:?}");
+                        // of the last ways only a handful may be found: how many can be no more than a guess
+                        assert!(w > 3 || (a.count as f32 / b.count as f32 - 1.0).abs() < 0.3, "{name}: {a:?} {b:?}");
                     }
                 }
                 let share = there as f32 / of as f32;

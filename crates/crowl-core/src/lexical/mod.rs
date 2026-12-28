@@ -27,7 +27,7 @@ use tantivy::tokenizer::TextAnalyzer;
 use tantivy::store::{Compressor, ZstdCompressor};
 use tantivy::{Index, IndexReader, IndexSettings, IndexWriter, ReloadPolicy, Searcher, SegmentReader, TantivyDocument, Term};
 
-pub use add::{Passing, Places};
+pub use add::{Passing, Place};
 use add::{Asked, FIELDS, Ready, Way};
 use common::Common;
 use gone::OfItems;
@@ -119,7 +119,7 @@ pub trait Lift: Sync {
     /// These will be asked for soon.
     fn expect(&self, _items: &mut dyn Iterator<Item = u32>) {}
     /// Where the passages are of those that may be found, as far as a filter tells.
-    fn places(&self) -> Option<&Places> {
+    fn places(&self) -> Option<&[Place]> {
         None
     }
 }
@@ -319,6 +319,10 @@ impl Lexical {
     /// of these.
     pub fn passing(&self, f: &Filter) -> Result<Option<Passing>> {
         self.ready().passing(f)
+    }
+    /// The passages at these places, each with its item. None: the index is another by now.
+    pub fn at(&self, places: &[Place]) -> Option<Vec<(u32, u64)>> {
+        self.ready().at(places)
     }
 
     /// Takes in what is used most, by name, the most used first. A few letters are tried as these words too, however

@@ -1,13 +1,14 @@
-//! A set of items, such as those that a filter lets through. It stays small however many there are: of each zone of
-//! neighbours it keeps the low parts of their numbers, or a bit for each neighbour where that takes less.
+//! A set of numbers, such as the items that a filter lets through, or their passages in a part of the word index. It stays
+//! small however many there are: of each zone of neighbours it keeps the low parts of their numbers, or a bit for each
+//! neighbour where that takes less.
 
 use crate::facts::ZONE;
 
 /// So many numbers of 16 bits have a bit for each item of a zone. A zone with as many items or more is kept like that.
 const BITS: usize = ZONE / 16;
-type Bits = [u16; BITS];
+pub type Bits = [u16; BITS];
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Items {
     /// The first zone, and for each from there on where it begins in `low`. The last one says where all end.
     first: usize,
@@ -40,9 +41,30 @@ impl Items {
         let bits = here.len() == BITS;
         (0..if bits { ZONE } else { here.len() }).filter_map(move |i| if bits { (here[i / 16] >> (i % 16) & 1 == 1).then_some(from + i as u32) } else { Some(from + here[i] as u32) })
     }
+    /// A bit for each neighbour of a zone.
+    pub fn bits(&self, zone: usize) -> Bits {
+        bits(self.of(zone))
+    }
+    /// A bit for each eighth of a zone that has some.
+    pub fn eighths(&self, zone: usize) -> u8 {
+        let here = self.of(zone);
+        if here.len() == BITS {
+            here.chunks(BITS / 8).enumerate().fold(0, |all, (i, some)| all | u8::from(some.iter().any(|b| *b != 0)) << i)
+        } else {
+            here.iter().fold(0, |all, i| all | 1 << (*i as usize / (ZONE / 8)))
+        }
+    }
     /// All of them, in order.
     pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
         self.zones().flat_map(|z| self.each(z))
+    }
+    /// Those that have a bit, 64 to a number.
+    pub fn of_bits(all: &[u64]) -> Items {
+        let mut s = Items::default();
+        for (zone, here) in all.chunks(ZONE / 64).enumerate().filter(|(_, here)| here.iter().any(|b| *b != 0)) {
+            s.push_bits(zone, &std::array::from_fn(|i| here.get(i / 4).map_or(0, |b| (b >> (i % 4 * 16)) as u16)));
+        }
+        s
     }
     /// Those in one of the two, or in both.
     pub fn or(&self, other: &Items) -> Items {
@@ -103,11 +125,35 @@ impl Items {
         }
         let mut low = [0; BITS];
         let mut n = 0;
-        for i in (0..ZONE).filter(|i| all[i / 16] >> (i % 16) & 1 == 1) {
-            low[n] = i as u16;
-            n += 1;
+        for (i, bits) in all.iter().enumerate() {
+            let mut left = *bits;
+            while left != 0 {
+                low[n] = (i * 16) as u16 + left.trailing_zeros() as u16;
+                left &= left - 1;
+                n += 1;
+            }
         }
         self.push(zone, &low[..n]);
+    }
+}
+
+/// Says of most numbers at once that they are not among some, with a bit for each of those that others share.
+pub struct Sieve(Vec<u64>);
+impl Sieve {
+    /// None: they are so many that it would take longer to make than it saves.
+    pub fn of(these: &Items) -> Option<Sieve> {
+        (these.len() <= 1 << 19).then(|| {
+            // 16 for each, all in memory that is quickly there
+            let mut bits = vec![0; (these.len() / 4).next_power_of_two()];
+            let n = bits.len();
+            these.iter().for_each(|i| bits[i as usize / 64 % n] |= 1 << (i % 64));
+            Sieve(bits)
+        })
+    }
+    /// False: it is not among them.
+    #[inline]
+    pub fn may(&self, i: u32) -> bool {
+        self.0[(i as usize / 64) & (self.0.len() - 1)] >> (i % 64) & 1 == 1
     }
 }
 
@@ -165,5 +211,12 @@ mod tests {
         assert!(none.is_empty() && !none.has(0) && none.iter().next().is_none() && x.and(&none).is_empty() && none.or(&x).iter().eq(x.iter()));
         // a tenth of what a number for each takes
         assert!((0..1_000_000).collect::<Items>().room() < 140_000);
+        let sieve = Sieve::of(&x).unwrap();
+        assert!(a.iter().all(|i| sieve.may(*i)) && (0..310_000).filter(|i| !a.contains(i) && sieve.may(*i)).count() < 40_000);
+        assert!(!Sieve::of(&none).unwrap().may(7) && Sieve::of(&(0..600_000).collect()).is_none());
+        let mut marked = vec![0u64; 5000];
+        a.iter().for_each(|i| marked[*i as usize / 64] |= 1 << (i % 64));
+        assert!(Items::of_bits(&marked) == x && Items::of_bits(&[]) == none);
+        assert!((0..320).all(|z| x.eighths(z) == (0..8).fold(0, |all, i| all | u8::from(a.range((z as u32 * 8 + i) * 128..(z as u32 * 8 + i + 1) * 128).next().is_some()) << i)));
     }
 }

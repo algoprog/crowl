@@ -245,10 +245,13 @@ impl Part {
         let one = ROW + self.wide + self.more;
         self.place(ROWS, rows.start * one, rows.len() * one)
     }
-    /// These lists will be looked at soon.
-    pub fn expect(&self, lists: impl Iterator<Item = usize> + Clone) {
+    /// These lists will be looked at soon. `whole`: not only what their rows are.
+    pub fn expect(&self, lists: impl Iterator<Item = usize> + Clone, whole: bool) {
         let all = self.lists();
-        self.ahead.expect(lists.clone().map(|l| self.all_of(&all.of(l))));
+        self.ahead.expect(lists.clone().map(|l| {
+            let (rows, at) = (all.of(l), self.all_of(&all.of(l)));
+            if whole { at } else { at.start..at.start + rows.len() * ROW }
+        }));
         self.gone_ahead.expect(lists.map(|l| self.gone_at(all.of(l))));
     }
     pub fn list(&self, l: usize) -> Block<'_> {
@@ -264,13 +267,19 @@ impl Part {
     pub fn having(&self, rows: &[usize]) -> Vec<(Block<'_>, usize)> {
         let (lists, those) = (self.lists(), rows.iter().map(|r| *r as u64).collect::<Vec<_>>());
         let of = self.ahead.upto(lists.at[0], &lists.each[..lists.len()], |m| m.from as u64, &those);
-        let all: Vec<(Range<usize>, usize)> = of.into_iter().zip(rows).map(|(n, row)| (lists.of(n - 1), row - lists.of(n - 1).start)).collect();
-        // from what it is to its last layer: asked for one by one, the later of these would wait for the first
-        self.ahead.expect(all.iter().map(|(rows, i)| {
-            let (at, n) = (self.all_of(rows).start, rows.len());
-            at + i * ROW..at + n * (ROW + self.wide) + (i + 1) * self.more
-        }));
-        all.into_iter().map(|(rows, i)| (self.block(rows), i)).collect()
+        self.those(&of.into_iter().zip(rows).map(|(n, row)| (n - 1, row - lists.of(n - 1).start)).collect::<Vec<_>>())
+    }
+    /// These rows, each told by its list and its place in that. Of the disk no more is asked for than they are.
+    pub fn those(&self, those: &[(usize, usize)]) -> Vec<(Block<'_>, usize)> {
+        let lists = self.lists();
+        for (before, one) in [(0, ROW), (ROW, self.wide), (ROW + self.wide, self.more)] {
+            self.ahead.expect(those.iter().map(|(l, i)| {
+                let rows = lists.of(*l);
+                let at = self.all_of(&rows).start + rows.len() * before + i * one;
+                at..at + one
+            }));
+        }
+        those.iter().map(|(l, i)| (self.list(*l), *i)).collect()
     }
     /// Some of the texts, or of the pictures (`told` says which): what they are, and all layers of each.
     pub fn some(&self, picture: bool) -> (&[Row], &[u8]) {

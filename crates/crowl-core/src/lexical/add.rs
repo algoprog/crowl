@@ -29,7 +29,7 @@ use super::tops::{self, Bounds, Rest, STRETCH, Told, Tops};
 use crate::ahead::Ahead;
 use crate::best::{Hit, Top};
 use crate::facts::ZONE;
-use crate::items::Items;
+use crate::items::{Bits, Items};
 use crate::query::Filter;
 
 /// The fields that count: name, people and places, all that is said about an item, text.
@@ -78,14 +78,35 @@ pub struct Ready {
 }
 /// Where the list of a word in a field is, in each part.
 type Lists = Arc<[Option<TermInfo>]>;
-/// What a filter lets through, and where that is.
-pub type Passing = (Arc<Items>, Arc<Places>);
-/// Of each part, by window, the stretches with passages of what may be found: a bit for each.
-pub type Places = Vec<(SegmentId, Vec<u32>)>;
+/// What a filter lets through, and where that is in each part.
+pub type Passing = (Arc<Items>, Arc<Vec<Place>>);
+/// The passages of a part that a filter lets through.
+#[derive(Debug, PartialEq)]
+pub struct Place {
+    part: SegmentId,
+    pub passages: Items,
+    /// So many stretches have some.
+    stretches: usize,
+}
 /// So many filters are kept, while what they let through takes no more memory than this.
 const KEPT: (usize, usize) = (8, 32 << 20);
 /// And so many words, each in all parts.
 const WORDS: usize = 20_000;
+impl Place {
+    fn new(part: SegmentId, passages: Items) -> Place {
+        Place { part, stretches: passages.zones().map(|z| passages.eighths(z).count_ones() as usize).sum(), passages }
+    }
+    /// The stretches of a window that have some: a bit for each.
+    fn stretches(&self, window: usize) -> u32 {
+        const { assert!(WINDOW == 4 * ZONE && ZONE == 8 * STRETCH) };
+        u32::from_le_bytes(std::array::from_fn(|i| self.passages.eighths(window * 4 + i)))
+    }
+    /// Those of a window.
+    fn marks(&self, window: usize) -> Marks {
+        let zones: [Bits; 4] = std::array::from_fn(|i| self.passages.bits(window * 4 + i));
+        std::array::from_fn(|i| (0..4).fold(0, |all, n| all | (zones[i / 16][i % 16 * 4 + n] as u64) << (16 * n)))
+    }
+}
 pub struct Part {
     id: SegmentId,
     pub fields: [Arc<InvertedIndexReader>; FIELDS],
@@ -241,18 +262,28 @@ impl Ready {
         if let Some((_, passing)) = self.passing.lock().iter().find(|k| k.0 == named) {
             return Ok(Some(passing.clone()));
         }
-        let of = |p: &Part| wanted.find(&p.marks, &p.items, p.alive.as_ref(), p.passages).map(|(items, places)| (items, vec![(p.id, places)]));
-        let (items, places) = self.parts.par_iter().map(of).try_reduce(Default::default, |a, b| Ok((a.0.or(&b.0), [a.1, b.1].concat())))?;
-        let passing = (Arc::new(items), Arc::new(places));
+        let of = |p: &Part| wanted.find(&p.marks, &p.items, p.alive.as_ref(), p.passages).map(|(items, passages)| (items, Place::new(p.id, passages)));
+        let (items, places): (Vec<Items>, Vec<Place>) = self.parts.par_iter().map(of).collect::<Result<Vec<_>>>()?.into_iter().unzip();
+        let passing = (Arc::new(items.into_par_iter().reduce(Items::default, |a, b| a.or(&b))), Arc::new(places));
         let mut kept = self.passing.lock();
         kept.push((named, passing.clone()));
-        let room = |p: &Passing| p.0.room() + p.1.iter().map(|w| w.1.len() * 4).sum::<usize>();
+        let room = |p: &Passing| p.0.room() + p.1.iter().map(|p| p.passages.room()).sum::<usize>();
         while kept.len() > 1 && (kept.len() > KEPT.0 || kept.iter().map(|k| room(&k.1)).sum::<usize>() > KEPT.1) {
             kept.remove(0);
         }
         Ok(Some(passing))
     }
 
+    /// The passages at these places, each with its item, by the numbers the store has for them. None: the parts are others
+    /// by now.
+    pub fn at(&self, places: &[Place]) -> Option<Vec<(u32, u64)>> {
+        let of = |place: &Place| {
+            let p = self.parts.iter().find(|p| p.id == place.part)?;
+            let there = place.passages.iter().filter(|d| p.alive.as_ref().is_none_or(|a| a.is_alive(*d)));
+            Some(there.filter_map(|d| Some((p.items.first(d)? as u32, p.chunks.first(d)?))).collect::<Vec<_>>())
+        };
+        (places.len() == self.parts.len()).then(|| places.par_iter().map(of).collect::<Option<Vec<_>>>())?.map(|all| all.concat())
+    }
     /// Passages, those taken out too, which the lists still name.
     fn passages(&self) -> u64 {
         self.parts.iter().map(|p| p.passages as u64).sum()
@@ -305,7 +336,7 @@ impl Ready {
             // what stands there is
             let many = s.of(*part).map(|l| l.1.doc_freq as usize).sum::<usize>() * STRETCH > self.parts[*part].passages as usize;
             let (places, most) = (s.places[*part], s.left(*part).map_or(usize::MAX, |n| n * READ));
-            self.parts[*part].expect(s.of(*part), most, |from| many && places.is_none_or(|p| p[from / WINDOW..].iter().take(LENGTHS / WINDOW).any(|w| *w != 0)));
+            self.parts[*part].expect(s.of(*part), most, |from| many && places.is_none_or(|p| (from / ZONE..(from + LENGTHS) / ZONE).any(|z| p.passages.some_in(z))));
         }
         let shares: Vec<(usize, u32, u32)> = others
             .into_iter()
@@ -331,7 +362,7 @@ impl Ready {
         // a word that is nearly everywhere says nothing
         let all = self.passages();
         let worth = ways.iter().zip(&lists).map(|(w, l)| w.worth * (SOON + 1.0) * (rarity(all, entries(l)) / 0.1).min(1.0)).collect();
-        let places = self.parts.iter().map(|p| lift.places()?.iter().find(|x| x.0 == p.id).map(|x| &x.1[..])).collect();
+        let places = self.parts.iter().map(|p| lift.places()?.iter().find(|x| x.part == p.id)).collect();
         Ok(Search { ready: self, asked, lists, worth, lift, places, highest: lift.highest(), most: most.max(1), best: Mutex::new(Top::new(most.max(1))), floor: AtomicU32::new(0) })
     }
 }
@@ -348,8 +379,8 @@ struct Search<'a> {
     lists: Vec<Lists>,
     worth: Vec<f32>,
     lift: &'a dyn Lift,
-    /// Of each part, by window, the stretches with passages that may be found, where a filter tells.
-    places: Vec<Option<&'a [u32]>>,
+    /// Of each part, the passages that may be found, where a filter tells.
+    places: Vec<Option<&'a Place>>,
     /// No item at all is lifted more.
     highest: f32,
     most: usize,
@@ -427,11 +458,11 @@ impl<'a> Search<'a> {
     }
     /// The stretches of a window that may have a passage that may be found: a bit for each.
     fn here(&self, part: usize, window: usize) -> u32 {
-        self.places[part].map_or(u32::MAX, |p| p[window])
+        self.places[part].map_or(u32::MAX, |p| p.stretches(window))
     }
     /// So many stretches of a part a filter leaves. None: that is not known.
     fn left(&self, part: usize) -> Option<usize> {
-        Some(self.places[part]?.iter().map(|w| w.count_ones() as usize).sum())
+        Some(self.places[part]?.stretches)
     }
     /// Looks closer at these, the most likely first, until none of the others can be among the best. What is known of an
     /// item may lie anywhere on the disk, so only what has to be asked is, and for many items at the same time.
@@ -494,6 +525,7 @@ impl<'a> Search<'a> {
             let here = self.here(part, window);
             look.lifted = if here == 0 { 0.0 } else { self.lifted(zones[window]).unwrap_or(0.0) };
             if look.lifted * all > self.floor().max(0.0) {
+                look.go_to(window);
                 if here.count_ones() as usize * MOST_OF > WINDOW / STRETCH {
                     sums.window(&mut lists, at, end, &mut look, None);
                 } else {
@@ -599,6 +631,7 @@ impl<'a> Search<'a> {
             }
             let Some((lists, rest, sums, look)) = &mut open else { return Ok(vec![]) };
             look.lifted = self.lifted(self.ready.parts[part].zones()[n]).unwrap_or(0.0);
+            look.go_to(n);
             if look.likely.len() >= GATHERED {
                 self.closer(std::mem::take(&mut look.likely));
             }
@@ -673,6 +706,9 @@ impl List<'_> {
 
 /// Some of the passages in a window: a bit for each.
 type Marks = [u64; WINDOW / 64];
+fn has(marks: &Marks, i: usize) -> bool {
+    marks[i / 64] >> (i % 64) & 1 == 1
+}
 
 /// The sums of the passages in a window. All is 0 between two windows.
 struct Sums {
@@ -778,23 +814,29 @@ struct Likely {
 struct Look<'a> {
     search: &'a Search<'a>,
     part: u32,
-    /// What the items here are lifted by at most.
+    /// What the items here are lifted by at most, and the passages of this window that a filter lets through.
     lifted: f32,
+    pass: Marks,
     likely: Vec<Likely>,
 }
 
 impl<'a> Look<'a> {
     fn new(search: &'a Search, part: usize) -> Look<'a> {
-        Look { search, part: part as u32, lifted: 0.0, likely: vec![] }
+        Look { search, part: part as u32, lifted: 0.0, pass: [u64::MAX; WINDOW / 64], likely: vec![] }
+    }
+    fn go_to(&mut self, window: usize) {
+        if let Some(p) = self.search.places[self.part as usize] {
+            self.pass = p.marks(window);
+        }
     }
     fn at(&mut self, from: DocId, sums: &mut Sums, only: Option<&Marks>) {
         let floor = self.search.floor().max(0.0);
         for i in sums.met.drain(..) {
             let i = i as usize;
             let sum = std::mem::take(&mut sums.all[i]);
-            let most = sum * self.lifted;
-            if most > floor && only.is_none_or(|o| o[i / 64] >> (i % 64) & 1 == 1) {
-                self.likely.push(Likely { most, sum, part: self.part, doc: from + i as u32 });
+            let (most, doc) = (sum * self.lifted, from + i as u32);
+            if most > floor && has(&self.pass, doc as usize % WINDOW) && only.is_none_or(|o| has(o, i)) {
+                self.likely.push(Likely { most, sum, part: self.part, doc });
             }
         }
     }
@@ -816,7 +858,7 @@ mod tests {
     use crate::store::Whole;
 
     /// Each item is lifted by a number of its own; some may not be found, and a filter may tell where the others are.
-    struct Lifts(BTreeMap<u32, f32>, Option<Arc<Places>>);
+    struct Lifts(BTreeMap<u32, f32>, Option<Arc<Vec<Place>>>);
     impl Lift for Lifts {
         fn lift(&self, item: u32) -> Option<f32> {
             self.0.get(&item).copied()
@@ -827,8 +869,8 @@ mod tests {
         fn highest(&self) -> f32 {
             self.0.values().copied().fold(0.0, f32::max)
         }
-        fn places(&self) -> Option<&Places> {
-            self.1.as_deref()
+        fn places(&self) -> Option<&[Place]> {
+            self.1.as_ref().map(|p| &p[..])
         }
     }
 
@@ -915,15 +957,9 @@ mod tests {
     }
 
     /// Where the passages of these items are, passage by passage.
-    fn places_of(r: &Ready, these: &Items) -> Places {
-        let of = |p: &Part| {
-            let mut all = vec![0u32; (p.passages as usize).div_ceil(WINDOW)];
-            for d in (0..p.passages).filter(|d| p.alive.as_ref().is_none_or(|a| a.is_alive(*d)) && these.has(p.items.first(*d).unwrap() as u32)) {
-                all[d as usize / WINDOW] |= 1 << (d as usize % WINDOW / STRETCH);
-            }
-            (p.id, all)
-        };
-        r.parts.iter().map(of).collect()
+    fn places_of(r: &Ready, these: &Items) -> Vec<Place> {
+        let of = |p: &Part| (0..p.passages).filter(|d| p.alive.as_ref().is_none_or(|a| a.is_alive(*d)) && these.has(p.items.first(*d).unwrap() as u32)).collect();
+        r.parts.iter().map(|p| Place::new(p.id, of(p))).collect()
     }
 
     #[test]

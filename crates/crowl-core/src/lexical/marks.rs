@@ -3,7 +3,6 @@
 //! a name finds them too. Endings, and what an item was handed in with under `extra`, go in whole.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::Result;
 use rayon::prelude::*;
@@ -15,8 +14,6 @@ use tantivy::schema::IndexRecordOption;
 use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
 use tantivy::{DocId, DocSet, InvertedIndexReader, TERMINATED};
 
-use super::add::WINDOW;
-use super::tops::STRETCH;
 use crate::items::Items;
 use crate::model::{Item, hash64};
 use crate::query::Filter;
@@ -114,45 +111,77 @@ impl Wanted {
         (!must.is_empty()).then_some(Wanted(must))
     }
 
-    /// The items of so many passages that have what is wanted, and of each window the stretches where their passages are:
-    /// a bit for each.
-    pub fn find(&self, marks: &InvertedIndexReader, items: &Column<u64>, alive: Option<&AliveBitSet>, passages: u32) -> Result<(Items, Vec<u32>)> {
-        /// Passages looked up at a time, in numbers of 64 bits.
-        const SOME: usize = 1 << 14;
-        let mut all: Option<Vec<u64>> = None;
+    /// The items of so many passages that have what is wanted, and which of the passages are theirs.
+    pub fn find(&self, marks: &InvertedIndexReader, items: &Column<u64>, alive: Option<&AliveBitSet>, passages: u32) -> Result<(Items, Items)> {
+        let mut first: Option<Items> = None;
         for ways in &self.0 {
-            let mut here = vec![0; passages.div_ceil(64) as usize];
+            let mut here = Named { few: vec![], bits: vec![], passages };
             for w in ways {
                 w.find(marks, &mut here)?;
             }
-            all = Some(match all {
-                Some(all) => all.iter().zip(here).map(|(a, b)| a & b).collect(),
+            let here = here.all();
+            first = Some(match first {
+                Some(f) => f.and(&here),
                 None => here,
             });
         }
-        const { assert!(WINDOW == 32 * STRETCH) };
-        let places: Vec<AtomicU32> = (0..passages.div_ceil(WINDOW as u32)).map(|_| AtomicU32::new(0)).collect();
-        let of = |d: DocId| {
-            let item = items.first(d)?;
-            // its other passages stand behind this one
-            let more = (d / STRETCH as u32 + 1..passages.div_ceil(STRETCH as u32)).take_while(|s| items.first(s * STRETCH as u32) == Some(item));
-            for s in std::iter::once(d / STRETCH as u32).chain(more) {
-                places[s as usize / 32].fetch_or(1 << (s % 32), Ordering::Relaxed);
+        let first = first.unwrap_or_default();
+        let one = |zones: &[usize]| {
+            let (mut of, mut there) = (vec![], vec![]);
+            for d in zones.iter().flat_map(|z| first.each(*z)).filter(|d| alive.is_none_or(|a| a.is_alive(*d))) {
+                if let Some(item) = items.first(d) {
+                    of.push(item as u32);
+                    there.extend(d..behind(items, d, item, passages));
+                }
             }
-            Some(item as u32)
+            (of.into_iter().collect::<Items>(), there.into_iter().collect::<Items>())
         };
-        let one = |(n, bits): (usize, &[u64])| {
-            let docs = bits.iter().enumerate().flat_map(|(i, b)| (0..64).filter(move |bit| b >> bit & 1 == 1).map(move |bit| ((n * SOME + i) * 64) as DocId + bit));
-            docs.filter(|d| alive.is_none_or(|a| a.is_alive(*d))).filter_map(of).collect::<Items>()
-        };
-        let found = all.unwrap_or_default().par_chunks(SOME).enumerate().map(one).reduce(Items::default, |a, b| a.or(&b));
-        Ok((found, places.into_iter().map(AtomicU32::into_inner).collect()))
+        let zones: Vec<usize> = first.zones().filter(|z| first.some_in(*z)).collect();
+        Ok(zones.par_chunks(1024).map(one).reduce(Default::default, |a, b| (a.0.or(&b.0), a.1.or(&b.1))))
+    }
+}
+/// The first passage behind those of an item, which stand side by side from `first` on.
+fn behind(items: &Column<u64>, first: DocId, item: u64, passages: u32) -> DocId {
+    let is = |d: DocId| d < passages && items.first(d) == Some(item);
+    // most have one or a few, and some very many
+    let (mut last, mut step) = (first, 1);
+    while is(last + step) {
+        last += step;
+        step *= 2;
+    }
+    while step > 1 {
+        step /= 2;
+        if is(last + step) {
+            last += step;
+        }
+    }
+    last + 1
+}
+
+/// Passages that lists name: one by one while they are few, then a bit for each that there is.
+struct Named {
+    few: Vec<DocId>,
+    bits: Vec<u64>,
+    passages: u32,
+}
+impl Named {
+    fn add(&mut self, these: &[DocId]) {
+        self.few.extend_from_slice(these);
+        if self.bits.is_empty() && self.few.len() > self.passages as usize / 32 {
+            self.bits = vec![0; self.passages.div_ceil(64) as usize];
+        }
+        if !self.bits.is_empty() {
+            self.few.drain(..).for_each(|d| self.bits[d as usize / 64] |= 1 << (d % 64));
+        }
+    }
+    fn all(self) -> Items {
+        if self.bits.is_empty() { self.few.into_iter().collect() } else { Items::of_bits(&self.bits) }
     }
 }
 
 impl Way {
-    /// Marks the passages that have it: a bit for each.
-    fn find(&self, marks: &InvertedIndexReader, found: &mut [u64]) -> Result<()> {
+    /// Names the passages that have it.
+    fn find(&self, marks: &InvertedIndexReader, named: &mut Named) -> Result<()> {
         let mut lists: Vec<(u32, Vec<TermInfo>)> = vec![];
         for (i, (at, mark)) in self.marks.iter().enumerate() {
             let mut here = vec![];
@@ -169,12 +198,11 @@ impl Way {
             }
             lists.push((*at, here));
         }
-        let mut note = |d: DocId| found[d as usize / 64] |= 1 << (d % 64);
         if let [(_, lists)] = &lists[..] {
             for l in lists {
                 let mut blocks = marks.read_block_postings_from_terminfo(l, IndexRecordOption::Basic)?;
                 while !blocks.docs().is_empty() {
-                    blocks.docs().iter().for_each(|d| note(*d));
+                    named.add(blocks.docs());
                     blocks.advance();
                 }
             }
@@ -219,7 +247,7 @@ impl Way {
                 fits.retain(|_| stay.next() == Some(true));
             }
         }
-        fits.iter().for_each(|f| note(f.0));
+        named.add(&fits.iter().map(|f| f.0).collect::<Vec<_>>());
         Ok(())
     }
 }
