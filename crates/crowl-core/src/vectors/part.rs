@@ -34,7 +34,7 @@ pub struct Head {
     pub text_rows: u64,
     pub text_lists: u64,
     pub text_groups: u64,
-    /// Bytes a passage's number takes within those it is kept beside: 2 or 4.
+    /// Bytes a passage's number takes within those it is kept beside: 2, 4 or 8.
     pub narrow: u64,
     /// Where each of the sections below begins.
     pub at: [u64; SECTIONS],
@@ -301,6 +301,20 @@ impl Part {
         Ok(self.gone.flush()?)
     }
 
+    /// The first of each `TOGETHER` passages.
+    fn heads(&self) -> &[u64] {
+        cast(self.section(CHUNKS, 0, self.rows().div_ceil(TOGETHER) * 8))
+    }
+    /// Where it stands how far these are behind the first of theirs.
+    fn behind_at(&self, those: Range<usize>) -> Range<usize> {
+        let narrow = self.head.narrow as usize;
+        self.place(CHUNKS, self.rows().div_ceil(TOGETHER) * 8 + those.start * narrow, those.len() * narrow)
+    }
+    fn behind(&self, i: usize) -> u64 {
+        let mut b = [0; 8];
+        b[..self.head.narrow as usize].copy_from_slice(&self.file[self.behind_at(i..i + 1)]);
+        u64::from_le_bytes(b)
+    }
     fn chunk_row(&self, i: usize) -> usize {
         cast::<u32>(self.section(CHUNK_ROWS, i * 4, 4))[0] as usize
     }
@@ -309,17 +323,19 @@ impl Part {
     pub fn find(&self, chunks: &[u64]) -> Vec<(u64, usize)> {
         let mut those = chunks.to_vec();
         those.sort_unstable();
-        let heads: &[u64] = cast(self.section(CHUNKS, 0, self.rows().div_ceil(TOGETHER) * 8));
-        let (narrow, before) = (self.head.narrow as usize, heads.len() * 8);
+        let heads = self.heads();
         let n = self.ahead.upto(self.head.at[CHUNKS] as usize, heads, |h| *h, &those);
         // for each those it may be one of
         let among: Vec<(u64, Range<usize>)> = those.into_iter().zip(n).filter(|x| x.1 > 0).map(|(c, n)| (c, (n - 1) * TOGETHER..(n * TOGETHER).min(self.rows()))).collect();
-        self.ahead.expect(among.iter().map(|(_, r)| self.place(CHUNKS, before + r.start * narrow, r.len() * narrow)));
+        self.ahead.expect(among.iter().map(|(_, r)| self.behind_at(r.clone())));
         self.ahead.expect(among.iter().map(|(_, r)| self.place(CHUNK_ROWS, r.start * 4, r.len() * 4)));
         let mut found: Vec<(u64, usize)> = among.into_iter().filter_map(|(c, r)| {
-            let (behind, list) = (c - heads[r.start / TOGETHER], self.section(CHUNKS, before + r.start * narrow, r.len() * narrow));
-            let i = if narrow == 2 { cast::<u16>(list).binary_search(&u16::try_from(behind).ok()?).ok()? } else { cast::<u32>(list).binary_search(&u32::try_from(behind).ok()?).ok()? };
-            Some((c, self.chunk_row(r.start + i)))
+            let (mut from, mut to) = (r.start, r.end);
+            while to - from > 1 {
+                let mid = (from + to) / 2;
+                if heads[r.start / TOGETHER] + self.behind(mid) <= c { from = mid } else { to = mid }
+            }
+            (heads[r.start / TOGETHER] + self.behind(from) == c).then(|| (c, self.chunk_row(from)))
         }).collect();
         self.gone_ahead.expect(found.iter().map(|x| self.gone_at(x.1..x.1 + 1)));
         found.retain(|x| !self.is_gone(x.1));
@@ -327,11 +343,8 @@ impl Part {
     }
     /// All passages that are here and not gone, by number.
     pub fn chunks(&self) -> impl Iterator<Item = u64> {
-        let heads: &[u64] = cast(self.section(CHUNKS, 0, self.rows().div_ceil(TOGETHER) * 8));
-        let narrow = self.head.narrow as usize;
-        let list = self.section(CHUNKS, heads.len() * 8, self.rows() * narrow);
-        let behind = move |i: usize| if narrow == 2 { cast::<u16>(list)[i] as u64 } else { cast::<u32>(list)[i] as u64 };
-        (0..self.rows()).filter(|i| !self.is_gone(self.chunk_row(*i))).map(move |i| heads[i / TOGETHER] + behind(i))
+        let heads = self.heads();
+        (0..self.rows()).filter(|i| !self.is_gone(self.chunk_row(*i))).map(|i| heads[i / TOGETHER] + self.behind(i))
     }
 
     /// Bytes on the disk.

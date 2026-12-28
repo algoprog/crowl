@@ -32,6 +32,8 @@ const NEAR_GROUPS: usize = 12;
 const NEAR_LISTS: usize = 128;
 /// A passage's number (from the least on) and its row are sorted as one number: bits for the row.
 const ROW_BITS: u32 = 28;
+/// So all of these are smaller.
+pub const CHUNKS: u64 = 1 << (64 - ROW_BITS);
 
 /// Copies of rows that could change meanwhile, first of texts, then of pictures.
 #[derive(Default)]
@@ -420,7 +422,7 @@ pub fn sort(dir: &Path, number: u32, stamp: u64, shape: Shape, from: &[Source], 
     let path = dir.join(part::name(number));
     let beside = path.with_extension("new");
     let file = File::options().read(true).write(true).create(true).truncate(true).open(&beside).with_context(|| format!("cannot write {}", beside.display()))?;
-    let mut head = Head { stamp, rows: n as u64, text_rows: texts as u64, narrow: 2, ..Default::default() };
+    let mut head = Head { stamp, rows: n as u64, text_rows: texts as u64, ..Default::default() };
     head.at[part::ROWS] = 1 << 14;
     let one = ROW + wide * bits;
     let mut sorted: Vec<Sorted> = (0..group_from.len() - 1)
@@ -516,10 +518,11 @@ pub fn sort(dir: &Path, number: u32, stamp: u64, shape: Shape, from: &[Source], 
     keys.par_sort_unstable();
     let heads: Vec<u64> = keys.iter().step_by(TOGETHER).map(|k| (k >> ROW_BITS) + least).collect();
     let behind = |i: usize| (keys[i] >> ROW_BITS) + least - heads[i / TOGETHER];
-    let narrow = (0..n).into_par_iter().all(|i| behind(i) <= u16::MAX as u64);
-    head.narrow = if narrow { 2 } else { 4 };
+    let widest = (0..n).into_par_iter().map(behind).max().unwrap_or(0);
+    let narrow = if widest <= u16::MAX as u64 { 2 } else if widest <= u32::MAX as u64 { 4 } else { 8 };
+    head.narrow = narrow as u64;
     let pieces = || (0..n).step_by(1 << 16).map(|from| from..(from + (1 << 16)).min(n));
-    let of_chunks = pieces().map(|p| if narrow { p.flat_map(|i| (behind(i) as u16).to_ne_bytes()).collect() } else { p.flat_map(|i| (behind(i) as u32).to_ne_bytes()).collect::<Vec<u8>>() });
+    let of_chunks = pieces().map(|p| p.flat_map(|i| behind(i).to_le_bytes().into_iter().take(narrow)).collect::<Vec<u8>>());
     to.add(&mut head, part::CHUNKS, std::iter::once(bytes(&heads).to_vec()).chain(of_chunks))?;
     to.add(&mut head, part::CHUNK_ROWS, pieces().map(|p| keys[p].iter().flat_map(|k| ((k & ((1 << ROW_BITS) - 1)) as u32).to_ne_bytes()).collect::<Vec<u8>>()))?;
 

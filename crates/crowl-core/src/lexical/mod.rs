@@ -630,6 +630,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_common_word_is_tried_however_many_rare_ones_stand_before_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (l, _) = Lexical::open(d.path()).unwrap();
+        l.made().unwrap();
+        let own = |i: u32| i.to_string().chars().filter_map(|c| c.to_digit(10)).map(|d| (b'k' + d as u8) as char).collect::<String>();
+        // the list of the common ones is full of others, so that of these beginnings it has only one
+        let text = |i: u32| format!("abc{} zz{} {}", own(i), own(i % 150), if i.is_multiple_of(5) { "abzug" } else { "other" });
+        l.write(std::iter::once(Ok(&(1..400).map(|i| (i, Some((item(i, Kind::Note, "Entry"), chunks(i, &[&text(i)]))))).collect::<Vec<_>>())), |_| String::new()).unwrap();
+        l.tidy(&|| true).unwrap();
+        let known: Vec<(String, u32)> = l.common.read().iter().flat_map(|c| c.starting(BODY, "ab").map(|(w, n)| (w.to_string(), n)).collect::<Vec<_>>()).collect();
+        assert_eq!(known, [("abzug".to_string(), 79)]);
+        let some = l.starting(&l.ready(), "ab", &[BODY]);
+        assert!(some[0] == ("abzug".into(), 79) && some.len() > 30);
+    }
+
+    #[test]
     fn writes_again_and_takes_out() {
         let (d, l) = some();
         l.write(std::iter::once(Ok(&[(2, None), (3, Some((item(3, Kind::App, "Signal"), vec![])))])), |_| String::new()).unwrap();

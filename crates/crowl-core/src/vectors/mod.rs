@@ -423,7 +423,7 @@ impl Vectors {
             .par_iter()
             .map(|n| {
                 ensure!(n.vector.len() >= shape.dims, "a vector of {} numbers where {} are kept", n.vector.len(), shape.dims);
-                ensure!(n.chunk > 0 && n.chunk < 1 << 40 && n.item < PICTURE, "too many passages");
+                ensure!(n.chunk > 0 && n.chunk < sort::CHUNKS && n.item < PICTURE, "too many passages");
                 Ok(code(&self.turn.unit(&n.vector[..shape.dims]), shape.bits))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -820,7 +820,7 @@ impl Vectors {
         // when there are very many at first, larger parts at once
         let (copied, at) = {
             let i = self.inner.read();
-            let most = (i.fresh.of_chunk.len() / 4).clamp(from * 2, (from * 2).max(1 << 20));
+            let most = (i.fresh.of_chunk.len() / 4).clamp((from * 2).max(1), (from * 2).max(1 << 20));
             let mut at: Vec<usize> = i.fresh.each().iter().enumerate().filter(|(_, r)| r.used()).map(|x| x.0).take(most).collect();
             at.sort_by_key(|r| i.fresh.each()[*r].picture());
             let mut c = Copied::default();
@@ -1237,6 +1237,32 @@ mod tests {
         v.remove(&(1..=9000).collect::<Vec<_>>());
         sort_all(&v, 100, false);
         assert!(v.is_empty() && v.sorted().is_empty() && !v.search(&all[1], 5, true, &Only::ALL).any());
+    }
+
+    #[test]
+    fn passages_are_found_again_however_far_apart_their_numbers_are() {
+        let mut rng = StdRng::seed_from_u64(23);
+        let (_, all) = library(&mut rng, 1500, 64);
+        for apart in [1, 1000, 1 << 25] {
+            let d = tempfile::tempdir().unwrap();
+            let (v, _) = open(d.path(), "m", Shape::new(64, 2));
+            let number = |i: usize| 5 + i as u64 * apart;
+            v.put(&all.iter().enumerate().map(|(i, x)| new(number(i), i as u32, false, x)).collect::<Vec<_>>()).unwrap();
+            let before: Vec<_> = (0..1500).map(|i| v.vector(number(i)).unwrap()).collect();
+            sort_all(&v, 0, true);
+            assert_eq!(v.sorted().len(), 1);
+            assert!((0..1500).all(|i| v.vector(number(i)).unwrap() == before[i]), "{apart}");
+            let some: Vec<u64> = (0..1500).step_by(7).map(number).collect();
+            let more: Vec<u64> = some.iter().copied().chain([1, 4, number(1500), sort::CHUNKS - 1]).chain((0..9).map(|i| number(i) + apart / 2).filter(|_| apart > 1)).collect();
+            assert_eq!(v.having(&more), some.iter().copied().collect());
+            let mut found: Vec<u64> = v.compare(&all[3], &more).iter().map(|h| h.0.chunk).collect();
+            found.sort_unstable();
+            assert_eq!(found, some);
+            v.remove(&some);
+            assert!(v.having(&some).is_empty() && v.len() == 1500 - some.len() && v.chunks().iter().all(|c| !some.contains(c)));
+        }
+        let d = tempfile::tempdir().unwrap();
+        assert!(open(d.path(), "m", Shape::new(64, 2)).0.put(&[new(sort::CHUNKS, 1, false, &all[0])]).is_err());
     }
 
     #[test]
