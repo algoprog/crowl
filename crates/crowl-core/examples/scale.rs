@@ -16,6 +16,7 @@ use crowl_core::index::{Index, Request};
 use crowl_core::model::hash64;
 use crowl_core::{Config, Found, Group, Kind, Part, now};
 use half::f16;
+use rayon::prelude::*;
 use serde_json::{Value, json};
 
 struct Floats {
@@ -199,7 +200,7 @@ fn fill(set: &str, dir: &Path, rows: usize) -> anyhow::Result<()> {
             break;
         }
         learned += todo.len();
-        ix.embedded(ix.turn(), &todo.iter().map(|t| (t.chunk.id, t.item.id, false, t.item.ext.parse().ok().map(|i| docs.vector(i)))).collect::<Vec<_>>())?;
+        ix.embedded(ix.turn(), &todo.par_iter().map(|t| (t.chunk.id, t.item.id, false, t.item.ext.parse().ok().map(|i| docs.vector(i)))).collect::<Vec<_>>())?;
     }
     println!("kept in {:.0} s, {words} worded in {:.0} s ({w} each), {learned} learned in {:.0} s · {}", kept.as_secs_f32(), worded.as_secs_f32(), (t.elapsed() - worded - kept).as_secs_f32(), memory());
     let t = Instant::now();
