@@ -959,7 +959,8 @@ fn assistants_keep_to_collections_and_make_them_when_they_may() {
     let e = Running::start(&data);
     let call = |tool: &str, with: Value| -> (String, bool) {
         let r = e.post("/v1/assistants/ask", json!({"who": "codex-mcp-client", "tool": tool, "with": with}));
-        (r["content"][0]["text"].as_str().unwrap().to_string(), r["isError"] == true)
+        // (the folder that this test is in may have any name)
+        (r["content"][0]["text"].as_str().unwrap().replace(&*d.path().to_string_lossy(), ""), r["isError"] == true)
     };
     // one that the user keeps to themselves
     e.post("/v1/collections", json!({"name": "Private", "folders": [home.join("Private")], "assistants": false}));
