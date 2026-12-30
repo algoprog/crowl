@@ -1134,6 +1134,12 @@ fn of_words(text: &str) -> Vec<f32> {
     v
 }
 
+/// Meaning by these vectors. They are not told where a thing lies nor when it came: the folder and the day are others each
+/// time, and a word of theirs can fall together with one that is asked for.
+fn by_words(port: u16) -> Value {
+    json!({"with": "api", "about": {"place": false, "date": false}, "api": {"base_url": format!("http://127.0.0.1:{port}/v1"), "model": "words", "pictures": true}})
+}
+
 /// Speaks OpenAI's chat: answers with these pieces, and hands on what it was asked. Speaks its embeddings too.
 fn pretend(pieces: &'static [&'static str]) -> (u16, Receiver<Value>) {
     let (port, asked, _) = pretend_and_note(pieces);
@@ -1910,7 +1916,7 @@ fn what_a_page_says_for_programs_is_shown_and_found() {
 #[test]
 fn learns_texts_and_pictures_without_pauses_and_leaves_code_and_logs_to_their_words() {
     let (port, _asked, read) = pretend_and_note(&[]);
-    let d = folder(json!({"meaning": {"with": "api", "api": {"base_url": format!("http://127.0.0.1:{port}/v1"), "model": "words", "pictures": true}}}));
+    let d = folder(json!({"meaning": by_words(port)}));
     let files = d.path().join("files");
     for i in 0..800 {
         std::fs::write(files.join(format!("{i}.txt")), format!("Note {i} says that shelf {} holds the jars.", i * 7)).unwrap();
@@ -1952,7 +1958,7 @@ fn learns_texts_and_pictures_without_pauses_and_leaves_code_and_logs_to_their_wo
 #[test]
 fn things_like_any_file_are_found_and_nothing_of_it_stays() {
     let (port, _asked, read) = pretend_and_note(&[]);
-    let d = folder(json!({"assistants": {"on": true}, "meaning": {"with": "api", "api": {"base_url": format!("http://127.0.0.1:{port}/v1"), "model": "words", "pictures": true}}}));
+    let d = folder(json!({"assistants": {"on": true}, "meaning": by_words(port)}));
     let (data, other, project) = (d.path().join("data"), d.path().join("other"), d.path().join("home/code/ferry"));
     for f in [&other, &project] {
         std::fs::create_dir_all(f).unwrap();
@@ -2032,7 +2038,7 @@ fn things_like_any_file_are_found_and_nothing_of_it_stays() {
 fn films_are_found_by_what_they_show_and_when_also_those_other_programs_keep() {
     const FILM: &[u8] = include_bytes!("../../crowler-files/tests/films/harbour.mp4");
     let (port, _asked, read) = pretend_and_note(&[]);
-    let d = folder(json!({"meaning": {"with": "api", "api": {"base_url": format!("http://127.0.0.1:{port}/v1"), "model": "words", "pictures": true}}}));
+    let d = folder(json!({"meaning": by_words(port)}));
     std::fs::write(d.path().join("files/Summer in Brest.mp4"), FILM).unwrap();
     std::fs::create_dir(d.path().join("library")).unwrap();
     let kept = d.path().join("library/IMG_7.mp4");
@@ -2082,7 +2088,7 @@ fn pictures_that_other_programs_hand_in_are_found_by_the_words_in_them() {
     const NOTICE: &[u8] = include_bytes!("../../crowler-files/tests/pictures/notice.png");
     let (port, _asked, read) = pretend_and_note(&[]);
     let d = folder(json!({
-        "meaning": {"with": "api", "api": {"base_url": format!("http://127.0.0.1:{port}/v1"), "model": "words", "pictures": true}},
+        "meaning": by_words(port),
         "collections": [{"id": "unread", "name": "Unread", "settings": {"indexing": {"read_pictures": false}}}],
     }));
     let data = d.path().join("data");
@@ -2092,8 +2098,9 @@ fn pictures_that_other_programs_hand_in_are_found_by_the_words_in_them() {
         json!({"keep": [{"name": name, "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, NOTICE)}], "items": [{"id": id, "kind": "message", "title": format!("Photo {id}"), "text": text, "parts": [{"picture": name, "text": "a photo"}], "collections": collections}]})
     };
     let done = |e: &Running| e.get("/v1/status")["waiting"] == json!({"vectors": 0, "words": 0, "pictures": 0});
+    // (reading and learning step back while somebody searches: this is asked again and again, and must not count as that)
     let says = |e: &Running, id: &str| -> String {
-        let r = e.post("/v1/search", json!({"text": "photo", "filter": {"sources": ["chat"]}}));
+        let r = e.post("/v1/search", json!({"text": "photo", "filter": {"sources": ["chat"]}, "again": true}));
         let i = r["results"].as_array().unwrap().iter().find(|h| h["item"]["ext"] == id).unwrap()["item"]["id"].clone();
         e.get(&format!("/v1/item/{i}"))["chunks"].as_array().unwrap().iter().filter(|c| c["picture"] == true).map(|c| c["text"].as_str().unwrap()).collect()
     };
@@ -2103,7 +2110,8 @@ fn pictures_that_other_programs_hand_in_are_found_by_the_words_in_them() {
     assert_eq!(e.get("/v1/status")["waiting"]["pictures"], 2);
     e.post("/v1/pause", json!({"minutes": 0}));
     e.until("the words in the first", |e| done(e) && says(e, "one").contains("Oliveira"));
-    assert_eq!(e.titles("tulips quay oliveira")[0], "Photo one");
+    let all = e.titles("tulips quay oliveira");
+    assert_eq!(all[0], "Photo one", "{all:?}");
     assert!(says(&e, "one").starts_with("a photo\nNotice of the harbour master") && says(&e, "two") == "a photo", "{}", says(&e, "one"));
     // it is learned once, with them
     let learned = |what: &str| read.lock().unwrap().texts.iter().filter(|t| t.contains(what) && t.contains("a photo")).cloned().collect::<Vec<_>>();
