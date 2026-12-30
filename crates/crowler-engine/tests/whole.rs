@@ -412,12 +412,17 @@ fn goes_on_at_once_after_a_pause() {
     e.until("the first files", |e| e.titles("harbour") == ["ferry.txt"]);
     e.post("/v1/pause", json!({"minutes": 60}));
     std::fs::write(d.path().join("files/rope.txt"), "A new rope for the pilot boat.").unwrap();
-    std::thread::sleep(Duration::from_secs(2));
+    let files = |e: &Running| e.get("/v1/sources").as_array().unwrap().iter().find(|s| s["id"] == "files").unwrap().clone();
+    let before = files(&e)["read_at"].clone();
+    let now = || std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
+    e.until("the new file to be due", |e| files(e)["due"].as_i64().unwrap() <= now());
     assert!(e.titles("rope").is_empty() && e.get("/v1/status")["hold"] == "paused");
     let t = Instant::now();
     e.post("/v1/pause", json!({"minutes": 0}));
+    // how long the reading takes is up to the disk
+    e.until("the reading to begin", |e| files(e)["reading"] == true || files(e)["read_at"] != before);
+    assert!(t.elapsed() < Duration::from_secs(2), "it began after {:?}", t.elapsed());
     e.until("the new file", |e| e.titles("rope") == ["rope.txt"]);
-    assert!(t.elapsed() < Duration::from_secs(2), "it took {:?}", t.elapsed());
 }
 
 #[test]
