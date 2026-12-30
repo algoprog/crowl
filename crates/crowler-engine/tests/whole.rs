@@ -2187,6 +2187,29 @@ fn no_folder_is_watched_before_the_user_has_chosen() {
     assert!(watched() > 0);
 }
 
+/// macOS asks about the folders of other apps as well, one by one, and no answer would do: they are read only with Full Disk
+/// Access. So Crowler does not open them before it has that, not even to watch them.
+#[cfg(target_os = "macos")]
+#[test]
+fn what_may_not_be_read_yet_is_not_watched_either() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = folder(json!({"apps": {"apple-notes": {"on": true}}}));
+    let [notes, guard] = ["Group Containers/group.com.apple.notes", "Application Support/com.apple.TCC"].map(|f| d.path().join("home/Library").join(f));
+    for f in [&notes, &guard] {
+        std::fs::create_dir_all(f).unwrap();
+    }
+    std::fs::write(guard.join("TCC.db"), "").unwrap();
+    std::fs::set_permissions(guard.join("TCC.db"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let e = Running::start(&d.path().join("data"));
+    let of_notes = |e: &Running| e.get("/v1/sources").as_array().unwrap().iter().find(|s| s["id"] == "apple-notes").unwrap().clone();
+    e.until("the files, and what is missing for the notes", |e| e.titles("rent") == ["lease.md"] && of_notes(e)["error"] == "It needs your permission: Full Disk Access.");
+    let due = of_notes(&e)["due"].clone();
+    std::fs::write(notes.join("NoteStore.sqlite"), "").unwrap();
+    std::fs::write(d.path().join("files/rope.txt"), "A new rope for the pilot boat.").unwrap();
+    e.until("the new file", |e| e.titles("rope") == ["rope.txt"]);
+    assert_eq!(of_notes(&e)["due"], due);
+}
+
 #[test]
 fn fetches_what_it_needs_by_itself_and_waits_when_told_to() {
     let all: Vec<u8> = (0..2_000_000u32).map(|n| (n.wrapping_mul(2_654_435_761) >> 24) as u8).collect();

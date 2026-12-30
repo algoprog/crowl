@@ -343,17 +343,22 @@ pub fn jobs(e: &Engine, c: &Config) -> Vec<Job> {
     }
     for r in &e.readers {
         let Some(how) = c.apps.get(r.id()).filter(|a| a.on) else { continue };
-        if r.access() == Access::Absent {
+        let access = r.access();
+        if access == Access::Absent {
             continue;
         }
-        all.push(Job { id: r.id().into(), name: r.name().into(), lane: Lane::Apps, mark: mark(how), every: 30 * MINUTE, least: 20 * SECOND, roots: r.watch(), what: What::Reader(r.clone(), how.clone()) });
+        // macOS asks the user about some of these folders when they are opened. While a permission is missing, they are not
+        // read whatever the answer is
+        let roots = if access == Access::Ready { r.watch() } else { vec![] };
+        all.push(Job { id: r.id().into(), name: r.name().into(), lane: Lane::Apps, mark: mark(how), every: 30 * MINUTE, least: 20 * SECOND, roots, what: What::Reader(r.clone(), how.clone()) });
     }
     for b in &e.browsers {
         if !c.browsers.on.contains(&b.id) || b.access == Access::Absent {
             continue;
         }
+        let roots = if b.access == Access::Ready { b.watch() } else { vec![] };
         // a history file changes with every page: not after each
-        all.push(Job { id: b.id.clone(), name: b.name.clone(), lane: Lane::Apps, mark: mark(&(c.browsers.history, c.browsers.bookmarks, c.browsers.days, &c.browsers.skip)), every: 30 * MINUTE, least: 3 * MINUTE, roots: b.profiles.iter().map(|p| p.folder.clone()).collect(), what: What::Browser(b.clone()) });
+        all.push(Job { id: b.id.clone(), name: b.name.clone(), lane: Lane::Apps, mark: mark(&(c.browsers.history, c.browsers.bookmarks, c.browsers.days, &c.browsers.skip)), every: 30 * MINUTE, least: 3 * MINUTE, roots, what: What::Browser(b.clone()) });
     }
     if !c.browsers.on.is_empty() && c.browsers.read_pages != "none" {
         all.push(Job { id: "pages".into(), name: "Pages you keep".into(), lane: Lane::Web, mark: mark(&(&c.browsers.read_pages, &c.browsers.on)), every: 6 * HOUR, least: 2 * SECOND, roots: vec![], what: What::Pages });
