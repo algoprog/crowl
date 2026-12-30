@@ -409,8 +409,11 @@ impl Engine {
         let jobs = work::jobs(self, &self.ix.config());
         // most are not read right away, but what they hold is found at once
         jobs.iter().for_each(|j| self.ix.call(&j.id, &j.name));
-        if let Some(w) = self.watch.lock().as_mut() {
-            w.set(&jobs);
+        // what is new is watched by those who are about to read it. While one of them waits, it is done then
+        if let Some(mut w) = self.watch.try_lock()
+            && let Some(w) = w.as_mut()
+        {
+            w.leave(&work::roots(jobs.iter()));
         }
         let kept = self.ix.store.sources().unwrap_or_default();
         let last: HashMap<&str, Option<Millis>> = kept.iter().map(|s| (s.1.as_str(), s.2)).collect();
@@ -422,6 +425,13 @@ impl Engine {
         self.ix.set_aside(if c.naget.topics_everywhere { HashSet::new() } else { c.naget.topics.iter().map(|t| offline::source(&t.id)).collect() });
         // a download that was interrupted goes on
         self.board.set(jobs, |id| last.get(id).copied().flatten().filter(|_| !id.strip_prefix("topic:").is_some_and(|t| offline::unfinished(self, t))));
+    }
+
+    /// Watches all that the settings ask for from now on. `Watch::set` says who may do that.
+    pub fn watch(&self) {
+        if let Some(w) = self.watch.lock().as_mut() {
+            w.set(self.board.roots());
+        }
     }
 
     // ---- meaning

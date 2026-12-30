@@ -2169,6 +2169,24 @@ fn hub(all: Vec<u8>) -> (u16, Receiver<usize>) {
     (port, asked)
 }
 
+/// On a Mac the system asks the user before it lets anybody look into their Desktop, and whoever looks waits for the answer.
+/// So nobody does before they have chosen, and the start least of all. (On Linux it can be counted what a program watches.)
+#[cfg(target_os = "linux")]
+#[test]
+fn no_folder_is_watched_before_the_user_has_chosen() {
+    let d = folder(json!({}));
+    let e = Running::with(&d.path().join("data"), &["--waiting"], &[]);
+    let watched = || -> usize {
+        let open = std::fs::read_dir(format!("/proc/{}/fdinfo", e.child.id())).unwrap().flatten();
+        open.filter_map(|f| std::fs::read_to_string(f.path()).ok()).map(|t| t.lines().filter(|l| l.starts_with("inotify ")).count()).sum()
+    };
+    assert_eq!(e.send("PATCH", "/v1/settings", Some(json!({"look": {"theme": "dark"}}))).0, 200);
+    assert_eq!(watched(), 0);
+    e.post("/v1/pause", json!({"minutes": 0}));
+    e.until("the files", |e| e.titles("rent") == ["lease.md"]);
+    assert!(watched() > 0);
+}
+
 #[test]
 fn fetches_what_it_needs_by_itself_and_waits_when_told_to() {
     let all: Vec<u8> = (0..2_000_000u32).map(|n| (n.wrapping_mul(2_654_435_761) >> 24) as u8).collect();

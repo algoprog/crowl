@@ -32,3 +32,14 @@ CROWLER_APP="$PWD/release/mac-arm64/Crowler.app/Contents/MacOS/Crowler" CROWLER_
 ```
 
 It updates a copy of the app from a server on your computer, then offers it a version that does not work. To play that server yourself, start the app with `CROWLER_UPDATES=http://127.0.0.1:PORT`. It then asks there for `/latest/download/crowler.json` and `/download/v99.0.0/…`, and only an address on your own computer counts. Every run of Desktop apps tries it as well, everywhere but on the Mac with an Intel chip, which does the same as the other and takes long.
+
+A Mac asks once for each app whether it may look into the Desktop, Documents and Downloads, and keeps the answer. So only a copy under a name that this Mac does not know shows what everybody sees at their first start:
+
+```sh
+ditto release/mac-arm64/Crowler.app /tmp/New.app
+/usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier new.crowler' /tmp/New.app/Contents/Info.plist
+codesign --force --deep --sign - /tmp/New.app
+open -n --env CROWLER_DATA=/tmp/new-data /tmp/New.app
+```
+
+Its window has to be there at once, and the questions come only after the folders were chosen in it.

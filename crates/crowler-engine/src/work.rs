@@ -174,6 +174,10 @@ impl Board {
     pub fn reading(&self) -> bool {
         self.slots.lock().values().any(|s| s.shown.reading)
     }
+    /// The files and folders that all of it comes from.
+    pub fn roots(&self) -> Vec<PathBuf> {
+        roots(self.slots.lock().values().filter(|s| !s.gone).map(|s| &s.job))
+    }
 
     /// Reads a source now.
     pub fn now(&self, id: &str) -> bool {
@@ -399,6 +403,31 @@ mod tests {
     }
 
     #[test]
+    fn what_is_not_wanted_any_more_or_gone_is_let_go_and_comes_back_when_the_settings_change() {
+        let d = tempfile::tempdir().unwrap();
+        let [a, b, disk] = ["a", "b", "disk"].map(|n| d.path().join(n));
+        for f in [&a, &b] {
+            std::fs::create_dir(f).unwrap();
+        }
+        let mut w = Watch { watcher: notify::recommended_watcher(|_| {}).ok(), roots: vec![], asked: None };
+        let [two, all, others] = [vec![a.clone(), b.clone()], vec![a.clone(), b, disk.clone()], vec![a.clone(), disk.clone()]];
+        w.set(all.clone());
+        assert_eq!(w.roots, two);
+        // it is not looked for before each reading, only once the settings have changed
+        std::fs::create_dir(&disk).unwrap();
+        w.set(all.clone());
+        assert_eq!(w.roots, two);
+        w.leave(&all);
+        w.set(all.clone());
+        assert_eq!(w.roots, all);
+        w.leave(&others);
+        assert_eq!(w.roots, others);
+        std::fs::remove_dir(&disk).unwrap();
+        w.leave(&others);
+        assert_eq!(w.roots, [a]);
+    }
+
+    #[test]
     fn what_changes_during_a_reading_is_told_once_when_it_is_due() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().canonicalize().unwrap();
@@ -446,6 +475,10 @@ pub fn lane(e: Arc<Engine>, lane: Lane) {
     crowler_core::in_background();
     while let Some((job, touched, whole, stop)) = e.board.take(&e, lane) {
         e.tell_status();
+        // first watched, then read: else what changes in between is missed
+        if !job.roots.is_empty() {
+            e.watch();
+        }
         let (mut whole_next, mut again) = (false, None);
         let r = Intake::new(&e, &job.id, &job.name, &stop).and_then(|mut out| {
             // a fault in one reader ends that reading only
@@ -503,10 +536,20 @@ fn read(e: &Engine, job: &Job, touched: &[PathBuf], whole: bool, out: &mut Intak
     }
 }
 
+/// The files and folders that these come from.
+pub fn roots<'a>(jobs: impl Iterator<Item = &'a Job>) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = jobs.flat_map(|j| &j.roots).cloned().collect();
+    all.sort();
+    all.dedup();
+    all
+}
+
 /// Watches the folders on the board and marks what changes.
 pub struct Watch {
     watcher: Option<notify::RecommendedWatcher>,
     roots: Vec<PathBuf>,
+    /// What it was to watch when it was last asked, whether that was there or not. None: the settings changed since then.
+    asked: Option<Vec<PathBuf>>,
 }
 
 impl Watch {
@@ -519,23 +562,40 @@ impl Watch {
             }
             ev.paths.iter().for_each(|p| e.board.touched(p));
         });
-        Watch { watcher: watcher.ok(), roots: vec![] }
+        Watch { watcher: watcher.ok(), roots: vec![], asked: None }
     }
 
-    pub fn set(&mut self, jobs: &[Job]) {
-        let Some(w) = &mut self.watcher else { return };
-        let mut roots: Vec<PathBuf> = jobs.iter().flat_map(|j| &j.roots).filter(|r| r.exists()).cloned().collect();
-        roots.sort();
-        roots.dedup();
-        for r in self.roots.iter().filter(|r| !roots.contains(r)) {
-            _ = w.unwatch(r);
+    /// Watches these, and no others. macOS asks the user before anybody may look into some folders, and whoever does so
+    /// waits for the answer: this is for a thread that is about to read them, not for one that somebody waits for.
+    pub fn set(&mut self, wanted: Vec<PathBuf>) {
+        if self.asked.as_ref() == Some(&wanted) {
+            return;
         }
-        for r in roots.iter().filter(|r| !self.roots.contains(r)) {
+        self.leave(&wanted);
+        let Some(w) = &mut self.watcher else { return };
+        for r in wanted.iter().filter(|r| r.exists()) {
+            if self.roots.contains(r) {
+                continue;
+            }
             // where it cannot be watched, the look over everything now and then still finds what changed
             if let Err(err) = w.watch(r, notify::RecursiveMode::Recursive) {
                 tracing::warn!("a folder cannot be watched: {:?}", err.kind);
             }
+            self.roots.push(r.clone());
         }
-        self.roots = roots;
+        self.asked = Some(wanted);
+    }
+
+    /// Lets go of what is not among these, or is gone.
+    pub fn leave(&mut self, wanted: &[PathBuf]) {
+        self.asked = None;
+        let Some(w) = &mut self.watcher else { return };
+        self.roots.retain(|r| {
+            let stays = wanted.contains(r) && r.exists();
+            if !stays {
+                _ = w.unwatch(r);
+            }
+            stays
+        });
     }
 }
