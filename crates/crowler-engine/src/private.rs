@@ -807,8 +807,12 @@ fn id_of(device: &str, source: &str, ext: &str) -> String {
 fn computer() -> String {
     #[cfg(unix)]
     let name = rustix::system::uname().nodename().to_string_lossy().into_owned();
-    #[cfg(not(unix))]
-    let name = std::env::var("COMPUTERNAME").unwrap_or_default();
+    // (the variable COMPUTERNAME is not there in every program that starts another)
+    #[cfg(windows)]
+    let name = {
+        use winapi_util::sysinfo::{ComputerNameKind, get_computer_name};
+        get_computer_name(ComputerNameKind::PhysicalDnsHostname).unwrap_or_default().to_string_lossy().into_owned()
+    };
     name.split('.').next().unwrap_or_default().trim().into()
 }
 
