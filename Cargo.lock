@@ -916,6 +916,7 @@ dependencies = [
  "image",
  "jiff",
  "keyring",
+ "libc",
  "notify",
  "parking_lot",
  "plist",

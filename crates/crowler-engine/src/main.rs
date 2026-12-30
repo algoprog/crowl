@@ -50,7 +50,7 @@ fn main() -> ExitCode {
     // it is its own helper for files that may be hostile, and for the meaning model
     crowler_files::serve_if_asked();
     if std::env::args().nth(1).as_deref() == Some(meaning::ASKED) {
-        return if meaning::work().is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+        meaning::end(meaning::work().is_err().into());
     }
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_env("CROWLER_LOG").unwrap_or_else(|_| "warn".into())).with_writer(std::io::stderr).init();
     let mut a: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();

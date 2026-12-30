@@ -62,6 +62,12 @@ struct Told {
 
 // ---- in the worker
 
+/// Ends the worker at once. The usual way out clears up after the graphics card first, while threads still have the model
+/// in use, and that crashes. The system takes all the memory back anyway.
+pub fn end(code: i32) -> ! {
+    unsafe { libc::_exit(code) }
+}
+
 /// Reads what is asked from standard input until it ends.
 pub fn work() -> Result<()> {
     let mut input = BufReader::new(std::io::stdin().lock());
@@ -90,7 +96,7 @@ pub fn work() -> Result<()> {
             };
             // nobody listens any more
             if r.is_err() {
-                std::process::exit(0);
+                end(0);
             }
         }
     };
