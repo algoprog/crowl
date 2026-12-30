@@ -14,6 +14,7 @@ Mail, messages, documents and pictures are collections by themselves, web pages 
 - **A service for these three.** Naget, which searches the web for Crowler, does them too, once you sign in there or enter a key. Each has a switch of its own, and all are off until you turn them on.
 - **New colours:** warm black and gold in the dark, and paper in the light.
 - **For AI assistants:** they can look in one kind of thing or one place alone, such as your notes or one album.
+- **Ask about one thing in any words.** "Summarize this" or "What is this about?" is answered from the document, mail or picture you ask about, where Crowler used to say that it found nothing.
 - **Mended:** what an app writes at the very moment that Crowler reads it is found the next time. On Windows, folders on other computers and those written with / are found by their paths.
 - After this update Crowler reads your websites once more, for what their pages say about themselves.
 

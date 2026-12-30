@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
+use crowler_core::chunk::OVERVIEW;
 use crowler_core::config::Config;
 use crowler_core::index::{Evidence, Request, describe};
 use crowler_core::query::Filter;
@@ -61,13 +62,22 @@ pub async fn answer(e: Arc<Engine>, ask: Ask, mut on: impl FnMut(Value) -> bool)
         let (f, r) = (e.clone(), Request { text: question.clone(), filter: ask.filter.clone(), only: ask.only.clone(), ..Default::default() });
         let found = tokio::task::spawn_blocking(move || {
             let c = f.ix.config();
-            let v = f.question_vector(&r, Duration::from_secs(20));
-            // what is left of them takes less room: so more of them are looked through
-            let many = c.ask.passages * if c.naget.filter.answers { 2 } else { 1 };
-            f.ix.evidence(&r, v.as_ref().map(|v| v.as_slice()), many.clamp(1, 60))
+            // "what is this about?" has no word to look for
+            let look = r.only.is_empty() || !telling(&r.text).is_empty();
+            let found = if look {
+                let v = f.question_vector(&r, Duration::from_secs(20));
+                // what is left of them takes less room: so more of them are looked through
+                let many = c.ask.passages * if c.naget.filter.answers { 2 } else { 1 };
+                f.ix.evidence(&r, v.as_ref().map(|v| v.as_slice()), many.clamp(1, 60))?
+            } else {
+                vec![]
+            };
+            // who asks about a thing hears of it, whatever words they use
+            let begins = found.is_empty() && !r.only.is_empty();
+            anyhow::Ok((if begins { f.ix.beginnings(&r, c.ask.passages.clamp(1, 60) as u32)? } else { found }, begins))
         });
-        let (mut found, mut note, mut sifted) = (found.await??, String::new(), false);
-        if c.naget.filter.answers {
+        let ((mut found, begins), mut note, mut sifted) = (found.await??, String::new(), false);
+        if c.naget.filter.answers && !begins {
             match naget::sift(&e, &question, &found.iter().map(Looked::of).collect::<Vec<_>>()).await {
                 Ok(bits) => {
                     sifted = !bits.is_empty();
@@ -232,7 +242,7 @@ fn choose(e: &Engine, c: &Config, found: Vec<Evidence>, pages: Vec<Page>) -> (Ve
             }
             text.push_str(&t);
             last = Some(p.ord);
-            if !p.place.is_empty() && !places.contains(&p.place) {
+            if !p.place.is_empty() && p.place != OVERVIEW && !places.contains(&p.place) {
                 places.push(p.place.clone());
             }
         }

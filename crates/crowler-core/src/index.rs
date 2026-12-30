@@ -120,6 +120,8 @@ struct Allowed {
     only: Option<Arc<Items>>,
     /// Where their passages are in the word index.
     places: Option<Arc<Vec<Place>>>,
+    /// Somebody named them one by one: the best of them is wanted, however little it fits.
+    named: bool,
     asked: Asked,
 }
 
@@ -278,8 +280,9 @@ pub struct Index {
     behind: AtomicBool,
     /// What the kept pictures take, and when that is to be counted again: there may be very many.
     kept_size: Mutex<Option<(Instant, u64)>>,
-    /// Source numbers with their ids, and names for people.
-    sources: RwLock<Vec<(u16, String)>>,
+    /// Source numbers with their ids, and names for people. Who looks at them does not hold them (`all_sources`): one that
+    /// did, and looked again while another waits to add one, would wait for ever.
+    sources: RwLock<Arc<Vec<(u16, String)>>>,
     names: RwLock<HashMap<String, String>>,
     /// Sources that are switched off: what is kept of them is not found.
     hidden: RwLock<HashSet<String>>,
@@ -547,7 +550,7 @@ impl Index {
             words,
             vectors: RwLock::new(None),
             turn: AtomicU64::new(0),
-            sources: RwLock::new(sources),
+            sources: RwLock::new(Arc::new(sources)),
             names: RwLock::new(HashMap::new()),
             hidden: RwLock::default(),
             aside: RwLock::default(),
@@ -618,13 +621,16 @@ impl Index {
     /// The number of a source, and its name for people.
     pub fn source(&self, id: &str, name: &str) -> Result<u16> {
         self.names.write().insert(id.into(), name.into());
-        if let Some(s) = self.sources.read().iter().find(|s| s.1 == id) {
+        if let Some(s) = self.all_sources().iter().find(|s| s.1 == id) {
             return Ok(s.0);
         }
         let n = self.store.source(id)?;
-        self.sources.write().push((n, id.into()));
+        Arc::make_mut(&mut self.sources.write()).push((n, id.into()));
         self.refresh_lifts();
         Ok(n)
+    }
+    fn all_sources(&self) -> Arc<Vec<(u16, String)>> {
+        self.sources.read().clone()
     }
     /// What a source is called, known before anything is read from it.
     pub fn call(&self, id: &str, name: &str) {
@@ -659,7 +665,7 @@ impl Index {
             return None;
         }
         let mut may = vec![];
-        for (n, _) in self.sources.read().iter().filter(|(_, id)| !hidden.contains(id) && (asked.is_empty() || asked.iter().any(|s| query::is_of(id, s)))) {
+        for (n, _) in self.all_sources().iter().filter(|(_, id)| !hidden.contains(id) && (asked.is_empty() || asked.iter().any(|s| query::is_of(id, s)))) {
             may.resize(may.len().max(*n as usize + 1), false);
             may[*n as usize] = true;
         }
@@ -667,7 +673,7 @@ impl Index {
     }
     fn known(&self) -> Known {
         Known {
-            sources: self.sources.read().iter().map(|(_, id)| (id.clone(), self.source_name(id))).collect(),
+            sources: self.all_sources().iter().map(|(_, id)| (id.clone(), self.source_name(id))).collect(),
             collections: self.tree().1.paths().chain([(EVERYTHING, EVERYTHING)]).map(|(id, path)| (id.into(), path.into())).collect(),
             automatic: self.automatic_names(),
         }
@@ -680,7 +686,7 @@ impl Index {
         }
         let mut all: Vec<(String, String)> = SORTS.iter().flat_map(|s| s.names().map(|name| (Automatic::all(s).to_string(), name))).collect();
         let tally = self.store.tally().unwrap_or_default();
-        for (n, source) in self.sources.read().iter().filter(|s| s.1 != FILES) {
+        for (n, source) in self.all_sources().iter().filter(|s| s.1 != FILES) {
             for sort in SORTS.iter().filter(|s| s.part_of.is_empty() && tally.iter().any(|t| t.0 == *n && s.kinds() >> t.1 & 1 == 1)) {
                 let part = Automatic::all(sort).of(At::Source(source.clone(), vec![]));
                 all.push((part.to_string(), part.path(|s| self.source_name(s))));
@@ -732,7 +738,7 @@ impl Index {
     }
     /// The sources that are meant by an id: the one that has it, or else all that belong to it. By their numbers.
     fn numbers(&self, id: &str) -> Vec<bool> {
-        let all = self.sources.read();
+        let all = self.all_sources();
         let one = all.iter().any(|s| s.1 == id);
         let mut may = vec![];
         for (n, _) in all.iter().filter(|s| if one { s.1 == id } else { query::is_of(&s.1, id) }) {
@@ -786,7 +792,7 @@ impl Index {
         if let Some(w) = known.filter(|w| w.changes == changes || w.took > SOON && w.made.elapsed() < w.took * 20) {
             return Ok(w);
         }
-        let (began, source) = (Instant::now(), self.sources.read().iter().find(|s| s.0 == src).map(|s| s.1.clone()).unwrap_or_default());
+        let (began, source) = (Instant::now(), self.all_sources().iter().find(|s| s.0 == src).map(|s| s.1.clone()).unwrap_or_default());
         let mut all: std::collections::BTreeMap<String, Vec<u32>> = Default::default();
         self.store.each_place(src, |item, kind, title, place| {
             for at in automatic::places(&source, kind, place, title) {
@@ -819,7 +825,7 @@ impl Index {
         let within = |id: &str| if self.of_app { ids.contains(id) || id.match_indices(PART).any(|(i, _)| ids.contains(&id[..i])) } else { tree.is_within(id, |id| ids.contains(id)) };
         let those: Vec<&Collection> = c.collections.iter().filter(|c| !c.sources.is_empty() && within(&c.id)).collect();
         let mut sources = vec![];
-        for (n, _) in self.sources.read().iter().filter(|(_, id)| those.iter().any(|c| c.has_source(id))) {
+        for (n, _) in self.all_sources().iter().filter(|(_, id)| those.iter().any(|c| c.has_source(id))) {
             sources.resize(sources.len().max(*n as usize + 1), false);
             sources[*n as usize] = true;
         }
@@ -878,7 +884,7 @@ impl Index {
         if c.collections.iter().all(|c| c.settings.is_empty()) {
             return c;
         }
-        let src = self.sources.read().iter().find(|s| s.1 == source).map_or(0, |s| s.0);
+        let src = self.all_sources().iter().find(|s| s.1 == source).map_or(0, |s| s.0);
         let mut own = self.own();
         let c = own.from.clone();
         own.with.entry((src, set)).or_insert_with(|| {
@@ -1091,7 +1097,7 @@ impl Index {
                 let whole = self.tallied(&Filter { collections: vec![a.to_string()], ..f.clone() })?;
                 let mut all = self.folders_of(a, "", f, most)?;
                 let sources: HashSet<u16> = whole.keys().map(|k| k.0).collect();
-                let sources: Vec<String> = self.sources.read().iter().filter(|s| s.1 != FILES && sources.contains(&s.0)).map(|s| s.1.clone()).collect();
+                let sources: Vec<String> = self.all_sources().iter().filter(|s| s.1 != FILES && sources.contains(&s.0)).map(|s| s.1.clone()).collect();
                 for id in sources {
                     all.push(self.offer(&a.of(At::Source(id, vec![])), f)?);
                 }
@@ -1239,7 +1245,7 @@ impl Index {
     }
     /// Works out again what lifts each item: after a change of settings, and now and then because time passes.
     pub fn refresh_lifts(&self) {
-        self.facts.lift(Lifts::new(&self.config().ranking, &self.sources.read(), now()));
+        self.facts.lift(Lifts::new(&self.config().ranking, &self.all_sources(), now()));
     }
     /// Looks again at what is used most, so that it is found by the first letters of its name, however many words begin
     /// with these.
@@ -1292,7 +1298,7 @@ impl Index {
     pub fn put_all(&self, src: u16, scan: i64, found: Vec<Found>) -> Result<Vec<Put>> {
         let free = fs4::available_space(&self.dir).map_or(u64::MAX, |b| b >> 20);
         ensure!(free >= self.config().indexing.keep_free_mb, "The disk has only {free} MB left, and Crowler takes in nothing new until there is more room on it.");
-        let source = self.sources.read().iter().find(|s| s.0 == src).map_or(String::new(), |s| s.1.clone());
+        let source = self.all_sources().iter().find(|s| s.0 == src).map_or(String::new(), |s| s.1.clone());
         let all: Vec<Cut> = found.into_iter().map(|f| self.cut(&source, f)).collect::<Result<_>>()?;
         let _together = self.changing.read();
         let done = self.store.put(src, scan, &all)?;
@@ -1601,7 +1607,7 @@ impl Index {
         let bits = sources.as_ref().map_or(u32::MAX, |s| bits(s));
         let known = found.then(|| crate::lexical::Known {
             kinds,
-            sources: sources.as_ref().map(|may| self.sources.read().iter().filter(|(n, _)| may.get(*n as usize) == Some(&true)).map(|(_, id)| id.clone()).collect()),
+            sources: sources.as_ref().map(|may| self.all_sources().iter().filter(|(n, _)| may.get(*n as usize) == Some(&true)).map(|(_, id)| id.clone()).collect()),
         });
         let mut within = self.folders_among(&f.collections);
         if within.len() < f.collections.len() {
@@ -1641,8 +1647,8 @@ impl Index {
             }
         }
         let lifts = self.ranked_by(f);
-        let facts = if lifts.ranking == self.config().ranking { self.facts.view() } else { self.facts.view_by(Lifts::new(&lifts.ranking, &self.sources.read(), now())) };
-        Ok(Allowed { asked: facts.asking(), facts, kinds, sources, bits, scope, after: f.after.unwrap_or(Millis::MIN), before: f.before.unwrap_or(Millis::MAX), pinned: f.pinned, looks: f.looks, only, places })
+        let facts = if lifts.ranking == self.config().ranking { self.facts.view() } else { self.facts.view_by(Lifts::new(&lifts.ranking, &self.all_sources(), now())) };
+        Ok(Allowed { asked: facts.asking(), facts, kinds, sources, bits, scope, after: f.after.unwrap_or(Millis::MIN), before: f.before.unwrap_or(Millis::MAX), pinned: f.pinned, looks: f.looks, only, places, named: false })
     }
 
     fn read(&self, r: &Request) -> Query {
@@ -1664,6 +1670,7 @@ impl Index {
         let browsed = blank && (r.picture.is_empty() || question.is_none());
         let mut allowed = self.allowed(&filter, !browsed)?;
         if !r.only.is_empty() {
+            allowed.named = true;
             let these: Items = r.only.iter().copied().collect();
             allowed.only = Some(Arc::new(match &allowed.only {
                 Some(only) => only.and(&these),
@@ -1832,7 +1839,8 @@ impl Index {
             .collect();
         hits.sort_by(|a, b| b.score.total_cmp(&a.score).then(b.date.cmp(&a.date)).then(a.item.id.cmp(&b.item.id)));
         // what is far behind the best says nothing; what the user puts last is still there
-        let floor = |best: f32| (best * 0.2).max(0.06);
+        let least = if allowed.named { 0.0 } else { 0.06 };
+        let floor = |best: f32| (best * 0.2).max(least);
         let (score, fits) = (floor(hits.first().map_or(0.0, |h| h.score)), floor(hits.iter().map(|h| h.fits).fold(0.0, f32::max)));
         hits.retain(|h| h.score >= score || h.fits >= fits);
 
@@ -2016,11 +2024,7 @@ impl Index {
         let mut items: HashMap<u32, Item> = self.store.items(&all.iter().map(|x| x.1).collect::<Vec<_>>())?.into_iter().map(|i| (i.id, i)).collect();
         let hits: Vec<Hit> = all
             .into_iter()
-            .filter_map(|(s, id)| {
-                let item = items.remove(&id)?;
-                let times = item.uses + item.opens;
-                Some(Hit { group: item.kind.group(), source_name: self.source_name(&item.source), collections: self.collections_of(&item), title: vec![item.title.clone()], text: vec![], chunk: 0, ord: 0, place: String::new(), picture: item.kind == Kind::Image, date: item.date(), score: s as f32, fits: s as f32, why: if times > 1 { vec![Why::Used { times, last: item.used.max(item.opened) }] } else { vec![] }, also: vec![], item })
-            })
+            .filter_map(|(s, id)| Some(self.unasked(items.remove(&id)?, s as f32)))
             .collect();
         let mut hits = if self.of_app { hits } else { once(hits) };
         if !newest {
@@ -2037,6 +2041,12 @@ impl Index {
             }
         }
         Ok(Answer { results: hits, understood: understood(q, &[], filter), ..Default::default() })
+    }
+
+    /// Something as it is shown when nothing was looked for.
+    fn unasked(&self, item: Item, score: f32) -> Hit {
+        let times = item.uses + item.opens;
+        Hit { group: item.kind.group(), source_name: self.source_name(&item.source), collections: self.collections_of(&item), title: vec![item.title.clone()], text: vec![], chunk: 0, ord: 0, place: String::new(), picture: item.kind == Kind::Image, date: item.date(), score, fits: score, why: if times > 1 { vec![Why::Used { times, last: item.used.max(item.opened) }] } else { vec![] }, also: vec![], item }
     }
 
     /// Whether a search with this filter may find an item.
@@ -2123,6 +2133,26 @@ impl Index {
                 Ok(Evidence { hit: h, passages })
             })
             .collect()
+    }
+
+    /// How the things that a question names begin, up to so many passages of each, and of a longer one what its overview
+    /// says before that: for who asks about them in words that are not in them, as in "summarize this".
+    pub fn beginnings(&self, r: &Request, most: u32) -> Result<Vec<Evidence>> {
+        let mut all = vec![];
+        for i in self.store.items(&r.only)? {
+            if !self.finds(i.id, &r.filter)? {
+                continue;
+            }
+            let mut passages = self.store.chunks_of(i.id, 0, most)?;
+            passages.retain(|c| !c.text.is_empty() && c.place != OVERVIEW);
+            let chunk = passages.first().map_or(0, |c| c.id);
+            let n = self.store.passages_of(&[i.id], usize::MAX)?.map_or(0, |p| p.len() as u32);
+            if n > most {
+                passages.splice(0..0, self.store.chunks_of(i.id, n - 1, 1)?.into_iter().filter(|c| c.place == OVERVIEW));
+            }
+            all.push(Evidence { hit: Hit { chunk, ..self.unasked(i, 0.0) }, passages });
+        }
+        Ok(all)
     }
 
     /// Words to complete what is typed: earlier searches first, then words of titles and names.
@@ -2834,6 +2864,23 @@ mod tests {
     }
 
     #[test]
+    fn searches_and_new_sources_do_not_wait_for_each_other_for_ever() {
+        let (_d, ix) = filled();
+        let ix = Arc::new(ix);
+        let (to, done) = std::sync::mpsc::channel();
+        let (a, b, told) = (ix.clone(), ix, to.clone());
+        std::thread::spawn(move || {
+            (0..200).for_each(|n| _ = a.source(&format!("mail:{n}"), "Mail").unwrap());
+            told.send(()).unwrap();
+        });
+        std::thread::spawn(move || {
+            (0..200).for_each(|_| assert_eq!(titles(&b, "harbour")[0], "Ferry times.md"));
+            to.send(()).unwrap();
+        });
+        (0..2).for_each(|_| done.recv_timeout(Duration::from_secs(60)).unwrap());
+    }
+
+    #[test]
     fn a_long_document_is_shown_where_it_says_so() {
         let d = tempfile::tempdir().unwrap();
         let ix = Index::open(d.path(), Config::default()).unwrap();
@@ -3349,6 +3396,39 @@ mod tests {
         assert!(e[0].hit.item.title == "Lease 2024.pdf" && e[0].passages[0].text.contains("three months"));
         let only = ix.search(&Request { text: "report".into(), only: vec![e[0].hit.item.id], ..Default::default() }, None).unwrap();
         assert!(only.results.is_empty());
+    }
+
+    #[test]
+    fn a_question_about_one_thing_reaches_it_whatever_its_words_are() {
+        let d = tempfile::tempdir().unwrap();
+        let ix = Index::open(d.path(), Config::default()).unwrap();
+        let (src, mail) = (ix.source("files", "Files").unwrap(), ix.source("mail", "Mail").unwrap());
+        for (src, n) in [(src, 1), (src, 2), (mail, 3)] {
+            ix.put(src, 1, item(Kind::Document, &format!("/d/{n}.txt"), &format!("{n}.txt"), &format!("Flat {n}. The rent of it is due on the first."))).unwrap();
+        }
+        let parts: String = (0..40).map(|n| format!("## Part {n}\n\n{}\n\n", format!("What the keeper of number {n} wrote down that day. ").repeat(30))).collect();
+        ix.put(src, 1, item(Kind::Document, "/d/log.md", "Log.md", &parts)).unwrap();
+        while ix.write_words(100).unwrap() > 0 {}
+        let id = |name: &str| ix.store.by_ext(if name == "3.txt" { mail } else { src }, &[format!("/d/{name}")]).unwrap()[0];
+        let about = |text: &str, only: &[&str], filter: Filter| Request { text: text.into(), only: only.iter().map(|n| id(n)).collect(), filter, ..Default::default() };
+        let titles = |all: Vec<Evidence>| all.into_iter().map(|e| e.hit.item.title).collect::<Vec<_>>();
+        // each of them has the only word of it that is anywhere, so that this says next to nothing: too little for a
+        // search in everything, but not for who asks about this one
+        let asked = "Does anybody complain loudly regarding rent?";
+        let found = |only: &[&str]| titles(ix.evidence(&about(asked, only, Filter::default()), None, 5).unwrap());
+        assert_eq!((found(&[]).len(), found(&["2.txt"])), (0, vec!["2.txt".to_string()]));
+        // not a word of it is there
+        let r = about("Summarize this", &["2.txt", "log.md"], Filter::default());
+        assert!(ix.evidence(&r, None, 5).unwrap().is_empty());
+        let e = ix.beginnings(&r, 4).unwrap();
+        assert!(e[0].passages.len() == 1 && e[0].passages[0].text.starts_with("Flat 2.") && e[0].hit.chunk == e[0].passages[0].id);
+        assert_eq!(e[1].passages.iter().map(|p| (p.place == OVERVIEW, p.ord < 4)).collect::<Vec<_>>(), [(true, false), (false, true), (false, true), (false, true), (false, true)]);
+        assert!(e[1].hit.chunk == e[1].passages[1].id && e[1].passages[0].text.contains("Part 39"));
+        // of what a filter leaves out nothing is told, whoever names it
+        let closed = Filter { sources: vec!["files".into()], ..Default::default() };
+        assert_eq!(titles(ix.beginnings(&about("Summarize this", &["3.txt", "1.txt"], closed), 4).unwrap()), ["1.txt"]);
+        ix.hide(["mail".to_string()].into());
+        assert!(ix.beginnings(&about("Summarize this", &["3.txt"], Filter::default()), 4).unwrap().is_empty());
     }
 
     #[test]

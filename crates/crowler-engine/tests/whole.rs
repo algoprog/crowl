@@ -1385,7 +1385,17 @@ fn the_web_is_asked_when_the_user_lets_it_and_learns_only_what_was_typed() {
     assert_eq!(next().3["query"], "And next year?");
     // “this document” is no question for the web
     let id = e.post("/v1/search", json!({"text": "rent"}))["results"][0]["item"]["id"].clone();
-    assert!(ask(json!({"question": "What does it say of the rent?", "only": [id]}))[0]["sources"].as_array().unwrap().len() == 1 && asked.try_recv().is_err());
+    let v = ask(json!({"question": "What does it say of the rent?", "only": [id]}));
+    assert_eq!((v[0]["sources"].as_array().unwrap().len(), asked.try_recv().ok()), (1, None), "{v:?}");
+    // and it is read, though none of these words are in it
+    while read.try_recv().is_ok() {}
+    for question in ["Summarize it briefly", "What is this about?"] {
+        let v = ask(json!({"question": question, "only": [id]}));
+        assert_eq!(v[0]["sources"].as_array().unwrap().len(), 1, "{v:?}");
+        let sent = read.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(sent["messages"][1]["content"].as_str().unwrap().contains("[1] lease.md") && sent["messages"][1]["content"].as_str().unwrap().contains("The rent is 940 euros"), "{sent}");
+    }
+    assert!(asked.try_recv().is_err());
 
     // assistants once the user lets them, with what others wrote marked
     assert!(a.call("search_web", json!({"query": "tides"})).1 && asked.try_recv().is_err());

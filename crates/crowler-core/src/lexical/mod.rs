@@ -410,7 +410,7 @@ impl Lexical {
                         // a glued name that is written apart here
                         m.words.extend(w.parts.iter().map(|p| (p.clone(), 0.8 / w.parts.len() as f32)));
                         m.weight = telling(1.0);
-                    } else if typed >= 4 && !w.raw.contains(|c: char| c.is_ascii_digit()) {
+                    } else if typed >= 4 && !w.common && !w.raw.contains(|c: char| c.is_ascii_digit()) {
                         let near = self.near(&ready.searcher, &w.stem, &[self.f.title, self.f.names, self.f.body]);
                         if !near.is_empty() {
                             m.weight = telling(count(&near.iter().map(|n| n.0.as_str()).collect::<Vec<_>>()).iter().sum());
@@ -642,6 +642,9 @@ pub(crate) mod tests {
         assert_eq!(ids(&l, "prata").len(), 2);
         assert_eq!(ids(&l, "prata -tiles"), [1]);
         assert_eq!(ids(&l, "zzzz "), Vec::<u32>::new());
+        // "does" is nowhere here, but nobody means "due" by it
+        let q = query::read("does the landlrod pay", &Default::default(), false, &jiff::Zoned::now());
+        assert_eq!(l.meant(&q).iter().map(|m| m.guessed).collect::<Vec<_>>(), [false, false, true, false]);
         // a page is found by its own word together with one of the title
         let q = query::read("lease tenant ", &Default::default(), true, &jiff::Zoned::now());
         let h = l.find(&q, &l.meant(&q), 10, &All).unwrap();
