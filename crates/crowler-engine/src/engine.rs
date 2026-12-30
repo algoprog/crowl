@@ -34,7 +34,7 @@ use crate::offline;
 use crate::pictures::Thumbs;
 use crate::private;
 use crate::versions::Versions;
-use crate::web::Lately;
+use crate::web::{Lately, Turns};
 use crate::work::{self, Board, Lane, Shown, Sort, Watch};
 
 /// Heavy work waits this long after a search.
@@ -132,7 +132,7 @@ pub struct Engine {
     crawler: OnceLock<Crawler>,
     pub readers: Vec<Arc<dyn Reader>>,
     pub browsers: Vec<Browser>,
-    pub host: Host,
+    pub host: Arc<Host>,
     pub llm: Llm,
     pub web: reqwest::Client,
     pub board: Board,
@@ -142,8 +142,9 @@ pub struct Engine {
     meaning: RwLock<Option<Arc<Meaning>>>,
     recent: Mutex<Recent>,
     pub gists: Mutex<Gists>,
-    /// What the web was asked last.
+    /// What the web was asked last, and who asks it next.
     pub lately: Lately,
+    pub turns: Turns,
     /// What the context filter said last.
     pub sifted: Sifted,
     /// Other apps that search with Crowler.
@@ -241,7 +242,7 @@ impl Engine {
             crawler: OnceLock::new(),
             readers: crowler_apps::readers(Some(&dir.join("recipes"))).into_iter().map(Arc::from).collect(),
             browsers: crowler_apps::browsers(),
-            host: Host::new(how.windows),
+            host: Arc::new(Host::new(how.windows)),
             llm: Llm::new()?,
             web: crate::llm::web()?,
             board: Board::default(),
@@ -252,6 +253,7 @@ impl Engine {
             recent: Mutex::default(),
             gists: Mutex::default(),
             lately: Lately::default(),
+            turns: Turns::default(),
             sifted: Sifted::default(),
             guests: Guests::new(dir.join("apps"), config),
             assistants: Asks::default(),

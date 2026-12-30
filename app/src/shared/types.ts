@@ -133,10 +133,13 @@ export interface Detail {
 
 export interface Cited { n: number; item: Item; group: Group; source_name: string; place: string[]; chunk: number; picture: boolean }
 
-/** A page of the web, as Naget found it. */
+/** Who can search the web for Crowler. */
+export type Searcher = 'naget' | 'google' | 'brave' | 'duckduckgo'
+/** A page of the web, as one of them found it. `shown`: where it is, when `url` leads there over the service's own site. */
 export interface WebPage {
   title: string
   url: string
+  shown?: string
   /** "docs.example.com" */
   site: string
   /** What it says about what was looked for, in Markdown. */
@@ -146,8 +149,9 @@ export interface WebPage {
   /** It is kept on this computer, under this number. */
   item?: number
 }
-/** `took` in milliseconds; 0: the same was asked just before. `note`: why these are only pages that are kept here. */
-export interface WebSeen { pages: WebPage[]; took: number; credits: string; note: string }
+/** `took` in milliseconds; 0: the same was asked just before. `note`: why these are only pages that are kept here, or none.
+ * `open`: where a browser shows what was looked for, when Crowler could not read it there. */
+export interface WebSeen { pages: WebPage[]; took: number; credits: string; note: string; open?: string }
 /** A page that an answer may rest on. */
 export interface CitedPage { n: number; web: WebPage }
 
@@ -302,8 +306,9 @@ export interface Config {
   labels: { with: string; categories: Category[]; keywords: boolean; summary: boolean; kinds: string[] }
   /** `web`: answers look on the web as well. */
   ask: { passages: number; pictures: number; follow_ups: boolean; instructions: string; web: boolean }
-  /** Searching the web with Naget. `depth`: "balanced" or "fast"; `key`: its name in the keychain. */
-  web: { on: boolean; depth: string; pages: number; key: string; base_url: string }
+  /** Searching the web. `with`: who does it. The rest is for Naget: `depth` is "balanced" or "fast", `key` its name in the
+   * keychain. */
+  web: { on: boolean; with: Searcher; depth: string; pages: number; key: string; base_url: string }
   /** The account at Naget and what is done with it. `account`: who signed in. `topics_everywhere`: pages kept for a subject
    * are found with all else. */
   naget: { account: string; filter: Sift; topics: Topic[]; topics_everywhere: boolean; private: Private[] }
@@ -351,12 +356,12 @@ export type Told =
   | { what: 'go'; value: string }
   | { what: 'signing-in'; value: SigningIn }
 
-/** What stands over a page that the user signs in with. */
+/** What stands over a page of a service, which the user signs in with or which has a question for them. */
 export interface SigningIn {
   name: string
   address: string
-  /** Who ends it: the window closes itself once somebody is signed in, or the user says so. */
-  by: 'itself' | 'user'
+  /** Who ends it: the window closes itself once somebody is signed in, or the question is answered, or the user says so. */
+  by: 'itself' | 'answer' | 'user'
   state: 'open' | 'done'
   /** Something to tell, instead of what to do. */
   said: string
@@ -373,6 +378,8 @@ export interface Bridge {
   open(id: number, how: OpenHow, words: string): string
   openAddress(url: string): void
   copy(text: string): void
+  /** Copies where a link leads, when it goes over the site of a search service. */
+  copyAddress(url: string): void
   copyPicture(id: number, chunk: number): string
   act(id: number, action: number, words: string): string
   drag(id: number): void

@@ -544,7 +544,7 @@ test('web search is switched on, tried with a key, and given to an assistant', a
 test('a short word looks up the web, and an action of one’s own runs', async () => {
   await go('Web search')
   await press(p, 'Start with Wikipedia')
-  await p.until('document.querySelectorAll(".cat").length === 3')
+  await p.until('document.querySelectorAll(".cat").length === 5')
   await c.type('w low water', '/Search Wikipedia for “low water”/.test(document.querySelector(".left")?.innerText)')
   await c.search.key('Enter')
   await until('the address', async () => c.noted.some(n => n[0] === 'address' && n[1] === 'https://en.wikipedia.org/w/index.php?search=low%20water'))

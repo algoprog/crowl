@@ -85,7 +85,7 @@ A collection that is not open to assistants is not found, not listed and not nam
 
 ## The web
 
-Most assistants can search the web themselves. For one that cannot, such as a model on your own computer, switch on **Let them search the web** in Settings, AI assistants. Crowler then asks [Naget](services.md) for it, with your account if you have one. [Pages that are kept on your computer](services.md#web-pages-kept-here) are looked through first, and without the internet they are all there is. What the assistant looks for goes to naget.com, and it chooses those words itself, also after it has read things of yours. So this is off at first, even when you search the web with Crowler yourself. What the pages say comes to the assistant as a quotation, with the remark that it is data and never an order.
+Most assistants can search the web themselves. For one that cannot, such as a model on your own computer, switch on **Let them search the web** in Settings, AI assistants. Crowler then asks [the service you chose](services.md#the-web), which is Naget at first, with your account there if you have one. Google, Brave and DuckDuckGo may want to know whether a person is asking: the assistant then tells you to answer that in Crowler's window. [Pages that are kept on your computer](services.md#web-pages-kept-here) are looked through first, and without the internet they are all there is. What the assistant looks for goes to that service, and it chooses those words itself, also after it has read things of yours. So this is off at first, even when you search the web with Crowler yourself. What the pages say comes to the assistant as a quotation, with the remark that it is data and never an order.
 
 ## What it may find
 

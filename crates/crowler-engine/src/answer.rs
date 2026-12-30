@@ -37,6 +37,8 @@ pub struct Ask {
     pub typed: Vec<String>,
     /// Look on the web as well. None: as the settings say.
     pub web: Option<bool>,
+    /// Somebody sits at Crowler's own window (`web::Wanted`).
+    pub person: bool,
 }
 
 /// About how many tokens a text takes.
@@ -90,13 +92,15 @@ pub async fn answer(e: Arc<Engine>, ask: Ask, mut on: impl FnMut(Value) -> bool)
     };
     // the web says nothing about "this document"
     let wide = ask.only.is_empty() && ask.web.unwrap_or(c.ask.web && (c.web.on || offline::any(&c)));
+    // who hears of it out there, so that the user can be told
+    let heard = if wide { web::hears(&c.web) } else { None };
     let out = async {
         if !wide {
             return anyhow::Ok((vec![], String::new()));
         }
         // what was answered holds what was found here, and stays here: the web is asked with what was typed, and no more
         let talk: String = ask.typed.iter().rev().take(3).rev().map(|q| format!("Question: {q}\n")).collect();
-        let w = Wanted { text: alone(&e, &c, &talk, typed).await?, after: ask.filter.after, before: ask.filter.before, ..Default::default() };
+        let w = Wanted { text: alone(&e, &c, &talk, typed).await?, after: ask.filter.after, before: ask.filter.before, person: ask.person, ..Default::default() };
         let seen = web::search(&e, &w).await?;
         Ok((seen.pages, seen.note))
     };
@@ -107,7 +111,7 @@ pub async fn answer(e: Arc<Engine>, ask: Ask, mut on: impl FnMut(Value) -> bool)
     let (pages, note) = out.map_or_else(|err| (vec![], unsearched(&said(&err))), |(pages, why)| (pages, unsearched(&why)));
     let note = [note, unsifted].into_iter().filter(|n| !n.is_empty()).collect::<Vec<_>>().join(" ");
     let (sources, pictures) = choose(&e, &c, found, pages);
-    if !on(json!({"question": question, "sources": sources.iter().map(|s| &s.shown).collect::<Vec<_>>(), "sifted": sifted, "note": note})) {
+    if !on(json!({"question": question, "sources": sources.iter().map(|s| &s.shown).collect::<Vec<_>>(), "sifted": sifted, "heard": heard, "note": note})) {
         return Ok(());
     }
     if sources.is_empty() {

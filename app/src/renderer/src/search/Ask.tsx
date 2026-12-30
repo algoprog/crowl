@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Cited, CitedPage, Filter } from '@shared/types'
-import { app, config, wrong } from '../lib/app'
+import { type WebOf, app, config, wrong } from '../lib/app'
 import { many, when, where } from '../lib/say'
 import { Face, Written } from '../parts/bits'
 import { Eyes, Glyph } from '../parts/glyphs'
@@ -9,7 +9,7 @@ import { Page, Site } from './Web'
 
 /** What an answer may rest on: something kept here, or a page of the web. */
 type Source = Cited | CitedPage
-export interface Turn { q: string; meant: string; /** The web is asked, too. */ web: boolean; /** What was found here went through Naget's filter. */ sifted: boolean; sources: Source[]; /** Why the web could not be, or the filter. */ note: string; text: string; thinking: boolean; done: boolean; used: number[]; next: string[]; error: string }
+export interface Turn { q: string; meant: string; /** The web is asked, too. */ web: boolean; /** Where the question went for that: "naget.com". */ heard: string | null; /** What was found here went through Naget's filter. */ sifted: boolean; sources: Source[]; /** Why the web could not be, or the filter. */ note: string; text: string; thinking: boolean; done: boolean; used: number[]; next: string[]; error: string }
 
 /** A talk about what the user has: each question sees the ones before it. */
 export function useTalk() {
@@ -22,11 +22,11 @@ export function useTalk() {
     const mine = new AbortController()
     stop.current = mine
     let before: [string, string][] = [], typed: string[] = []
-    setTurns(all => { const ended = all.filter(t => t.done); before = ended.map(t => [t.meant || t.q, t.text]); typed = ended.map(t => t.q); return [...all, { q: question, meant: '', web: about.web, sifted: false, sources: [], note: '', text: '', thinking: false, done: false, used: [], next: [], error: '' }] })
+    setTurns(all => { const ended = all.filter(t => t.done); before = ended.map(t => [t.meant || t.q, t.text]); typed = ended.map(t => t.q); return [...all, { q: question, meant: '', web: about.web, heard: null, sifted: false, sources: [], note: '', text: '', thinking: false, done: false, used: [], next: [], error: '' }] })
     try {
       // the state above is only sure after a turn of the page
       await new Promise(go => setTimeout(go))
-      const r = await fetch('/v1/ask', { method: 'POST', signal: mine.signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question, before, typed, ...about }) })
+      const r = await fetch('/v1/ask', { method: 'POST', signal: mine.signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question, before, typed, person: true, ...about }) })
       if (!r.body) throw new Error('The engine did not answer.')
       const reader = r.body.pipeThrough(new TextDecoderStream()).getReader()
       for (let rest = ''; ;) {
@@ -36,9 +36,9 @@ export function useTalk() {
         rest = lines.pop()!
         for (const l of lines) {
           if (!l.startsWith('data:') || mine.signal.aborted) continue
-          const v = JSON.parse(l.slice(5)) as Partial<{ question: string; sources: Source[]; sifted: boolean; note: string; text: string; thinking: boolean; done: boolean; used: number[]; next: string[]; error: string }>
+          const v = JSON.parse(l.slice(5)) as Partial<{ question: string; sources: Source[]; heard: string | null; sifted: boolean; note: string; text: string; thinking: boolean; done: boolean; used: number[]; next: string[]; error: string }>
           change(t => ({
-            ...(v.question ? { meant: v.question, sources: v.sources ?? [], sifted: v.sifted === true, note: v.note ?? '' } : {}),
+            ...(v.question ? { meant: v.question, sources: v.sources ?? [], heard: v.heard ?? null, sifted: v.sifted === true, note: v.note ?? '' } : {}),
             ...(v.text ? { text: t.text + v.text, thinking: false } : {}),
             ...(v.thinking ? { thinking: true } : {}),
             ...(v.done ? { done: true, used: v.used ?? [] } : {}),
@@ -57,7 +57,7 @@ export function useTalk() {
   return { turns, ask, clear, halt }
 }
 
-export function AskView({ turns, ask, halt, wide }: { turns: Turn[]; ask: (q: string) => void; halt: () => void; /** The web is asked, too. */ wide: boolean }) {
+export function AskView({ turns, ask, halt, wide }: { turns: Turn[]; ask: (q: string) => void; halt: () => void; /** Where the web is asked, too. */ wide: WebOf | null }) {
   const [seen, setSeen] = useState<Source | null>(null)
   const [over, setOver] = useState(0)
   const now = turns[turns.length - 1]
@@ -134,12 +134,12 @@ function NoModel() {
 }
 
 const IDEAS = ['What did I agree to this week?', 'When does my lease end?', 'Which documents mention a deadline?']
-function Start({ ask, wide }: { ask: (q: string) => void; wide: boolean }) {
+function Start({ ask, wide }: { ask: (q: string) => void; wide: WebOf | null }) {
   return (
     <div className="blank">
       <Eyes size={64} />
       <h3>Ask about anything in your files, mail and messages</h3>
-      <p>The answer names the items it comes from, so that you can check it.{wide && ' It looks on the web as well: your question goes to naget.com, and what is found here does not.'}</p>
+      <p>The answer names the items it comes from, so that you can check it.{wide && (wide.out ? ` It looks on the web as well: your question goes to ${wide.who.host}, and what is found here does not.` : ' It looks into the web pages kept here as well.')}</p>
       <div className="next">{IDEAS.map(q => <button type="button" key={q} onClick={() => ask(q)}>{q}</button>)}</div>
     </div>
   )

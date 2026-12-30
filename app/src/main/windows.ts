@@ -109,10 +109,11 @@ export class Search {
     if (mac) this.win.setHasShadow(as !== 'wall')
   }
 
-  show(wall = false): void {
+  /** `again`: as it was left, which it is by itself for a while. */
+  show(wall = false, again = Date.now() - this.#hidden < this.look.remember_seconds * 1000): void {
     if (wall !== (this.#as === 'wall')) this.#as = wall ? 'wall' : 'full'
     this.#place(screen.getDisplayNearestPoint(screen.getCursorScreenPoint()))
-    this.tell({ what: 'shown', value: { wall, again: Date.now() - this.#hidden < this.look.remember_seconds * 1000 } })
+    this.tell({ what: 'shown', value: { wall, again } })
     front(this.win)
   }
 

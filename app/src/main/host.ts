@@ -1,14 +1,16 @@
-import { BrowserWindow, type Session, app, session } from 'electron'
+import { BrowserWindow, type Session, type WebContents, app, session } from 'electron'
 import type { Account } from '@shared/types'
 import type { Engine } from './engine'
 import { inside } from './inside'
 import { looks } from './picture'
+import type { Sought } from './results'
 import { settled } from './settled'
 
 type Call = { call: number } & (
   | { do: 'render'; url: string; profile: string; picture: boolean }
   | { do: 'cookies'; url: string; profile: string }
   | { do: 'agent'; profile: string }
+  | ({ do: 'results' } & Sought)
   | { do: 'account'; account: Account; key: string; cursor: string }
   | { do: 'stop' }
 )
@@ -44,12 +46,27 @@ function follow(s: Session): void {
   s.webRequest.onErrorOccurred(ended)
 }
 
+/** Looks after a page that is opened for the engine, until it is closed: it opens no windows, makes no sound, and gets no
+ * further than the web. `home`: it lies inside this computer's network itself. */
+export function tend(c: WebContents, s: Session, home: boolean): Opening {
+  const id = c.id, p: Opening = { home, asked: new Set(), quiet: Date.now() }
+  opened.add(s)
+  opening.set(id, p)
+  c.once('destroyed', () => opening.delete(id))
+  // calls between browsers go past the check above
+  c.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
+  c.setAudioMuted(true)
+  c.setWindowOpenHandler(() => ({ action: 'deny' }))
+  c.on('will-prevent-unload', e => e.preventDefault())
+  return p
+}
+
 const ready = new Set<Session>()
 /** Where a sign-in lives, apart from everything else. Without a name: a visitor nobody knows, forgotten at the end. */
 export const profile = (name: string) => made(name ? `persist:${name}` : 'visitor')
 /** For what Crowler asks by itself and without a sign-in, apart from the pages a visitor opens. */
 export const bare = () => made('bare')
-function made(place: string): Session {
+export function made(place: string): Session {
   const s = session.fromPartition(place)
   if (!ready.has(s)) {
     ready.add(s)
@@ -64,7 +81,7 @@ function made(place: string): Session {
 }
 
 /** Does what only a browser window can, for the engine. */
-export function host(engine: Engine, read: (a: Account, key: string, cursor: string, hand: (batch: object) => Promise<void>, stop: AbortSignal) => Promise<void>): void {
+export function host(engine: Engine, read: (a: Account, key: string, cursor: string, hand: (batch: object) => Promise<void>, stop: AbortSignal) => Promise<void>, results: (o: Sought) => Promise<object>): void {
   const stops = new Map<number, AbortController>()
   let busy = 0
   const line: (() => void)[] = []
@@ -80,6 +97,8 @@ export function host(engine: Engine, read: (a: Account, key: string, cursor: str
       }
       case 'cookies': return { cookies: (await profile(c.profile).cookies.get({ url: c.url })).map(k => [k.name, k.value]) }
       case 'agent': return { agent: agent() }
+      // somebody may be waiting: this goes before all that is only read ahead
+      case 'results': return results(c)
       default: return {}
     }
   }
@@ -105,16 +124,9 @@ const wait = (ms: number) => new Promise<void>(go => setTimeout(go, ms))
 /** Opens a page out of sight, lets its own code run, and hands back what is there then. */
 async function render(url: string, name: string, picture: boolean): Promise<object> {
   const s = profile(name), home = await inside(url, s)
-  opened.add(s)
   const w = new BrowserWindow({ width: 1280, height: 1600, show: false, webPreferences: { session: s, sandbox: true, contextIsolation: true, nodeIntegration: false, offscreen: true, backgroundThrottling: false, webgl: false, spellcheck: false, autoplayPolicy: 'user-gesture-required' } })
-  const c = w.webContents, id = c.id, p: Opening = { home, asked: new Set(), quiet: Date.now() }
-  opening.set(id, p)
-  // calls between browsers go past the check above
-  c.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
-  c.setAudioMuted(true)
+  const c = w.webContents, p = tend(c, s, home)
   c.setFrameRate(4)
-  c.setWindowOpenHandler(() => ({ action: 'deny' }))
-  c.on('will-prevent-unload', e => e.preventDefault())
   const look = picture ? looks(c) : null
   const read = async () => {
     // a page that leads on to another at once breaks its own opening off: then the other counts
@@ -129,10 +141,7 @@ async function render(url: string, name: string, picture: boolean): Promise<obje
   try {
     // one that never comes to an end must not keep the others waiting
     return await Promise.race([read(), wait(45_000).then(() => { throw new Error('The page took too long to open.') })])
-  } finally {
-    opening.delete(id)
-    if (!w.isDestroyed()) w.destroy()
-  }
+  } finally { if (!w.isDestroyed()) w.destroy() }
 }
 
 app.on('web-contents-created', (_e, c) => {

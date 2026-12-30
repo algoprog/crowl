@@ -55,7 +55,7 @@ test('signing in to Naget makes a key for Crowler, and nothing else of it is kep
   await c.settings('collections')
   await p.until(`/Private collections .+ Naget Keeps them for your other computers\\. The first GB is free Sign in Enter a key/.test(${text}) && ${off('The collection to keep at Naget')}`)
   await c.settings('web')
-  await p.until(`/Services N Naget A search engine for the web/.test(${text}) && ${off('A subject')}`)
+  await p.until(`/DuckDuckGo Up to 10 pages N Naget A search engine for the web/.test(${text}) && ${off('A subject')}`)
   const enter = async () => {
     await press(p, 'Sign in')
     const view = await c.page('naget.com/login')
@@ -74,7 +74,7 @@ test('signing in to Naget makes a key for Crowler, and nothing else of it is kep
   gives = { key_id: 'k1', name: 'Crowler', key: 'made-by-crowler' }
   asked.length = 0
   await enter()
-  await p.until(`/Services N Naget Signed in as Ada\\. 1.987.5 free credits left today/.test(${text})`)
+  await p.until(`/DuckDuckGo Up to 10 pages N Naget Signed in as Ada\\. 1.987.5 free credits left today/.test(${text})`)
   const made = asked.filter(q => q.url.pathname === '/api/developer/keys')
   assert.ok(made.length === 1 && /^Crowler \((Mac|Windows|Linux), \d+ \w+ \d{4}\)$/.test(String((made[0]!.json as { name: string }).name)), JSON.stringify(made.map(m => m.json)))
   assert.deepEqual([kept().web?.key, kept().naget?.account], ['naget', 'Ada'])
@@ -87,7 +87,7 @@ test('signing in to Naget makes a key for Crowler, and nothing else of it is kep
 
   // out again, and in with a key of one's own
   await p.until(`/Signed in as Ada/.test(${text})`)
-  const leave = async () => { await press(p, 'Sign out'); await press(p, 'Take the key away?'); await p.until(`/Services N Naget A search engine for the web/.test(${text})`) }
+  const leave = async () => { await press(p, 'Sign out'); await press(p, 'Take the key away?'); await p.until(`/DuckDuckGo Up to 10 pages N Naget A search engine for the web/.test(${text})`) }
   await leave()
   assert.deepEqual([kept().web?.key, kept().naget?.account], [undefined, undefined])
   await press(p, 'Enter a key')

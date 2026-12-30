@@ -377,20 +377,25 @@ settings! {
         follow_ups: bool = true,
         /// Told to the language model with each question.
         instructions: String = String::new(),
-        /// Look on the web as well, once web search is on. Your question then goes to Naget, never what was found here.
+        /// Look on the web as well, once web search is on. Your question then goes to the service that searches it, never
+        /// what was found here.
         web: bool = false,
     }
 
-    /// Searching the web with Naget (naget.com). What you look for is sent there when you ask for it, and nothing else.
+    /// Searching the web. What you look for is sent to the service of your choice when you ask for it, and nothing else.
     Web {
         /// Nothing is sent there before this is on.
         on: bool = false,
-        /// "balanced" also reads the best pages and picks what answers you, "fast" only looks into Naget's own index.
+        /// The service: "naget" (naget.com), "google", "brave" or "duckduckgo". Of these three Crowler opens the page with the
+        /// results, as a browser does, and reads it. They may ask whether you are a person, which you then answer yourself.
+        with: String = "naget".into(),
+        /// How thoroughly Naget looks: "balanced" also reads the best pages and picks what answers you, "fast" only looks
+        /// into its own index.
         depth: String = "balanced".into(),
-        /// Pages to find.
+        /// Pages to find. Brave shows about 20 at once, Google and DuckDuckGo about 10.
         pages: usize = 10,
-        /// Name of the key in the system's keychain. Without one there are a few free searches a day, which all in your
-        /// network share.
+        /// Name of the key for Naget in the system's keychain. Without one there are a few free searches a day, which all in
+        /// your network share.
         key: String = String::new(),
         base_url: String = "https://naget.com/api".into(),
     }
@@ -457,7 +462,7 @@ settings! {
         /// They may also make, change and remove collections, and so have Crowler read more folders in your home folder,
         /// and websites.
         collections: bool = false,
-        /// They may also search the web with Naget, once web search is on. What they look for goes there.
+        /// They may also search the web, once web search is on. What they look for goes to the service that searches it.
         web: bool = false,
     }
 

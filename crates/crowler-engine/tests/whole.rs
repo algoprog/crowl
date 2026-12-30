@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1319,6 +1320,134 @@ fn naget() -> (u16, Receiver<(String, String, String, Value)>) {
     (port, asked)
 }
 
+/// The page with the results that a service shows to a browser, as far as it is read.
+fn shown(service: &str, q: &str) -> String {
+    let (results, none) = match service {
+        "Google" => ("<div id=rso><div><a href='/goto?url=1'><h3>Tides, says Google</h3><cite>https://www.sea.example › tides</cite></a><div data-sncf=1>Mar 3, 2026 — High water comes twice a day.</div></div><div><a href='/goto?url=2'><h3>Tide tables</h3><cite>https://harbour.example</cite></a></div></div>", "<div id=rso><div></div></div>"),
+        "Brave" => ("<main id=search-page><div data-pos=0 data-type=web><a href='/go/v1#1'><cite>sea.example › tides</cite><div class=title>Tides, says Brave</div></a><div class=generic-snippet><div class=content>Twice a day.</div></div></div></main>", "<main id=search-page></main>"),
+        _ => ("<div class=result><a class=result__a href='//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.sea.example%2Ftides&amp;rut=a'>Tides, says DuckDuckGo</a><a class=result__snippet>Twice a day.</a></div>", "<div class=result><span class=no-results>No results</span></div>"),
+    };
+    match q {
+        "nowhere" => none.into(),
+        "a new look" => "<h1>All is new here</h1>".into(),
+        _ => results.into(),
+    }
+}
+
+/// Stands in for DuckDuckGo's page for simple browsers, and tells what it was asked: the address, and who said to be asking.
+fn duckduckgo() -> (String, Receiver<(String, String)>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://127.0.0.1:{}/html/", l.local_addr().unwrap().port());
+    let (to, asked) = channel();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let mut s = s.unwrap();
+            let head: Vec<String> = BufReader::new(s.try_clone().unwrap()).lines().map_while(|l| l.ok()).take_while(|l| !l.is_empty()).collect();
+            let path = head[0].split(' ').nth(1).unwrap().to_string();
+            let person = path.contains("person");
+            to.send((path, head.iter().find_map(|h| h.strip_prefix("user-agent: ")).unwrap_or_default().into())).unwrap();
+            let (code, body) = if person { ("202 Accepted", "<form id=challenge-form></form>".into()) } else { ("200 OK", shown("DuckDuckGo", "")) };
+            write!(s, "HTTP/1.1 {code}\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    (at, asked)
+}
+
+#[test]
+fn the_web_is_read_from_the_pages_of_the_service_the_user_chose() {
+    let ((llm, _read), (at, asked)) = (pretend(&["Twice a day [1]."]), duckduckgo());
+    let d = folder(json!({"llm": {"on": true, "service": "other", "base_url": format!("http://127.0.0.1:{llm}/v1"), "model": "small-one"}, "ask": {"follow_ups": false}, "assistants": {"on": true, "web": true}, "web": {"on": true, "with": "google"}}));
+    let data = d.path().join("data");
+    let e = Running::with(&data, &[], &[("CROWLER_DUCKDUCKGO", &at)]);
+    let web = |text: &str| e.send("POST", "/v1/web", Some(json!({"text": text, "person": true})));
+    let set = |change: Value| assert_eq!(e.send("PATCH", "/v1/settings", Some(change)).0, 200);
+    let ask = |question: &str| {
+        let (_, v) = e.send("POST", "/v1/ask", Some(json!({"question": question, "web": true, "person": true})));
+        v.as_str().unwrap().lines().find_map(|l| serde_json::from_str::<Value>(l.strip_prefix("data:")?.trim()).ok()).unwrap()
+    };
+    let mut a = Assistant::start(env!("CARGO_BIN_EXE_crowler-engine"), &["--data", data.to_str().unwrap(), "mcp"]);
+    a.ask("initialize", json!({"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "claude-code"}}));
+
+    // it takes a window of the app. Without that, all are told where a browser shows the same
+    let (why, there) = ("Google could not be read. The Crowler app has to be open for this.", "https://www.google.com/search?q=tides");
+    assert_eq!(web("tides"), (200, json!({"pages": [], "took": 0, "credits": "", "note": why, "open": there})));
+    assert_eq!(ask("tides")["note"], format!("The web could not be searched. {why}"));
+    let (t, wrong) = a.call("search_web", json!({"query": "tides"}));
+    assert!(wrong && t.contains(why), "{t}");
+    let (said, wrong, code) = told(crowler(&data).args(["--data", data.to_str().unwrap(), "web", "tides"]), None);
+    assert_eq!((said, wrong.trim(), code), (format!("In the browser: {there}\n"), why, 0));
+
+    // with it the page is read, and only what stands there as a result
+    let asks = Arc::new(AtomicBool::new(false));
+    let person = asks.clone();
+    let wanted = app(&e, move |c| {
+        let (at, service) = (c["url"].as_str().unwrap(), c["service"].as_str().unwrap());
+        let q = reqwest::Url::parse(at).unwrap().query_pairs().find(|p| p.0 == "q").unwrap().1.into_owned();
+        if person.load(Ordering::Relaxed) { json!({"asks": true}) } else { json!({"at": "there", "url": at, "html": shown(service, &q)}) }
+    });
+    e.until("the app to be there", |e| e.get("/v1/status")["app"] == true);
+    let next = || wanted.recv_timeout(Duration::from_secs(5)).unwrap();
+    let march = "tides site:sea.example after:2026-03 before:2026-04-01";
+    let (_, v) = web(march);
+    assert_eq!(v["pages"], json!([
+        {"title": "Tides, says Google", "url": "https://www.google.com/goto?url=1", "shown": "sea.example › tides", "site": "sea.example", "text": "High water comes twice a day.", "date": "2026-03-03"},
+        {"title": "Tide tables", "url": "https://www.google.com/goto?url=2", "shown": "harbour.example", "site": "harbour.example", "text": "", "date": null},
+    ]));
+    assert!(v["took"].as_u64().unwrap() > 0 && v["note"] == "" && v["open"].is_null(), "{v}");
+    let c = next();
+    assert_eq!((&c["do"], &c["service"], &c["person"], &c["url"]), (&json!("results"), &json!("Google"), &json!(true), &json!("https://www.google.com/search?q=tides+site%3Asea.example&tbs=cdr%3A1%2Ccd_min%3A3%2F1%2F2026%2Ccd_max%3A3%2F31%2F2026")));
+    assert!(["there", "none", "asks", "no"].iter().all(|k| c["marks"][k].is_string()), "{c}");
+    // the same again is known
+    assert!(web(march).1["took"] == 0 && wanted.try_recv().is_err());
+    let v = ask("When is high water?");
+    assert!(v["heard"] == "google.com" && v["note"] == "" && v["sources"].as_array().unwrap().iter().any(|s| s["web"]["site"] == "sea.example"), "{v}");
+    assert_eq!(next()["url"], "https://www.google.com/search?q=When+is+high+water%3F");
+    let (t, wrong) = a.call("search_web", json!({"query": "tides", "limit": 1}));
+    assert!(!wrong && t.starts_with("1 pages. ") && t.contains("> Tides, says Google\n> sea.example › tides · https://www.google.com/goto?url=1 · 2026-03-03\n> High water comes twice a day.\n"), "{t}");
+    assert_eq!(next()["person"], false);
+    // others than the user ask one after the other, and not at once
+    let begun = Instant::now();
+    assert!(!a.call("search_web", json!({"query": "ebb and flood"})).1 && begun.elapsed() > Duration::from_millis(1500), "{:?}", begun.elapsed());
+    next();
+    let v = web("nowhere").1;
+    assert!(v["pages"] == json!([]) && v["note"] == "" && v["open"].is_null(), "{v}");
+    let v = web("a new look").1;
+    assert!(v["note"].as_str().unwrap().starts_with("Google answered with a page that Crowler cannot read.") && v["open"] == "https://www.google.com/search?q=a+new+look", "{v}");
+    (0..2).for_each(|_| _ = next());
+
+    // it wants to know whether a person is asking: that is for the user, and until it is answered others leave it alone
+    asks.store(true, Ordering::Relaxed);
+    let (t, wrong) = a.call("search_web", json!({"query": "low water"}));
+    assert!(wrong && t.contains("Google wants to know whether a person is asking. Look for something on the web in Crowler’s own window, and answer it there."), "{t}");
+    next();
+    assert!(a.call("search_web", json!({"query": "low water"})).1 && wanted.try_recv().is_err());
+    let v = web("low water").1;
+    assert!(v["note"].as_str().unwrap().contains("its page was closed before that was answered") && v["open"] == "https://www.google.com/search?q=low+water", "{v}");
+    assert_eq!(next()["person"], true);
+    asks.store(false, Ordering::Relaxed);
+    assert_eq!(web("low water").1["pages"].as_array().unwrap().len(), 2);
+    assert!(!a.call("search_web", json!({"query": "lowest water"})).1);
+    (0..2).for_each(|_| _ = next());
+
+    // each service is asked itself, also for the same words
+    set(json!({"web": {"with": "brave"}}));
+    assert_eq!(web("tides -site:old.example").1["pages"], json!([{"title": "Tides, says Brave", "url": "https://search.brave.com/go/v1#1", "shown": "sea.example › tides", "site": "sea.example", "text": "Twice a day.", "date": null}]));
+    assert_eq!(next()["url"], "https://search.brave.com/search?q=tides+NOT+site%3Aold.example");
+    // this one answers Crowler itself, which says who it is. The app opens its page when it wants to see a person
+    set(json!({"web": {"with": "duckduckgo"}}));
+    assert_eq!(web("tides").1["pages"], json!([{"title": "Tides, says DuckDuckGo", "url": "https://www.sea.example/tides", "site": "sea.example", "text": "Twice a day.", "date": null}]));
+    assert_eq!(asked.recv_timeout(Duration::from_secs(5)).unwrap(), ("/html/?q=tides".into(), "Crowler/0.1 (personal search)".into()));
+    assert!(wanted.try_recv().is_err());
+    for (q, itself) in [("person", true), ("full moon", false)] {
+        assert_eq!(web(q).1["pages"].as_array().unwrap().len(), 1);
+        assert_eq!((next()["url"].clone(), asked.try_recv().is_ok()), (json!(format!("{at}?q={}", q.replace(' ', "+"))), itself), "after a refusal the page is opened at once");
+    }
+
+    set(json!({"web": {"with": "nobody"}}));
+    let (s, v) = web("tides");
+    assert!(s == 400 && v["error"].as_str().unwrap().contains("no search service “nobody”"), "{v}");
+}
+
 #[test]
 fn the_web_is_asked_when_the_user_lets_it_and_learns_only_what_was_typed() {
     let ((llm, read), (port, asked)) = (pretend(&["The rent is ", "940 euros [1]."]), naget());
@@ -1574,6 +1703,11 @@ fn pages_about_a_subject_are_kept_here_and_found_without_asking_anybody() {
     assert!(v["pages"].as_array().unwrap().len() == 1 && v["note"].as_str().unwrap().contains("Naget cannot be reached"), "{v}");
     assert!(a.call("search_web", json!({"query": "moon pulls sea"})).0.contains("These are kept on the user's computer. Naget cannot be reached"));
     set(&e, json!({"web": {"base_url": format!("http://127.0.0.1:{port}/api")}}));
+    // so they are when a service cannot be read, and then all of them
+    set(&e, json!({"web": {"with": "google"}}));
+    let v = web(&e, "moon pulls sea");
+    assert!(v["pages"].as_array().unwrap().len() == 1 && v["open"] == "https://www.google.com/search?q=moon+pulls+sea" && v["note"].as_str().unwrap().starts_with("Google could not be read."), "{v}");
+    set(&e, json!({"web": {"with": null}}));
 
     // nothing is fetched by itself, not after a restart either. Fetched again, the pages of before go
     drop(e);
@@ -2251,6 +2385,19 @@ fn calls(e: &Running) -> Receiver<Value> {
         }
     });
     calls
+}
+
+/// Plays the app: `says` is what it answers to what the engine wants of it. That is told here, too.
+fn app(e: &Running, says: impl Fn(&Value) -> Value + Send + 'static) -> Receiver<Value> {
+    let (calls, (to, wanted), port, token) = (calls(e), channel(), e.port, e.token.clone());
+    std::thread::spawn(move || {
+        let (web, rt) = (reqwest::Client::builder().no_proxy().build().unwrap(), tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap());
+        for c in calls {
+            _ = to.send(c.clone());
+            _ = rt.block_on(web.post(format!("http://127.0.0.1:{port}/v1/calls/{}", c["call"])).bearer_auth(&token).json(&says(&c)).send());
+        }
+    });
+    wanted
 }
 
 #[test]

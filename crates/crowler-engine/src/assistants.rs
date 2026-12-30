@@ -627,6 +627,7 @@ fn search_web(e: &Engine, a: SearchWeb) -> Result<Told> {
     ensure!(c.assistants.web && (c.web.on || offline::any(&c)), NOT_WEB);
     let w = Wanted { text: a.query, limit: a.limit.map(|l| l as usize), ..Default::default() };
     let web::Seen { pages, note, .. } = e.on.block_on(web::search(e, &w))?;
+    ensure!(!pages.is_empty() || note.is_empty(), note);
     if pages.is_empty() {
         return Ok(Told::text("No page was found. Say it in other words, or without a site or a day.\n".into(), w.text, Some(0)));
     }
@@ -637,7 +638,7 @@ fn search_web(e: &Engine, a: SearchWeb) -> Result<Told> {
     for p in &pages {
         out.push('\n');
         quote(&mut out, &p.title);
-        quote(&mut out, &[Some(&p.url), p.date.as_ref()].into_iter().flatten().map(String::as_str).collect::<Vec<_>>().join(" · "));
+        quote(&mut out, &[p.shown.as_ref(), Some(&p.url), p.date.as_ref()].into_iter().flatten().map(String::as_str).collect::<Vec<_>>().join(" · "));
         let end = p.text.char_indices().nth(SAYS).map_or(p.text.len(), |x| x.0);
         quote(&mut out, &p.text[..end]);
         if end < p.text.len() {

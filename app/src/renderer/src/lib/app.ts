@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import type { Asked, Config, Patch, Status, Told, Update } from '@shared/types'
+import { searcher } from './searchers'
 
 declare global {
   interface Window {
@@ -39,8 +40,9 @@ export class Kept<T> {
 }
 
 export const config = new Kept<Config | null>(null)
-/** Where pages of the web are looked for: out there, and among those that are kept here. */
-export const webOf = (c: Config | null) => { const out = c?.web.on === true, here = c?.naget.topics.some(t => t.on) === true; return { out, here, any: out || here } }
+/** Where pages of the web are looked for: out there, by the one the user chose, and among those that are kept here. */
+export const webOf = (c: Config | null) => { const out = c?.web.on === true, here = c?.naget.topics.some(t => t.on) === true; return { who: searcher(c), out, here, any: out || here } }
+export type WebOf = ReturnType<typeof webOf>
 export const status = new Kept<Status | null>(null)
 export const update = new Kept<Update | null>(null)
 export const engine = new Kept<{ ready: boolean; error: string }>({ ready: false, error: '' })

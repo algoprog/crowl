@@ -3,6 +3,7 @@ import type { Group, Hit, Remark, Source, Told } from '@shared/types'
 import { api, app, away, config, engine, get, set, settled, status, trouble, troubles, update, useLook, useTold, webOf, wrong } from '../lib/app'
 import { calledShort, isAutomatic, isFolder, laidOut } from '../lib/collections'
 import { type Does, GROUPS, day, elsewhere, is, isFile, keyOf, keys, many, pressed, readying, toCome } from '../lib/say'
+import { SEARCHERS } from '../lib/searchers'
 import { Icon, Over } from '../parts/bits'
 import { Eyes, Glyph } from '../parts/glyphs'
 import { type Act, ActMenu, actsFor } from './Actions'
@@ -147,7 +148,7 @@ export function Search() {
   }, [talk, about, source, within, time, abroad, wide, webs.any])
   // here alone the web is asked: when the user says so, for the words as they stand
   const goOut = (when = time) => { setMode('web'); setAbout(null); setPicture(null); setLike(null); void out.look(text, when) }
-  const copyLink = () => { if (out.page) void app.copy(out.page.url).then(() => setNote('Copied'), trouble) }
+  const copyLink = () => { if (out.page) void app.copyAddress(out.page.url).then(() => setNote('Copied'), trouble) }
   // what is kept here that is like the page
   const alike = () => { const p = out.page; if (p) { setMode('find'); compare(p.title, { file: new File([`${p.title}\n\n${p.text}`], `${p.title.slice(0, 80)}.md`) }) } }
 
@@ -233,7 +234,7 @@ export function Search() {
           />
         </div>
         {mode === 'wall' && <span className="n">{many(hits.length, 'picture')}</span>}
-        {mode === 'ask' && webs.any && !about && <button type="button" className={`icbtn ${wide ? 'on' : ''}`} aria-pressed={wide} title={wide ? `Answers look ${webs.out ? 'on the web as well: your question goes to naget.com, and nothing else does' : 'into the web pages kept here as well'}. Click to keep to your own things.` : webs.out ? 'Look on the web as well. Your question then goes to naget.com.' : 'Look into the web pages kept here as well. Nothing goes to naget.com for that.'} aria-label="Look on the web as well" onClick={() => { setAbroad(false); void set({ ask: { web: !wide } }); field.current?.focus() }}><Glyph of="web" size={21} /></button>}
+        {mode === 'ask' && webs.any && !about && <button type="button" className={`icbtn ${wide ? 'on' : ''}`} aria-pressed={wide} title={wide ? `Answers look ${webs.out ? `on the web as well: your question goes to ${webs.who.host}, and nothing else does` : 'into the web pages kept here as well'}. Click to keep to your own things.` : webs.out ? `Look on the web as well. Your question then goes to ${webs.who.host}.` : 'Look into the web pages kept here as well. Nobody hears of that.'} aria-label="Look on the web as well" onClick={() => { setAbroad(false); void set({ ask: { web: !wide } }); field.current?.focus() }}><Glyph of="web" size={21} /></button>}
         <button type="button" className={`icbtn ${mode === 'wall' ? 'on' : ''}`} title={`Picture wall (${keys(keyOf('wall'))}). Paste or drop a picture to find ones like it.`} aria-label="Picture wall" onClick={() => setMode(mode === 'wall' ? 'find' : 'wall')}><Glyph of="image" size={21} /></button>
       </div>
 
@@ -270,7 +271,7 @@ export function Search() {
       )}
       {mode === 'web' && (
         <>
-          {webs.any && <div className="tabs"><span className="what">{webs.out ? `Pages of the web, ${webs.here ? 'those kept here first' : 'found with Naget'}` : 'Pages of the web that are kept on this computer'}</span><Narrow time={time} setTime={t => { setTime(t); if (out.of) goOut(t) }} /></div>}
+          {webs.any && <div className="tabs"><span className="what">{webs.out ? `Pages of the web, ${webs.here ? 'those kept here first' : `found with ${webs.who.name}`}` : 'Pages of the web that are kept on this computer'}</span><Narrow time={time} setTime={t => { setTime(t); if (out.of) goOut(t) }} /></div>}
           <WebView web={out} text={text} look={() => goOut()}>
             <div className="acts">
               <button type="button" className="btn p" onClick={() => { if (out.page) void app.openAddress(out.page.url) }}>Open <kbd>{keys(keyOf('open'))}</kbd></button>
@@ -280,10 +281,10 @@ export function Search() {
           </WebView>
         </>
       )}
-      {mode === 'ask' && <AskView turns={talk.turns} ask={q => ask(q)} halt={talk.halt} wide={wide} />}
+      {mode === 'ask' && <AskView turns={talk.turns} ask={q => ask(q)} halt={talk.halt} wide={wide ? webs : null} />}
       {mode === 'wall' && <Wall hits={hits} on={sel} pick={id => (id === sel ? open(id) : pick(id))} open={open} sieve={sieve} setSieve={setSieve} columns={x => { shape.current = x }} />}
 
-      {!bare && <Foot mode={mode} n={n} took={found.took} half={found.half} picks={!!text || !!picture} picked={answering} reads={reading ? like.title : ''} note={note} answered={talk.turns.length > 0} far={webs.out && talk.turns.at(-1)?.web === true} sifted={talk.turns.at(-1)?.sifted === true} pages={out.pages.length ? pagesIn(out) : ''} again={text.trim() !== out.of} />}
+      {!bare && <Foot mode={mode} n={n} took={found.took} half={found.half} picks={!!text || !!picture} picked={answering} reads={reading ? like.title : ''} note={note} answered={talk.turns.length > 0} heard={talk.turns.at(-1)?.heard ?? null} sifted={talk.turns.at(-1)?.sifted === true} pages={out.pages.length ? pagesIn(out) : ''} again={text.trim() !== out.of} />}
       {acts && list.length > 0 && <ActMenu acts={list} at={acts === true ? null : acts} close={() => { setActs(null); field.current?.focus() }} />}
       {held && <div className="dropping"><Glyph of="search" size={19} />Drop a file to find things like it, or a folder to look in it</div>}
     </div>
@@ -364,7 +365,7 @@ function Nothing({ text, error, narrowed, within, folder, widen, ask, web }: { t
   )
 }
 
-function Foot({ mode, n, took, half, picks, picked, reads, note, answered, far, sifted, pages, again }: { mode: Mode; n: number; took: number; half: boolean; picks: boolean; /** What Naget's filter picked of the first results. */ picked: Answering; /** The file that is read, to compare it. */ reads: string; note: string; answered: boolean; /** The last question went to the web, too. */ far: boolean; /** What it was answered from went through Naget's filter. */ sifted: boolean; /** What came from the web. */ pages: string; /** The words are other ones than the web was asked with. */ again: boolean }) {
+function Foot({ mode, n, took, half, picks, picked, reads, note, answered, heard, sifted, pages, again }: { mode: Mode; n: number; took: number; half: boolean; picks: boolean; /** What Naget's filter picked of the first results. */ picked: Answering; /** The file that is read, to compare it. */ reads: string; note: string; answered: boolean; /** Where the last question went, to look on the web. */ heard: string | null; /** What it was answered from went through Naget's filter. */ sifted: boolean; /** What came from the web. */ pages: string; /** The words are other ones than the web was asked with. */ again: boolean }) {
   const s = status.use(), e = engine.use(), bad = troubles.use().at(-1), by = answeredBy()
   const [what, setWhat] = useState('')
   const reading = s?.reading, resting = away.use(), newer = useNewer()
@@ -380,7 +381,7 @@ function Foot({ mode, n, took, half, picks, picked, reads, note, answered, far, 
   const left = note ? <span className="note">{note}</span>
     : bad ? <button type="button" className="bad" title="Click to put away" onClick={() => settled(bad)}><Glyph of="warn" size={15} /><span>{bad}</span></button>
     : e.error ? <span className="bad" title={e.error}><Glyph of="warn" size={15} /><span>{e.error}</span></span>
-    : mode === 'ask' ? (answered ? <span className="local"><i className={by.here ? '' : 'away'} />{by.here ? `Answered on this computer with ${by.name}` : `Answered by ${by.name}, which gets the passages it reads`}{(far || sifted) && `. The question ${sifted ? 'and the passages ' : ''}went to naget.com, too`}</span> : <span />)
+    : mode === 'ask' ? (answered ? <span className="local"><i className={by.here ? '' : 'away'} />{by.here ? `Answered on this computer with ${by.name}` : `Answered by ${by.name}, which gets the passages it reads`}{went(heard, sifted)}</span> : <span />)
     : mode === 'web' ? <span>{pages}</span>
     : reads ? <span className="busy"><i />Reading “{reads}”</span>
     : half ? <span>By words so far, the rest is loading</span>
@@ -402,6 +403,13 @@ function Foot({ mode, n, took, half, picks, picked, reads, note, answered, far, 
       {mode === 'wall' && <><span><kbd>↑↓</kbd>Move</span>{k('open', 'Open')}{k('close', 'Back')}</>}
     </div>
   )
+}
+
+/** Where a question went beside the one who answered it: to who searches the web, and with the passages to Naget's filter. */
+function went(heard: string | null, sifted: boolean): string {
+  const filter = SEARCHERS.naget.host
+  if (heard && sifted && heard !== filter) return `. The question went to ${heard}, and with the passages to ${filter}, too`
+  return heard || sifted ? `. The question ${sifted ? 'and the passages ' : ''}went to ${sifted ? filter : heard}, too` : ''
 }
 
 /** What there is to say of Crowler itself: that it was updated, or that a new version waits for the user. */

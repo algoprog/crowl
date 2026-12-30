@@ -151,7 +151,7 @@ fn tools() -> Value {
         one(
             "search_web",
             "Search the web",
-            "Finds pages on the web with Naget, each with what it says about what you look for. For what the user's own things cannot say; for these there is `search`. What you look for is sent to naget.com, so put nothing in it from the user's things that they would not want to leave their computer. They have to allow it once in Crowler's settings; the answer says so when they have not.",
+            "Finds pages on the web, each with what it says about what you look for. For what the user's own things cannot say; for these there is `search`. What you look for is sent to the search service the user chose (Naget, Google, Brave or DuckDuckGo), so put nothing in it from the user's things that they would not want to leave their computer. One good search does more than many alike. They have to allow it once in Crowler's settings; the answer says so when they have not.",
             json!({
                 "query": {"type": "string", "description": "What to look for, as a question or in words. It may hold site:rust-lang.org, -site:example.com, after:2026-03-01 and before:2026-04-01."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 30, "default": 10, "description": "The most pages to give."},

@@ -12,7 +12,7 @@ const BAR = 56
 /** Out of the reach of the page's own code. */
 const APART = 998
 
-const SAFE = { sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false } as const
+export const SAFE = { sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false } as const
 const origin = (url: string) => { try { return new URL(url).origin } catch { return '' } }
 const fine = (url: string) => /^https?:/i.test(url) || url === 'about:blank'
 const wait = (ms: number) => new Promise<void>(go => setTimeout(go, ms))
@@ -69,6 +69,36 @@ export async function settle(s: Session): Promise<void> {
   s.flushStorageData()
 }
 
+/** Why a page did not come, by the browser's own name for it: "ERR_INTERNET_DISCONNECTED". */
+export const unopened = (why: string) => `This page could not be opened (${why.replace(/^ERR_/, '').replace(/_/g, ' ').toLowerCase()}). Check the internet connection.`
+
+/** A page of a service in a window of ours, out of sight until it is shown: then a bar above it says where it is from, and
+ * what to do. */
+export function framed(title: string, s: Session, first: SigningIn) {
+  const w = new BrowserWindow({
+    width: 980, height: 780, minWidth: 460, minHeight: 420, show: false, title, fullscreenable: false, ...icon,
+    ...(mac ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 18, y: 20 } } : { autoHideMenuBar: true }),
+    webPreferences: { ...SAFE, preload: join(import.meta.dirname, '../preload/index.cjs') },
+  })
+  w.webContents.on('will-navigate', e => e.preventDefault())
+  w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  const view = new WebContentsView({ webPreferences: { ...SAFE, session: s } }), c = view.webContents
+  w.contentView.addChildView(view)
+  const fit = () => { const [width = 0, height = 0] = w.getContentSize(); view.setBounds({ x: 0, y: BAR, width, height: Math.max(0, height - BAR) }) }
+  fit()
+  w.on('resize', fit)
+  tie(c)
+  let now = first, hears = false
+  const say = (p: Partial<SigningIn>) => { now = { ...now, ...p }; if (hears && !w.isDestroyed()) w.webContents.send('told', { what: 'signing-in', value: now } satisfies Told) }
+  w.webContents.on('did-finish-load', () => { hears = true; say({}) })
+  for (const e of ['did-navigate', 'did-navigate-in-page', 'did-finish-load'] as const) c.on(e as 'did-navigate', () => say({ address: c.getURL() }))
+  const show = (then?: () => void) => {
+    w.once('ready-to-show', () => { w.show(); w.focus(); c.focus(); then?.() })
+    void w.loadURL('crowler://app/signin.html')
+  }
+  return { w, c, say, show }
+}
+
 /** The window the user signs in with now. There is only one. */
 let open: { w: BrowserWindow; done: () => void } | null = null
 export const signingIn = {
@@ -82,37 +112,21 @@ export const signingIn = {
  */
 export function signIn(o: { name: string; start: string; profile: string; hosts?: RegExp; who?: (web: Web) => Promise<Who | null> }): Promise<Who | null> {
   open?.w.close()
-  const s = profile(o.profile)
-  const w = new BrowserWindow({
-    width: 980, height: 780, minWidth: 460, minHeight: 420, show: false, title: `Sign in to ${o.name}`, fullscreenable: false, ...icon,
-    ...(mac ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 18, y: 20 } } : { autoHideMenuBar: true }),
-    webPreferences: { ...SAFE, preload: join(import.meta.dirname, '../preload/index.cjs') },
-  })
-  w.webContents.on('will-navigate', e => e.preventDefault())
-  w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  const view = new WebContentsView({ webPreferences: { ...SAFE, session: s } }), c = view.webContents
-  w.contentView.addChildView(view)
-  const fit = () => { const [width = 0, height = 0] = w.getContentSize(); view.setBounds({ x: 0, y: BAR, width, height: Math.max(0, height - BAR) }) }
-  fit()
-  w.on('resize', fit)
-
-  let now: SigningIn = { name: o.name, address: o.start, by: o.who ? 'itself' : 'user', state: 'open', said: '' }
-  const say = (p: Partial<SigningIn>) => { now = { ...now, ...p }; if (!w.isDestroyed()) w.webContents.send('told', { what: 'signing-in', value: now } satisfies Told) }
-  w.webContents.on('did-finish-load', () => say({}))
+  const s = profile(o.profile), { w, c, say, show } = framed(`Sign in to ${o.name}`, s, { name: o.name, address: o.start, by: o.who ? 'itself' : 'user', state: 'open', said: '' })
 
   // some services sign in through a window of another one ("Continue with…"): it opens beside, and says where it is from
   const windows = new Set<WebContents>([c])
   const watch = (x: WebContents) => {
-    tie(x)
     x.setWindowOpenHandler(({ url }) => (fine(url) ? { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 700, parent: w, autoHideMenuBar: true, fullscreenable: false, title: new URL(url === 'about:blank' ? x.getURL() : url).host, webPreferences: { ...SAFE, session: s } } } : { action: 'deny' }))
     x.on('did-create-window', child => {
       const k = child.webContents
       windows.add(k)
+      tie(k)
       watch(k)
       child.on('page-title-updated', e => { e.preventDefault(); child.setTitle(origin(k.getURL()).replace(/^https?:\/\//, '')) })
       child.on('closed', () => { windows.delete(k); void look() })
     })
-    for (const e of ['did-navigate', 'did-navigate-in-page', 'did-finish-load'] as const) x.on(e as 'did-navigate', () => { if (x === c) say({ address: c.getURL() }); void look() })
+    for (const e of ['did-navigate', 'did-navigate-in-page', 'did-finish-load'] as const) x.on(e as 'did-navigate', () => void look())
   }
 
   return new Promise(resolve => {
@@ -149,14 +163,13 @@ export function signIn(o: { name: string; start: string; profile: string; hosts?
       }
     }
     const clock = setInterval(() => void look(), 2500)
-    c.on('did-fail-load', (_e, code, why, _url, main) => { if (main && code !== -3) say({ said: `This page could not be opened (${why.replace(/^ERR_/, '').replace(/_/g, ' ').toLowerCase()}). Check the internet connection.` }) })
+    c.on('did-fail-load', (_e, code, why, _url, main) => { if (main && code !== -3) say({ said: unopened(why) }) })
     c.on('did-start-navigation', e => { if (e.isMainFrame) say({ said: '' }) })
     watch(c)
     open = { w, done: () => void (o.who ? look(true) : end({ name: o.name, me: '' })) }
     w.on('close', () => { if (open?.w === w) open = null; for (const x of windows) if (!x.isDestroyed()) x.close() })
     w.on('closed', () => { void end(null); giveBack() })
-    w.once('ready-to-show', () => { w.show(); w.focus(); c.focus() })
-    void w.loadURL('crowler://app/signin.html')
+    show()
     void c.loadURL(o.start).catch(() => {})
   })
 }

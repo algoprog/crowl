@@ -4,6 +4,7 @@ import { config, post, set, trouble, wrong } from '../lib/app'
 import { keyOf, keys, many } from '../lib/say'
 import { Glyph } from '../parts/glyphs'
 import { Field, Group, Pick, Row, Toggle, Words } from './fields'
+import { Account } from './naget'
 import { SourceRow, look, useSources } from './sources'
 
 const MANY = [[100, '100'], [300, '300'], [1000, '1,000']] as const
@@ -11,8 +12,9 @@ const MANY = [[100, '100'], [300, '300'], [1000, '1,000']] as const
 const LEEWAY = 1.1
 const cost = (credits: number) => `about ${credits.toLocaleString(undefined, { maximumSignificantDigits: 2 })} ${credits === 1 ? 'credit' : 'credits'}`
 
-/** Web pages about subjects of the user's choice, which are then searched without asking anybody. */
-export function Topics({ a }: { a: AtNaget | null }) {
+/** Web pages about subjects of the user's choice, which are then searched without asking anybody. `signed`: when somebody
+ * signed in, or out. */
+export function Topics({ a, signed }: { a: AtNaget | null; signed: () => Promise<void> }) {
   const c = config.use(), s = useSources()?.filter(x => x.sort === 'topic')
   const [about, setAbout] = useState(''), [also, setAlso] = useState<string[]>([]), [pages, setPages] = useState(300)
   if (!c || !s) return null
@@ -28,6 +30,8 @@ export function Topics({ a }: { a: AtNaget | null }) {
       title="Web pages kept here"
       hint={<>Name a subject, and Crowler fetches the best pages about it from Naget. From then on it finds them with {keys(keyOf('web'))} without asking anybody, also without the internet.</>}
     >
+      {/* (it stands above already when it searches the web as well) */}
+      {c.web.with !== 'naget' && <Account a={a} look={signed} />}
       <form className="add" onSubmit={e => e.preventDefault()}>
         <input className="txt wide" aria-label="A subject" placeholder={ready ? 'how tides work' : 'This needs an account: sign in above'} disabled={!ready} value={about} spellCheck={false} onChange={e => setAbout(e.target.value)} />
       </form>

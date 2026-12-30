@@ -22,6 +22,7 @@ crowler-page.workspace = true
 crowler-files = { path = "../crowler-files" }
 crowler-apps = { path = "../crowler-apps" }
 crowler-crawl = { path = "../crowler-crawl" }
+ego-tree = "0.11"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 base64 = "0.23"
 flate2 = "1"
@@ -34,6 +35,7 @@ libc = "0.2"
 notify = "9"
 plist = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "gzip", "brotli", "zstd", "http2", "json", "stream"] }
+scraper = { version = "0.29", default-features = false }
 sha2 = "0.11"
 tar = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "fs", "io-util"] }

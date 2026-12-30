@@ -88,7 +88,8 @@ impl Host {
         self.calls.send(what.to_string()).context("The Crowler app has to be open for this.")?;
         Ok(c)
     }
-    fn one(&self, what: Value, patience: Duration) -> Result<Value> {
+    /// Asks for one thing, and waits for it.
+    pub fn one(&self, what: Value, patience: Duration) -> Result<Value> {
         let c = self.call(what)?;
         let v = c.answers.recv_timeout(patience).context("The app did not answer in time.")?;
         match v["error"].as_str() {

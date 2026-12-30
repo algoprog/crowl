@@ -5,7 +5,7 @@ Crowler finds your own things without anybody's help. For a few things more it c
 | What it does | In Settings, under | Which service | What goes there |
 |---|---|---|---|
 | Answers your questions, and labels your things if you like | Answers | The language model of your choice: Ollama, vLLM, OpenAI, OpenRouter, or any server that speaks OpenAI's language | Your question, and the passages that may answer it. For labels, the name of each thing and the beginning of its text. Pictures too, if the model can look at them |
-| [Searches the web](#the-web) when you press ⌥↩ (Alt+Enter) | Web search | [Naget](https://naget.com), a search engine for the web | What you look for there |
+| [Searches the web](#the-web) when you press ⌥↩ (Alt+Enter) | Web search | [Naget](https://naget.com), a search engine for the web, unless you choose Google, Brave or DuckDuckGo | What you look for there |
 | [Keeps web pages about a subject](#web-pages-kept-here), to search them on this computer, also without the internet | Web search | Naget | The subject, when its pages are fetched |
 | [Shows only what answers you](#only-what-answers-you) of what was found | Answers | Naget | What you asked, and the passages that may answer it |
 | [Has the same collections on all your computers](#private-collections) | Collections | Naget | What is in them, encrypted so that Naget cannot read it |
@@ -14,13 +14,31 @@ Crowler finds your own things without anybody's help. For a few things more it c
 
 ## An account
 
-The web can be searched a few times a day without one. The rest of what Naget does needs an account there. Press **Sign in** beside its name, under Web search in Settings or wherever else it is needed: Naget's own page opens in a window, and there Crowler makes a key for itself. It keeps this key in your keychain, and nothing else of the sign-in. You can also make a key yourself at [naget.com/developer/keys](https://naget.com/developer/keys) and choose **Enter a key**. Keys are taken back on that page, too.
+Naget searches the web a few times a day without one, and Google, Brave and DuckDuckGo need none at all. The rest of what Naget does needs an account there. Press **Sign in** beside its name, under Web search in Settings or wherever else it is needed: Naget's own page opens in a window, and there Crowler makes a key for itself. It keeps this key in your keychain, and nothing else of the sign-in. You can also make a key yourself at [naget.com/developer/keys](https://naget.com/developer/keys) and choose **Enter a key**. Keys are taken back on that page, too.
 
 Under Web search you see what your account has left. Of December 2026: the context filter takes no credits, 100 web pages to keep take about 0.2 credits, and 1,000 credits are one US dollar. A search of the web takes credits as well, and some are free each day. These free ones do not count for pages to keep.
 
 ## The web
 
-Type, then press ⌥↩ (Alt+Enter). What stands in the field goes to Naget only then, never while you type, and nothing from your files and accounts goes along. Answers and AI assistants can look on the web, too; each has a switch of its own.
+Type, then press ⌥↩ (Alt+Enter). What stands in the field goes to a search service only then, never while you type, and nothing from your files and accounts goes along. Answers and AI assistants can look on the web, too; each has a switch of its own.
+
+Naget is asked unless you choose another service, in Settings under Web search:
+
+| Service | How Crowler asks it | Pages for each search |
+|---|---|---|
+| Naget | As a program does, with your account if you have one. It says the most about each page | Up to 50 |
+| Google | It reads the page that Google shows to a browser | Up to 10 |
+| Brave | It reads the page that Brave Search shows to a browser | Up to 20 |
+| DuckDuckGo | It reads DuckDuckGo's page for simple browsers | Up to 10 |
+
+For the last three Crowler opens the page with the results out of sight, and takes from it the title, the place and the few lines about each. It opens one page for each search, and only when you search, or an assistant or a script that you let. It uses no account of yours. When such a page asks about cookies, Crowler says no. What it leaves behind is forgotten when Crowler ends.
+
+Know this before you choose one of them:
+
+- **They want people there, not programs.** Each asks programs in its `robots.txt` to leave these pages alone, and [Google's terms](https://policies.google.com/terms) forbid programs to read them in spite of that. Crowler's window looks like an ordinary browser to them; only DuckDuckGo is asked under Crowler's own name first. So Crowler reads them only if you choose such a service.
+- **They may ask whether you are a person.** Then you see their page in a window of Crowler, answer there, and the search goes on by itself. Crowler never answers that for you. When an AI assistant or a script was asking, it hears that you have to do this, and none of them asks that service again for 15 minutes, or until you have answered.
+- **Their pages change.** It may then take a newer version of Crowler to read them. Until you have it, one button shows the same search in your browser.
+- **They can see which result you open.** Links of Google and Brave lead over their own site first. Crowler goes there for you when you open or copy one, and hands your browser the address of the page itself.
 
 ## Web pages kept here
 
@@ -63,7 +81,7 @@ If you copy Crowler's whole folder to a second computer and use both, delete the
 
 ```json
 {
-  "web": { "on": true, "key": "naget" },
+  "web": { "on": true, "with": "naget", "key": "naget" },
   "naget": {
     "filter": { "results": true, "answers": true, "assistants": false, "of": { "mail": false, "messages": false } },
     "topics": [{ "id": "tides", "name": "Tides", "about": ["how tides work", "tide tables"], "pages": 300 }],
@@ -73,7 +91,7 @@ If you copy Crowler's whole folder to a second computer and use both, delete the
 }
 ```
 
-`key` is the name of the key in the keychain, not the key itself. A private collection is made in Settings or as below, since its own key has to be in the keychain too. `of` says what this computer puts into it: the id of a collection, such as `papers` or `@notes`, or a folder by its path. When it is empty, this computer only takes what others put there.
+`with` is the service that searches the web: `naget`, `google`, `brave` or `duckduckgo`. `key` is the name of Naget's key in the keychain, not the key itself. A private collection is made in Settings or as below, since its own key has to be in the keychain too. `of` says what this computer puts into it: the id of a collection, such as `papers` or `@notes`, or a folder by its path. When it is empty, this computer only takes what others put there.
 
 ## For other programs
 

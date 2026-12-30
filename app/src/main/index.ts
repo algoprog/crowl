@@ -10,6 +10,7 @@ import { Engine } from './engine'
 import { host } from './host'
 import { QUIET, atLogin, byHand, program } from './login'
 import { act, copyPicture, drag, open, openAddress } from './open'
+import { type Near, leads, results } from './results'
 import { serve } from './pages'
 import { state } from './state'
 import { STILL, handOver, opens } from './update'
@@ -80,7 +81,7 @@ async function start(): Promise<void> {
     if (t.what === 'update') { update = t.value; paint() }
     tell(t)
   })
-  host(engine, (...a) => accounts.read(...a))
+  host(engine, (...a) => accounts.read(...a), o => results(o, near()))
   around()
   begin()
   // from here on this version is up, and stays
@@ -233,6 +234,16 @@ async function choose(how: Electron.OpenDialogOptions): Promise<string[]> {
   return (w ? await dialog.showOpenDialog(w, how) : await dialog.showOpenDialog(how)).filePaths
 }
 
+/** What the user has open when a search service has a question for them. The search makes room for it, and comes back after. */
+function near(): Near {
+  let left = false
+  return {
+    open: () => search.win.isVisible() || settingsWindow()?.isVisible() === true,
+    away: () => { left = search.win.isVisible(); search.hide() },
+    back: () => { if (left) search.show(false, true) },
+  }
+}
+
 /** What the windows may ask. */
 function answer(): void {
   const mine = (e: Electron.IpcMainInvokeEvent) => e.senderFrame?.url.startsWith('crowler://app/') === true
@@ -240,8 +251,9 @@ function answer(): void {
     hide: () => search.hide(),
     size: as => search.size(as),
     open: (id, how, words) => open(engine, search, id, how, words),
-    openAddress: async url => { const wrong = await openAddress(url); if (!wrong) search.hide() },
+    openAddress: async url => { const wrong = await openAddress(await leads(url)); if (!wrong) search.hide() },
     copy: text => clipboard.writeText(text),
+    copyAddress: async url => clipboard.writeText(await leads(url)),
     copyPicture: (id, chunk) => copyPicture(engine, id, chunk),
     act: (id, n, _words) => act(engine, search, config, id, n),
     drag: id => drag(engine, search, id),

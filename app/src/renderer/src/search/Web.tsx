@@ -2,13 +2,14 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import type { WebPage, WebSeen } from '@shared/types'
 import { app, arrived, config, post, set, webOf, wrong } from '../lib/app'
 import { day, keyOf, keys, many, tidy, when } from '../lib/say'
+import { SEARCHERS, searcher } from '../lib/searchers'
 import { Eyes, Glyph } from '../parts/glyphs'
 import type { Time } from './find'
 import { Paragraphs } from './Preview'
 
 /** The words that were looked for, and what came back. */
-interface Seen { of: string; pages: WebPage[]; took: number; /** Why these are only pages that are kept here. */ note: string; busy: boolean; error: string }
-const NONE: Seen = { of: '', pages: [], took: 0, note: '', busy: false, error: '' }
+interface Seen { of: string; /** Who was asked. */ by: ReturnType<typeof searcher>; pages: WebPage[]; took: number; /** Why these are only pages that are kept here, or none. */ note: string; /** Where a browser shows it, when Crowler could not read it there. */ open: string; busy: boolean; error: string }
+const NONE: Seen = { of: '', by: SEARCHERS.naget, pages: [], took: 0, note: '', open: '', busy: false, error: '' }
 
 /** Searches the web when it is told to: nothing is sent while the user types. */
 export function useWeb() {
@@ -19,12 +20,12 @@ export function useWeb() {
     const of = text.trim()
     clear()
     if (!of || !webOf(config.now).any) return
-    const mine = stop.current = new AbortController()
-    setSeen({ ...NONE, of, busy: true })
+    const mine = stop.current = new AbortController(), by = searcher(config.now)
+    setSeen({ ...NONE, of, by, busy: true })
     try {
-      const { pages, took, note } = await post<WebSeen>('/v1/web', { text: of, after: time?.after ?? null, before: time?.before ?? null }, mine.signal)
-      setSeen({ ...NONE, of, pages, took, note })
-    } catch (e) { if (!mine.signal.aborted) setSeen({ ...NONE, of, error: wrong(e) }) }
+      const { pages, took, note, open = '' } = await post<WebSeen>('/v1/web', { text: of, after: time?.after ?? null, before: time?.before ?? null, person: true }, mine.signal)
+      setSeen({ ...NONE, of, by, pages, took, note, open, error: open && !pages.length ? note : '' })
+    } catch (e) { if (!mine.signal.aborted) setSeen({ ...NONE, of, by, error: wrong(e) }) }
   }, [clear])
   const move = (by: number) => setAt(n => Math.max(0, Math.min(seen.pages.length - 1, n + by)))
   return { ...seen, at, page: seen.pages[at] ?? null, look, move, pick: setAt, clear }
@@ -39,13 +40,14 @@ export function WebView({ web, text, look, children }: { web: ReturnType<typeof 
   useEffect(() => { list.current?.querySelector('.row.on')?.scrollIntoView({ block: 'nearest' }) }, [web.at, web.pages])
   if (!c || !any) return <Off go={look} />
   if (web.busy) return <div className="blank"><p className="wait"><Eyes size={26} />{out ? 'Looking on the web' : 'Looking'}<span className="dots" /></p></div>
+  const browser = (how: string) => web.open && <button type="button" className={how} onClick={() => void app.openAddress(web.open)}>Open {web.by.name} in your browser</button>
   if (web.error) {
     return (
       <div className="blank">
         <Eyes size={64} />
         <h3>The web could not be searched</h3>
         <p>{web.error}</p>
-        <div className="row2"><button type="button" className="btn p" onClick={look}>Try again</button><button type="button" className="btn" onClick={() => void app.settings('web')}>Settings</button></div>
+        <div className="row2"><button type="button" className="btn p" onClick={look}>Try again</button>{browser('btn')}<button type="button" className="btn" onClick={() => void app.settings('web')}>Settings</button></div>
       </div>
     )
   }
@@ -61,7 +63,7 @@ export function WebView({ web, text, look, children }: { web: ReturnType<typeof 
   return (
     <div className={`cols ${c.look.preview ? '' : 'alone'}`}>
       <div className="left">
-        {web.note && <p className="only"><Glyph of="warn" size={15} /><span>Only pages kept on this computer. {web.note}</span></p>}
+        {web.note && <p className="only"><Glyph of="warn" size={15} /><span>Only pages kept on this computer. {web.note} {browser('link')}</span></p>}
         <div className="list" role="listbox" id="results" aria-label="Pages of the web" ref={list}>
           {web.pages.map((p, n) => (
             <div key={p.url} id={`r${n}`} role="option" aria-selected={n === web.at} className={`row ${n === web.at ? 'on' : ''}`} onClick={() => web.pick(n)} onDoubleClick={() => void app.openAddress(p.url)}>
@@ -94,7 +96,7 @@ export function Page({ p, words, small, children }: { p: WebPage; words: string[
       </div>
       {!small && (
         <dl className="meta">
-          <dt>Where</dt><dd title={p.url}>{p.url.replace(/^https?:\/\/(www\.)?|\/$/g, '')}</dd>
+          <dt>Where</dt><dd title={p.shown ?? p.url}>{p.shown ?? p.url.replace(/^https?:\/\/(www\.)?|\/$/g, '')}</dd>
           {p.date && <><dt>Published</dt><dd>{day(time(p.date))}</dd></>}
           {p.item !== undefined && <><dt>Kept</dt><dd>On this computer</dd></>}
         </dl>
@@ -106,20 +108,21 @@ export function Page({ p, words, small, children }: { p: WebPage; words: string[
 
 /** Before the first search: what it means, and the user's word. */
 function Off({ go }: { go: () => void }) {
+  const { who } = webOf(config.use()), naget = who === SEARCHERS.naget
   const on = async () => { await set({ web: { on: true } }); await arrived(); go() }
   return (
     <div className="blank">
       <Eyes size={64} />
       <h3>Crowler can search the web, too</h3>
-      <p>It asks Naget, a search engine for the web. What you look for then goes to naget.com, but only when you press {keys(keyOf('web'))} or {keys('Enter')} here, never while you type. Nothing from your files and accounts goes along.</p>
-      <p>With an account there, you can also keep pages about your subjects on this computer, and search those without the internet.</p>
+      <p>It asks {who.name}{naget && ', a search engine for the web'}. What you look for then goes to {who.host}, but only when you press {keys(keyOf('web'))} or {keys('Enter')} here, never while you type. Nothing from your files and accounts goes along.</p>
+      <p>{naget ? 'With an account there, you can also keep pages about your subjects on this computer, and search those without the internet. If you would rather ask Google, Brave or DuckDuckGo, choose that in the settings.' : `Crowler reads the page that ${who.name} shows to a browser. It may ask there whether you are a person, and you then answer that.`}</p>
       <div className="row2"><button type="button" className="btn p" onClick={() => void on()}><Glyph of="web" size={16} />Switch on web search</button><button type="button" className="btn" onClick={() => void app.settings('web')}>Settings</button></div>
     </div>
   )
 }
 
 /** For the line at the bottom. */
-export function pagesIn(web: { pages: WebPage[]; took: number }): string {
+export function pagesIn(web: Pick<Seen, 'pages' | 'took' | 'by'>): string {
   const here = web.pages.filter(p => p.item !== undefined).length, out = web.pages.length - here
-  return [here && `${many(here, 'page')} kept here`, out && `${many(out, 'page')} from naget.com${web.took >= 100 ? ` in ${(web.took / 1000).toFixed(1)} s` : ''}`].filter(Boolean).join(', ')
+  return [here && `${many(here, 'page')} kept here`, out && `${many(out, 'page')} from ${web.by.host}${web.took >= 100 ? ` in ${(web.took / 1000).toFixed(1)} s` : ''}`].filter(Boolean).join(', ')
 }

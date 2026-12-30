@@ -334,7 +334,7 @@ fn shown(ev: &Evidence) -> Page {
         before = Some(p);
     }
     let date = i.created.and_then(|t| Timestamp::from_millisecond(t).ok()).map(|t| t.to_zoned(TimeZone::UTC).date().to_string());
-    Page { title: i.title.clone(), url: i.open.clone(), site: i.place.clone(), text: web::clean(&text, web::MOST), date, item: Some(i.id) }
+    Page { title: i.title.clone(), url: i.open.clone(), shown: None, site: i.place.clone(), text: web::clean(&text, web::MOST), date, item: Some(i.id) }
 }
 
 #[cfg(test)]

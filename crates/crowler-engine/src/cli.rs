@@ -22,8 +22,9 @@ const HELP: &str = "Crowler finds what is on this computer and in your accounts.
   crowler similar FILE        things like a file, wherever it lies, or like a result by its number (the same can be added)
   crowler grep PATTERN        lines in files, as ripgrep finds them, but sooner (`crowler grep --help`)
   crowler ask QUESTION...     answer a question from your own things (add --web to look on the web as well)
-  crowler web WORDS...        find pages on the web with Naget (add --json, --limit N). What you look for goes to
-                              naget.com, so it is off until you allow it: crowler set web.on true
+  crowler web WORDS...        find pages on the web with Naget (add --json, --limit N). What you look for goes there, so
+                              it is off until you allow it: crowler set web.on true. To ask Google, Brave or DuckDuckGo
+                              instead: crowler set web.with duckduckgo
   crowler show NUMBER         the text of a result
   crowler status              what is kept, and what is being read
   crowler sources             what can be read, and what is switched on
@@ -374,12 +375,17 @@ fn pages(v: &Value) {
     let colour = std::io::stdout().is_terminal();
     let paint = |s: &str, code: &str| if colour { format!("\x1b[{code}m{s}\x1b[0m") } else { s.to_string() };
     let all = v["pages"].as_array().cloned().unwrap_or_default();
-    if all.is_empty() {
+    if let Some(note) = v["note"].as_str().filter(|n| !n.is_empty()) {
+        eprintln!("{note}");
+    }
+    if let Some(at) = v["open"].as_str() {
+        println!("In the browser: {at}");
+    } else if all.is_empty() {
         println!("Nothing found.");
     }
     for p in &all {
         let said = |k: &str| p[k].as_str().unwrap_or("");
-        println!("{}\n    {}", paint(said("title"), "1"), paint(&[said("url"), said("date")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "), "2"));
+        println!("{}\n    {}", paint(said("title"), "1"), paint(&[said("shown"), said("url"), said("date")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "), "2"));
         let text = plain(said("text")).replace("**", "");
         let words: Vec<&str> = text.split_whitespace().collect();
         println!("    {}{}", words[..words.len().min(40)].join(" "), if words.len() > 40 { " …" } else { "" });

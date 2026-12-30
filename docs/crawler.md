@@ -51,7 +51,7 @@ After a change Crowler comes back in half the time, down to one hour. When nothi
 
 ## Being a good guest
 
-Crowler says who it is, minds `robots.txt`, `noindex` and `nofollow`, keeps the pause a website asks for, and backs off when a website says it is busy. If that means waiting longer than a minute, it stops, tells you until when, and goes on later. It does not disguise itself or get round blocks. A website that does not want to be read is left alone, and its status says so.
+Crowler says who it is, minds `robots.txt`, `noindex` and `nofollow`, keeps the pause a website asks for, and backs off when a website says it is busy. If that means waiting longer than a minute, it stops, tells you until when, and goes on later. It does not disguise itself or get round blocks. A website that does not want to be read is left alone, and its status says so. (This is about the websites you name. [Looking for something with Google, Brave or DuckDuckGo](services.md#the-web) opens their page as your browser would.)
 
 A public website can never lead Crowler to addresses inside your own computer or network. Such an address is read only if you typed it yourself.
 
