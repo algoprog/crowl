@@ -2,7 +2,7 @@
 
 Each version of Crowler, newest first. A release takes its notes from the first part.
 
-## 0.5.0 · not out yet
+## 0.5.0 · 30 December 2026
 
 Mail, messages, documents and pictures are collections by themselves, web pages keep their stars and prices, and a collection can be the same on all your computers.
 
