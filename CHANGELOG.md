@@ -2,7 +2,7 @@
 
 Each version of Crowler, newest first. A release takes its notes from the first part.
 
-## 0.5.0 · 30 December 2026
+## 0.5.1 · 30 December 2026
 
 Mail, messages, documents and pictures are collections by themselves, web pages keep their stars and prices, and a collection can be the same on all your computers.
 
@@ -15,10 +15,15 @@ Mail, messages, documents and pictures are collections by themselves, web pages 
 - **New colours:** warm black and gold in the dark, and paper in the light.
 - **For AI assistants:** they can look in one kind of thing or one place alone, such as your notes or one album.
 - **Ask about one thing in any words.** "Summarize this" or "What is this about?" is answered from the document, mail or picture you ask about, where Crowler used to say that it found nothing.
+- **The first start on a Mac** opens Crowler's window at once. Until now macOS first asked about your Desktop, Documents and Downloads, and nothing else came until you answered. It asks now once you have chosen what to search.
 - **Mended:** what an app writes at the very moment that Crowler reads it is found the next time. On Windows, folders on other computers and those written with / are found by their paths.
 - After this update Crowler reads your websites once more, for what their pages say about themselves.
 
 [Which file is for your computer](https://github.com/algoprog/crowler#get-it). The Mac app is signed, and Apple has checked it. The Windows installer is not signed, so Windows warns of it the first time: choose "More info", then "Run anyway".
+
+## 0.5.0 · 30 December 2026
+
+The same as 0.5.1, except for the first start on a Mac, which is why 0.5.1 followed on the same day.
 
 ## 0.4.0 · 28 December 2026
 

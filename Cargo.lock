@@ -804,7 +804,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "crowler-apps"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -833,7 +833,7 @@ dependencies = [
 
 [[package]]
 name = "crowler-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "fs4 1.1.1",
@@ -858,7 +858,7 @@ dependencies = [
 
 [[package]]
 name = "crowler-crawl"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "chardetng",
@@ -883,7 +883,7 @@ dependencies = [
 
 [[package]]
 name = "crowler-embed"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "fast_image_resize",
@@ -897,7 +897,7 @@ dependencies = [
 
 [[package]]
 name = "crowler-engine"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -937,7 +937,7 @@ dependencies = [
 
 [[package]]
 name = "crowler-files"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "block2",
@@ -985,7 +985,7 @@ dependencies = [
 
 [[package]]
 name = "crowler-grep"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "crowler-core",
@@ -1010,7 +1010,7 @@ dependencies = [
 
 [[package]]
 name = "crowler-page"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
  "crowler-core",
