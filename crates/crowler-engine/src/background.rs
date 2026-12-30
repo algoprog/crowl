@@ -230,6 +230,7 @@ pub fn pictures(e: Arc<Engine>) {
 fn words_in_pictures(e: &Engine, ix: &Index) -> anyhow::Result<usize> {
     let c = ix.config();
     note_whose(ix)?;
+    ix.store.read_again(now())?;
     let todo = ix.store.to_read(TO_READ)?;
     if todo.is_empty() {
         return Ok(0);
@@ -238,7 +239,9 @@ fn words_in_pictures(e: &Engine, ix: &Index) -> anyhow::Result<usize> {
     let wanted = |src: u16, set: u16| ix.config_for(sources.iter().find(|s| s.0 == src).map_or("", |s| &s.1), set).indexing.read_pictures;
     let (some, others): (Vec<_>, Vec<_>) = todo.iter().partition(|(_, src, set, _)| wanted(*src, *set));
     let words = crowler_files::words_of(&some.iter().map(|t| &t.3).collect::<Vec<_>>(), &ix.kept(), &c.indexing.speed, &e.tools);
-    ix.pictures_read(&some.iter().map(|t| t.0).zip(words.into_iter().map(Some)).chain(others.iter().map(|t| (t.0, None))).collect::<Vec<_>>())?;
+    let (read, not): (Vec<_>, Vec<_>) = some.iter().map(|t| t.0).zip(words).partition(|(_, words)| words.is_some());
+    ix.store.read_later(&not.iter().map(|n| n.0).collect::<Vec<_>>(), now())?;
+    ix.pictures_read(&read.into_iter().chain(others.iter().map(|t| (t.0, None))).collect::<Vec<_>>())?;
     Ok(todo.len())
 }
 /// Notes whose pictures are read. Those that come in from then on wait for that, and are learned once, with their words.

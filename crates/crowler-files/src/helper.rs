@@ -437,7 +437,7 @@ impl Told {
                 Piece::Picture(media, place, words, page) => Part::Picture { media, place, words, page },
             })
             .collect();
-        Read { kind: self.kind, mime: self.mime, title: self.title, author: self.author, people: self.people, created: self.created, parts, extra: self.extra, keep, warning: self.warning, scans: self.scans, more: None }
+        Read { kind: self.kind, mime: self.mime, title: self.title, author: self.author, people: self.people, created: self.created, parts, extra: self.extra, keep, warning: self.warning, scans: self.scans, more: None, unread: false }
     }
 }
 

@@ -78,6 +78,7 @@ CREATE INDEX IF NOT EXISTS chunks_media ON chunks (item) WHERE media IS NOT NULL
 CREATE INDEX IF NOT EXISTS chunks_kept ON chunks (media) WHERE media >= 'kept:' AND media < 'kept;';
 CREATE TABLE IF NOT EXISTS to_words (item INTEGER PRIMARY KEY, n INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS to_read (chunk INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS read_later (chunk INTEGER PRIMARY KEY, tries INTEGER NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sources (
   id INTEGER PRIMARY KEY,
   name TEXT NOT NULL UNIQUE,
@@ -162,6 +163,9 @@ const TO_WORDS: &str = "INSERT INTO to_words (item) VALUES (?1) ON CONFLICT DO U
 const READ: u8 = 2;
 /// Whose pictures are read for the words in them, as it was the last time (`kv`).
 const READS: &str = "reads pictures";
+/// A picture that could not be read is tried again after so long each time: what it is on may be there by then, or the
+/// computer have more room. After the last time it is left.
+const LATER: [Millis; 3] = [10 * 60_000, 86_400_000, 7 * 86_400_000];
 /// The form of the tables, kept with them.
 const FORM: i32 = 3;
 
@@ -1067,7 +1071,7 @@ impl Store {
             return Ok(());
         }
         self.writing(|t| {
-            t.execute("DELETE FROM to_read", [])?;
+            t.execute_batch("DELETE FROM to_read; DELETE FROM read_later;")?;
             if !whose.is_empty() {
                 t.execute("INSERT INTO to_read SELECT c.id FROM chunks c CROSS JOIN items i ON i.id = c.item WHERE c.media IS NOT NULL AND c.page < 2 AND i.src IS NOT ?1", [own])?;
             }
@@ -1096,6 +1100,7 @@ impl Store {
             for (c, words) in all {
                 let c = *c as i64;
                 t.prepare_cached("DELETE FROM to_read WHERE chunk = ?1")?.execute([c])?;
+                t.prepare_cached("DELETE FROM read_later WHERE chunk = ?1")?.execute([c])?;
                 let Some(words) = words else { continue };
                 let old = t.prepare_cached("SELECT item, text, state FROM chunks WHERE id = ?1 AND page < 2")?.query_row([c], |r| Ok((r.get::<_, u32>(0)?, texts.read(r.get_ref(1)?.as_blob()?).unwrap_or_default(), r.get::<_, i64>(2)?))).optional()?;
                 let Some((item, text, state)) = old else { continue };
@@ -1112,6 +1117,33 @@ impl Store {
                 }
             }
             Ok(without)
+        })
+    }
+    /// These could not be read now. Until their time comes again (`LATER`) they are like pictures that nobody reads: learned
+    /// by what they show, and found by what was known of them.
+    pub fn read_later(&self, chunks: &[u64], now: Millis) -> Result<()> {
+        self.writing(|t| {
+            for c in chunks.iter().map(|c| *c as i64) {
+                t.prepare_cached("DELETE FROM to_read WHERE chunk = ?1")?.execute([c])?;
+                let tries: u32 = t.prepare_cached("SELECT tries FROM read_later WHERE chunk = ?1")?.query_row([c], |r| r.get(0)).optional()?.unwrap_or(0);
+                match LATER.get(tries as usize) {
+                    Some(wait) => t.prepare_cached("INSERT OR REPLACE INTO read_later VALUES (?1, ?2, ?3)")?.execute(params![c, tries + 1, now + wait])?,
+                    None => t.prepare_cached("DELETE FROM read_later WHERE chunk = ?1")?.execute([c])?,
+                };
+            }
+            Ok(())
+        })
+    }
+    /// Those whose time has come wait to be read again.
+    pub fn read_again(&self, now: Millis) -> Result<()> {
+        if !self.reading(|c| Ok(c.prepare_cached("SELECT EXISTS (SELECT 1 FROM read_later WHERE at <= ?1)")?.query_row([now], |r| r.get(0))?))? {
+            return Ok(());
+        }
+        self.writing(|t| {
+            t.execute("DELETE FROM read_later WHERE NOT EXISTS (SELECT 1 FROM chunks c WHERE c.id = chunk)", [])?;
+            t.execute("INSERT OR IGNORE INTO to_read SELECT chunk FROM read_later WHERE at <= ?1", [now])?;
+            t.execute("UPDATE read_later SET at = ?2 WHERE at <= ?1", [now, Millis::MAX])?;
+            Ok(())
         })
     }
     /// These wait for a vector (again).
@@ -1465,6 +1497,56 @@ mod tests {
         s.read_pictures("", Some(files)).unwrap();
         put(&s, mail, with("g", "", false));
         assert_eq!((s.unread().unwrap(), s.to_embed(9, Some(true)).unwrap().len()), (0, 6));
+    }
+
+    #[test]
+    fn a_picture_that_could_not_be_read_is_tried_again() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(&d.path().join("a.db")).unwrap();
+        let mail = s.source("mail").unwrap();
+        s.read_pictures("everybody's", None).unwrap();
+        let with = |ext: &str| {
+            let media = Media::Kept(format!("{ext}.webp"));
+            Found { to_read: vec![media.code()], parts: vec![Part::Picture { media, place: String::new(), words: String::new(), page: false }], ..Found::new(Kind::Mail, ext, "Hello") }
+        };
+        let [a, b, c] = ["a", "b", "c"].map(|ext| put(&s, mail, with(ext)).id);
+        let [pa, pb, pc] = [a, b, c].map(|i| s.chunks_of(i, 0, 1).unwrap()[0].id);
+        let queue = |now| {
+            s.read_again(now).unwrap();
+            s.to_read(9).unwrap().iter().map(|t| t.0).collect::<Vec<_>>()
+        };
+        assert_eq!(queue(0), [pc, pb, pa]);
+        // it holds up nothing: neither those behind it, nor being learned by what it shows
+        s.read_later(&[pa, pc], 0).unwrap();
+        assert_eq!((queue(LATER[0] - 1), s.unread().unwrap()), (vec![pb], 1));
+        assert_eq!(s.to_embed(9, Some(true)).unwrap().iter().map(|t| t.chunk.id).collect::<Vec<_>>(), [pc, pa]);
+        s.embedded(&[pa], true).unwrap();
+        s.pictures_read(&[(pb, Some(String::new()))]).unwrap();
+        assert_eq!(queue(LATER[0]), [pc, pa]);
+        // read at last, it is found by its words, and learned again with them
+        assert_eq!(s.pictures_read(&[(pa, Some("Rent is due.".into()))]).unwrap(), [pa]);
+        assert_eq!((s.chunks_of(a, 0, 1).unwrap()[0].text.as_str(), queue(LATER[0])), ("Rent is due.", vec![pc]));
+        // the other never can be: each time it waits longer, over a new start too, and then it is left
+        let mut at = LATER[0];
+        for wait in &LATER[1..] {
+            s.read_later(&[pc], at).unwrap();
+            let again = Store::open(&d.path().join("a.db")).unwrap();
+            again.read_again(at + wait - 1).unwrap();
+            assert!(again.to_read(9).unwrap().is_empty());
+            at += wait;
+            assert_eq!(queue(at), [pc]);
+        }
+        s.read_later(&[pc], at).unwrap();
+        assert_eq!(queue(Millis::MAX - 1), [0; 0]);
+        // it does not count as read: with other settings it has its turn like all that nobody has read
+        s.read_pictures("not mail's", None).unwrap();
+        assert_eq!(queue(at), [pc]);
+        s.read_later(&[pc], at).unwrap();
+        assert_eq!(queue(at + LATER[0]), [pc]);
+        // one that is gone meanwhile is not looked for
+        s.read_later(&[pc], at).unwrap();
+        s.remove(&[c]).unwrap();
+        assert_eq!((queue(at + LATER[2]), s.unread().unwrap()), (vec![], 0));
     }
 
     #[test]

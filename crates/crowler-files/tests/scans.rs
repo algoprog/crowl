@@ -3,11 +3,12 @@
 mod make;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crowler_core::config::{AppSource, Files, Indexing};
 use crowler_core::source::{Done, Reader, Sink, Tray};
 use crowler_core::{Found, Kind, Media, Millis, Part};
-use crowler_files::{FilesReader, Read, has_pages, look, marks, read_file, words_of};
+use crowler_files::{FilesReader, Read, Tools, has_pages, look, marks, read_file, words_of};
 use image::RgbImage;
 use make::*;
 
@@ -82,8 +83,38 @@ fn pictures_of_messages_and_notes_say_what_is_in_them() {
     std::fs::write(d.path().join("3-of-a-chat.jpg"), jpeg(&sheet(6).unwrap())).unwrap();
     std::fs::write(d.path().join("3-a-view.jpg"), jpeg(&photo(400, 300))).unwrap();
     let all = [Media::File(f.to_string_lossy().into()), Media::Kept("3-of-a-chat.jpg".into()), Media::Kept("3-a-view.jpg".into()), Media::Kept("3-gone.jpg".into()), Media::Kept("../../etc/passwd".into())];
-    let said = words_of(&all.iter().collect::<Vec<_>>(), d.path(), "fast", &tools());
-    assert!(said.len() == 5 && said[0].contains(&own(5)) && said[1].contains(&own(6)) && said[2..].iter().all(String::is_empty), "{said:?}");
+    let all: Vec<&Media> = all.iter().collect();
+    let said = words_of(&all, d.path(), "fast", &tools());
+    let has = |i: usize, n: usize| said[i].as_ref().is_some_and(|s| s.contains(&own(n)));
+    assert!(said.len() == 5 && has(0, 5) && has(1, 6), "{said:?}");
+    // one without words is another thing than one that could not be read
+    assert_eq!(said[2..], [Some(String::new()), None, None]);
+    // as when the program that reads them cannot be started, or ends at once
+    for program in ["/nowhere/at/all", "/usr/bin/false"] {
+        let broken = Tools::new(pdfium(), Some(vec![program.into()]));
+        assert_eq!(words_of(&all[..3], d.path(), "fast", &broken), [None, None, None], "{program}");
+    }
+}
+
+#[test]
+fn a_picture_that_could_not_be_read_gets_a_second_time() {
+    let Some(one) = sheet(5).filter(|_| reads()) else { return };
+    let (d, f) = on_disk("notice.png", &png(&one));
+    let c = Files { folders: vec![d.path().to_string_lossy().into()], apps: false, ..Default::default() };
+    let whole = FilesReader::new(c.clone(), Indexing::default(), tools());
+    // as when the program that reads them cannot be started
+    let broken = FilesReader::new(c, Indexing::default(), Arc::new(Tools::new(pdfium(), Some(vec!["/nowhere/at/all".into()]))));
+    let mut t = Tray::new();
+    // whether it was read, and says what is in it from then on
+    let mut look_over = |by: &FilesReader| {
+        assert_eq!(t.read(by, &AppSource::default()).unwrap(), Done::Whole);
+        let ext = t.items.keys().find(|k| k.ends_with("notice.png")).unwrap();
+        (!t.same.contains(ext), t.text(ext).contains("dues of the year"))
+    };
+    assert_eq!([look_over(&broken), look_over(&whole), look_over(&whole)], [(true, false), (true, true), (false, true)]);
+    // one that never can be read is not tried each time
+    std::fs::write(&f, png(&sheet(6).unwrap())).unwrap();
+    assert_eq!([look_over(&broken), look_over(&broken), look_over(&broken)], [(true, false), (true, false), (false, false)]);
 }
 
 #[test]

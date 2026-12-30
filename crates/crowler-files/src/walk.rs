@@ -145,6 +145,8 @@ struct Seen {
     /// So many scanned pages of it are in the index already, when it was not read to its end; `ALL` when it is there as
     /// it was before it changed. None: it is new.
     has: Option<u32>,
+    /// It did not change, and is only read once more.
+    twice: bool,
 }
 
 const ALL: u32 = u32::MAX;
@@ -154,7 +156,7 @@ impl Seen {
         self.dir.join(&self.name)
     }
     fn new(dir: Arc<Path>, name: OsString, m: &Metadata, folder: bool, how: Arc<How>) -> Seen {
-        Seen { dir, name, folder, away: away(m), size: if folder { 0 } else { m.len() }, modified: m.modified().ok().and_then(millis), made: m.created().ok().and_then(millis).filter(|t| *t > 0), how, has: None }
+        Seen { dir, name, folder, away: away(m), size: if folder { 0 } else { m.len() }, modified: m.modified().ok().and_then(millis), made: m.created().ok().and_then(millis).filter(|t| *t > 0), how, has: None, twice: false }
     }
 }
 
@@ -606,19 +608,21 @@ impl FilesReader {
             out.same_in(&ext, &s.how.collections);
             return false;
         }
+        s.twice = was.as_ref().and_then(|w| w.strip_prefix(&now)) == Some(AGAIN);
         s.has = was.map(|w| w.strip_prefix(&now).and_then(|w| w.strip_prefix(SO_FAR)?.parse().ok()).unwrap_or(ALL));
         true
     }
 
-    /// What was read of a file, put together with what its folder says of it.
-    fn with(&self, mut f: Found, mut r: Read) -> (Found, Option<Read>) {
+    /// What was read of a file, put together with what its folder says of it. `twice`: it was read once more.
+    fn with(&self, mut f: Found, mut r: Read, twice: bool) -> (Found, Option<Read>) {
         f.kind = r.kind.or(f.kind);
         f.mime = std::mem::take(&mut r.mime);
         f.author = std::mem::take(&mut r.author);
         f.people = std::mem::take(&mut r.people);
         f.created = r.created.or(f.created);
         f.extra.append(&mut r.extra);
-        if r.warning == Some(Trouble::NoPdf.to_string()) {
+        // (a picture gets a second time, not one after the other: it may upset what reads it)
+        if r.warning == Some(Trouble::NoPdf.to_string()) || r.unread && !twice {
             f.version.push_str(AGAIN);
         }
         if let Some(n) = r.more {
@@ -638,9 +642,9 @@ impl FilesReader {
         if !self.read_whole(s) {
             return (f, None);
         }
-        let so_far = |r: Read| if r.more > s.has { early(self.with(f.clone(), r)) };
+        let so_far = |r: Read| if r.more > s.has { early(self.with(f.clone(), r, s.twice)) };
         match read_going(&s.path(), &self.tools, &s.how.ix, &Going { stop: &|| stop.load(Ordering::Relaxed), later, so_far: Some(&so_far) }) {
-            Ok(r) => self.with(f, r),
+            Ok(r) => self.with(f, r, s.twice),
             Err(e) => {
                 let why = match e.downcast_ref::<std::io::Error>().map(|e| e.kind()) {
                     // gone since the walk saw it

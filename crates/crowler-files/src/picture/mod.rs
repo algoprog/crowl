@@ -76,6 +76,8 @@ pub(crate) struct Seen {
     pub lines: Vec<Line>,
     pub size: (u32, u32),
     pub page: bool,
+    /// The reader failed: there may be more to read in it.
+    pub failed: bool,
 }
 
 /// What a picture says of itself.
@@ -179,7 +181,10 @@ pub(crate) fn said_in(src: &Src, of: Of, parts: &[[f32; 4]], pace: &str, tools: 
 }
 
 pub(crate) fn said_here(img: &RgbImage, parts: &[[f32; 4]], tools: &Tools) -> Res<Vec<Seen>> {
-    let read = |img: &RgbImage| Seen { lines: if img.width().min(img.height()) < 12 { vec![] } else { words_here(img, tools).unwrap_or_default() }, size: img.dimensions(), page: looks_like_page(img) };
+    let read = |img: &RgbImage| {
+        let lines = if img.width().min(img.height()) < 12 { Ok(vec![]) } else { words_here(img, tools) };
+        Seen { failed: lines.is_err(), lines: lines.unwrap_or_default(), size: img.dimensions(), page: looks_like_page(img) }
+    };
     if parts.is_empty() {
         return Ok(vec![read(img)]);
     }
@@ -194,21 +199,22 @@ pub(crate) fn said_here(img: &RgbImage, parts: &[[f32; 4]], tools: &Tools) -> Re
 const SAYS: usize = 4000;
 
 /// The words in pictures that are no files of the user's, such as those in messages, as many of them read at the same
-/// time as fits this pace. Nothing for one that has none, or cannot be opened.
-pub fn words_of(all: &[&Media], kept_dir: &Path, pace: &str, tools: &Tools) -> Vec<String> {
+/// time as fits this pace: nothing for one that has none. None: it could not be read. It may be another time, when what
+/// it is on is there, all of it has come in, or the computer has more room.
+pub fn words_of(all: &[&Media], kept_dir: &Path, pace: &str, tools: &Tools) -> Vec<Option<String>> {
     let one = |m: &&Media| -> Res<String> {
         let src = match m {
             Media::File(p) => Src::file(p.as_ref())?,
             Media::Kept(name) => Src::file(&kept(kept_dir, name)?)?,
             _ => return Ok(String::new()),
         };
-        let seen = said_in(&src, Of::Picture, &[], pace, tools)?.pop().context("no picture")?;
+        let seen = said_in(&src, Of::Picture, &[], pace, tools)?.pop().filter(|s| !s.failed).context("the words in the picture could not be read")?;
         let sheet = seen.page;
         let said = crowler_core::md::plain(&crate::read::text_of(seen, sheet, SAYS));
         // a letter or two are a sign on a wall, or none at all
         Ok(if said.chars().filter(|c| c.is_alphanumeric()).count() < 3 { String::new() } else { crate::read::shortened(&said, SAYS) })
     };
-    crate::read::side_by_side(all, tools.pictures_at_once(pace), |m| catch_unwind(AssertUnwindSafe(|| one(m))).ok().and_then(Result::ok).unwrap_or_default())
+    crate::read::side_by_side(all, tools.pictures_at_once(pace), |m| catch_unwind(AssertUnwindSafe(|| one(m))).ok()?.ok())
 }
 
 /// Where Crowler's own reader of words is, when it is the one to use. It knows Latin letters and simplified Chinese ones.

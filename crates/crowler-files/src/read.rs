@@ -43,6 +43,8 @@ pub struct Read {
     pub(crate) scans: Vec<(u32, Vec<[f32; 4]>)>,
     /// Some are still to be read; so many are.
     pub(crate) more: Option<u32>,
+    /// It is a picture that could not be opened, or the words in it could not be read.
+    pub(crate) unread: bool,
 }
 
 /// How a file is read when others wait too.
@@ -421,9 +423,11 @@ fn words_of_pictures(src: &Src, r: &mut Read, cx: &Ctx, going: &Going) {
     };
     if r.kind == Some(Kind::Image) {
         if !matches!(r.parts.first(), Some(Part::Picture { .. })) {
+            r.unread = r.warning.is_some();
             return;
         }
         let read = if cx.ix.read_pictures { seen(src, Of::Picture, &[]).and_then(|mut s| s.pop()) } else { None };
+        r.unread = cx.ix.read_pictures && read.as_ref().is_none_or(|s| s.failed);
         // one whose words cannot be read is still looked at
         let read = read.or_else(|| picture::open(src, picture::FINE, &cx.ix.speed, cx.tools).ok().map(|i| Seen { page: picture::looks_like_page(&i), ..Default::default() }));
         let Some(read) = read else {
