@@ -280,6 +280,12 @@ impl Engine {
         }
         e.set_meaning();
         e.plan();
+        // before the first come in: else some are learned without the words in them, and then once more with these
+        if e.ix.items() == 0
+            && let Err(err) = crate::background::note_whose(&e.ix)
+        {
+            tracing::warn!("whose pictures are to be read is not noted yet: {err:#}");
+        }
         let run = |name: &str, f: fn(Arc<Engine>)| -> Result<()> {
             let e = e.clone();
             // a fault ends what it was at, not its work for good
@@ -799,8 +805,9 @@ impl Engine {
 
     pub fn status(&self) -> Result<Value> {
         let c = self.ix.config();
-        // counted before what waits: one that comes in between is not to be told as ready
-        let items = self.ix.items();
+        // counted before what waits: one that comes in between is not to be told as ready. So are the pictures, for the words
+        // in one wait for the word index from the moment it is read
+        let (items, pictures) = (self.ix.items(), self.ix.store.unread()?);
         let (passages, vectors, words) = self.ix.store.waiting()?;
         let (state, why) = match self.meaning() {
             Some(m) => m.state(),
@@ -819,7 +826,7 @@ impl Engine {
             "kinds": kinds.iter().map(|(k, n)| (k.id().to_string(), *n)).collect::<std::collections::BTreeMap<String, u32>>(),
             "passages": passages,
             "learned": self.ix.vectors().map_or(0, |v| v.len()),
-            "waiting": {"vectors": vectors, "words": words, "pictures": self.ix.store.unread()?},
+            "waiting": {"vectors": vectors, "words": words, "pictures": pictures},
             "reading": self.board.reading(),
             "hold": self.hold().filter(|h| *h != "searching"),
             "model": {"state": state, "error": why, "download": self.model_files.now()},

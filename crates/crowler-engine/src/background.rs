@@ -229,7 +229,7 @@ pub fn pictures(e: Arc<Engine>) {
 }
 fn words_in_pictures(e: &Engine, ix: &Index) -> anyhow::Result<usize> {
     let c = ix.config();
-    ix.store.read_pictures(&whose_pictures(&c), ix.store.source_of("files")?)?;
+    note_whose(ix)?;
     let todo = ix.store.to_read(TO_READ)?;
     if todo.is_empty() {
         return Ok(0);
@@ -240,6 +240,10 @@ fn words_in_pictures(e: &Engine, ix: &Index) -> anyhow::Result<usize> {
     let words = crowler_files::words_of(&some.iter().map(|t| &t.3).collect::<Vec<_>>(), &ix.kept(), &c.indexing.speed, &e.tools);
     ix.pictures_read(&some.iter().map(|t| t.0).zip(words.into_iter().map(Some)).chain(others.iter().map(|t| (t.0, None))).collect::<Vec<_>>())?;
     Ok(todo.len())
+}
+/// Notes whose pictures are read. Those that come in from then on wait for that, and are learned once, with their words.
+pub fn note_whose(ix: &Index) -> anyhow::Result<()> {
+    ix.store.read_pictures(&whose_pictures(&ix.config()), ix.store.source_of("files")?)
 }
 /// Whose pictures are read for the words in them: a word that changes with the settings, and is empty when nobody's are. A
 /// collection may want it otherwise than the rest.

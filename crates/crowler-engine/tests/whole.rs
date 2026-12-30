@@ -2076,7 +2076,7 @@ fn pictures_that_other_programs_hand_in_are_found_by_the_words_in_them() {
         "collections": [{"id": "unread", "name": "Unread", "settings": {"indexing": {"read_pictures": false}}}],
     }));
     let data = d.path().join("data");
-    let e = Running::start(&data);
+    let e = Running::with(&data, &["--waiting"], &[]);
     let photo = |id: &str, text: &str, collections: Value| {
         let name = format!("{id}.png");
         json!({"keep": [{"name": name, "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, NOTICE)}], "items": [{"id": id, "kind": "message", "title": format!("Photo {id}"), "text": text, "parts": [{"picture": name, "text": "a photo"}], "collections": collections}]})
@@ -2089,6 +2089,9 @@ fn pictures_that_other_programs_hand_in_are_found_by_the_words_in_them() {
     };
     e.post("/v1/ingest/chat", photo("one", "Look what hangs there.", json!([])));
     e.post("/v1/ingest/chat", photo("two", "The same once more.", json!(["unread"])));
+    // nothing has been read yet, and still they are known to wait for it: else they could be learned without their words
+    assert_eq!(e.get("/v1/status")["waiting"]["pictures"], 2);
+    e.post("/v1/pause", json!({"minutes": 0}));
     e.until("the words in the first", |e| done(e) && says(e, "one").contains("Oliveira"));
     assert_eq!(e.titles("tulips quay oliveira")[0], "Photo one");
     assert!(says(&e, "one").starts_with("a photo\nNotice of the harbour master") && says(&e, "two") == "a photo", "{}", says(&e, "one"));
