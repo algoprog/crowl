@@ -205,12 +205,34 @@ pub struct View {
     /// Zones there is room for.
     room: usize,
     pub lifts: Arc<Lifts>,
-    /// By how many times an item of each zone is lifted at most, worked out when somebody asks.
-    most: Vec<AtomicU32>,
-    /// What any item is: behind a number that goes up with each change, so that nobody writes down what no longer holds.
-    highest: AtomicU64,
+    /// By how many times an item of each zone is lifted at most, and any item at all.
+    most: Vec<Kept>,
+    highest: Kept,
 }
+
+/// A number that is worked out when somebody asks, and kept until what it comes from changes. Before it stands how often
+/// that was, so that nobody keeps what was worked out from things as they were before.
+struct Kept(AtomicU64);
 const UNKNOWN: u32 = u32::MAX;
+
+impl Kept {
+    fn new() -> Kept {
+        Kept(AtomicU64::new(UNKNOWN as u64))
+    }
+    /// None: something changed while it was worked out.
+    fn get(&self, work_out: impl FnOnce() -> f32) -> Option<f32> {
+        let was = self.0.load(Ordering::Acquire);
+        if was as u32 != UNKNOWN {
+            return Some(f32::from_bits(was as u32));
+        }
+        let is = work_out();
+        self.0.compare_exchange(was, was & !(UNKNOWN as u64) | is.to_bits() as u64, Ordering::AcqRel, Ordering::Relaxed).is_ok().then_some(is)
+    }
+    /// To be called once what it comes from is another.
+    fn changed(&self) {
+        _ = self.0.fetch_update(Ordering::AcqRel, Ordering::Relaxed, |was| Some(((was >> 32) + 1) << 32 | UNKNOWN as u64));
+    }
+}
 
 impl View {
     pub fn brief(&self, item: u32) -> Option<Brief> {
@@ -237,38 +259,35 @@ impl View {
     }
     /// By how many times an item of this zone is lifted at most. 0: there is none in it.
     pub fn most(&self, n: usize) -> f32 {
-        let known = self.most[n].load(Ordering::Relaxed);
-        if known != UNKNOWN {
-            return f32::from_bits(known);
-        }
         // a little more than it is, for what is lost in reckoning
-        let most = (self.lifts.most(&self.zone(n)) + 1e-6).exp();
-        self.most[n].store(most.to_bits(), Ordering::Relaxed);
-        most
+        self.most_by(n, |zone| (self.lifts.most(zone) + 1e-6).exp())
+    }
+    fn most_by(&self, n: usize, most: impl Fn(&Zone) -> f32) -> f32 {
+        loop {
+            if let Some(most) = self.most[n].get(|| most(&self.zone(n))) {
+                return most;
+            }
+        }
     }
     /// By how many times any item is lifted at most.
     pub fn highest(&self) -> f32 {
-        let was = self.highest.load(Ordering::Acquire);
-        if was as u32 != UNKNOWN {
-            return f32::from_bits(was as u32);
-        }
-        let most = (0..self.room).into_par_iter().with_min_len(4096).map(|n| self.most(n)).reduce(|| 0.0, f32::max);
-        // unless something changed meanwhile
-        _ = self.highest.compare_exchange(was, was & !(UNKNOWN as u64) | most.to_bits() as u64, Ordering::AcqRel, Ordering::Relaxed);
-        most
+        let all = || (0..self.room).into_par_iter().with_min_len(4096).map(|n| self.most(n)).reduce(|| 0.0, f32::max);
+        // while very many come in it changes all the time: then this search goes by what it was
+        let mut was = 0.0;
+        self.highest.get(|| { was = all(); was }).unwrap_or(was)
     }
     /// The items of a zone.
     pub fn each(&self, zone: usize) -> impl Iterator<Item = (u32, Brief)> + '_ {
         (zone * ZONE..(zone + 1) * ZONE).map(|i| (i as u32, self.each.read::<Brief, 6>(HEAD + i * BRIEF))).filter(|(_, b)| b.live())
     }
     fn by(&self, lifts: Lifts) -> Arc<View> {
-        Arc::new(View { each: self.each.clone(), zones: self.zones.clone(), room: self.room, lifts: Arc::new(lifts), most: unknown(self.room), highest: AtomicU64::new(UNKNOWN as u64) })
+        Arc::new(View { each: self.each.clone(), zones: self.zones.clone(), room: self.room, lifts: Arc::new(lifts), most: unknown(self.room), highest: Kept::new() })
     }
     fn reckon(&self, zone: usize) {
         let all: Vec<Brief> = (zone * ZONE..(zone + 1) * ZONE).map(|i| self.each.read::<Brief, 6>(HEAD + i * BRIEF)).collect();
         self.zones.write::<Zone, 10>(HEAD + zone * WIDE, &Zone::of(&all));
-        self.most[zone].store(UNKNOWN, Ordering::Relaxed);
-        _ = self.highest.fetch_update(Ordering::AcqRel, Ordering::Relaxed, |h| Some(((h >> 32) + 1) << 32 | UNKNOWN as u64));
+        self.most[zone].changed();
+        self.highest.changed();
     }
 }
 
@@ -305,7 +324,7 @@ impl Facts {
     pub fn open(dir: &Path, stamp: u32, lifts: Lifts) -> Result<(Facts, bool)> {
         let ([each, zones], room) = mapped(dir, 0)?;
         let there = [&each, &zones].iter().all(|m| m.at(0, 2)[0].load(Ordering::Relaxed) == MAGIC && m.at(0, 2)[1].load(Ordering::Relaxed) == stamp) && stamp != 0;
-        let view = View { each, zones, room, lifts: Arc::new(lifts), most: unknown(room), highest: AtomicU64::new(UNKNOWN as u64) };
+        let view = View { each, zones, room, lifts: Arc::new(lifts), most: unknown(room), highest: Kept::new() };
         Ok((Facts { dir: dir.to_path_buf(), now: RwLock::new(Arc::new(view)), writing: Mutex::new(()) }, there))
     }
 
@@ -369,7 +388,7 @@ impl Facts {
             return Ok(v);
         }
         let ([each, by_zone], room) = mapped(&self.dir, zones.max(v.room + v.room / 8 + GROW))?;
-        let new = View { each, zones: by_zone, room, lifts: v.lifts.clone(), most: unknown(room), highest: AtomicU64::new(UNKNOWN as u64) };
+        let new = View { each, zones: by_zone, room, lifts: v.lifts.clone(), most: unknown(room), highest: Kept::new() };
         // zones nobody was in yet hold nothing, and say so
         (v.room..room).for_each(|z| new.reckon(z));
         *self.now.write() = Arc::new(new);
@@ -377,8 +396,8 @@ impl Facts {
     }
 }
 
-fn unknown(zones: usize) -> Vec<AtomicU32> {
-    (0..zones).map(|_| AtomicU32::new(UNKNOWN)).collect()
+fn unknown(zones: usize) -> Vec<Kept> {
+    (0..zones).map(|_| Kept::new()).collect()
 }
 
 #[cfg(test)]
@@ -467,5 +486,29 @@ mod tests {
         let last: Vec<u32> = v.each(5).map(|x| x.0).collect();
         last.iter().for_each(|i| f.note(*i, || Ok(Brief::default())).unwrap());
         assert_eq!((v.zone(5).live, v.zone(5).kinds, f.view().most(5)), (0, 0, 0.0));
+    }
+
+    #[test]
+    fn what_changes_while_a_zone_is_looked_at_is_not_missed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (f, _) = Facts::open(dir.path(), 1, lifts()).unwrap();
+        let used = |times: u32| f.note(3, || Ok(Brief::new(Kind::Document, 1, 0, now(), times, now(), 0, 0))).unwrap();
+        used(1);
+        let v = f.view();
+        let little = v.most(0);
+        used(1);
+        // it comes to be used much more right after it was looked at
+        let looked = std::cell::Cell::new(0);
+        let most = v.most_by(0, |zone| {
+            let most = (v.lifts.most(zone) + 1e-6).exp();
+            if looked.replace(looked.get() + 1) == 0 {
+                used(5000);
+            }
+            most
+        });
+        let is = v.lift(3).unwrap().exp();
+        assert!(little < is && [most, v.most(0), v.highest()].iter().all(|m| *m >= is * 0.99999), "{little}, {is}, {most}, {}, {}", v.most(0), v.highest());
+        // and what is known is not worked out again
+        assert_eq!((looked.get(), v.most_by(0, |_| 0.0)), (2, most));
     }
 }

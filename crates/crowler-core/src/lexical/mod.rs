@@ -83,8 +83,11 @@ const WORTH: [f32; FIELDS] = [3.0, 2.0, 0.7, 1.0];
 
 pub struct Lexical {
     index: Index,
-    reader: IndexReader,
+    /// Held until what was written is visible: of two at once, the one that began with less in it could end last.
+    reader: Mutex<IndexReader>,
     ready: RwLock<Arc<Ready>>,
+    /// Held while the tops of large parts are made: two at once would write to the same files.
+    tops: Mutex<()>,
     /// The words that most passages have.
     common: RwLock<Option<Common>>,
     /// The words in the names of what is used most, in their order, each with how many are used more.
@@ -170,7 +173,7 @@ impl Lexical {
         index.set_multithread_executor(std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8))?;
         let reader = index.reader_builder().reload_policy(ReloadPolicy::Manual).try_into()?;
         let ready = Ready::new(reader.searcher(), f.all(), f.marks, None, dir)?;
-        Ok(Lexical { index, reader, ready: RwLock::new(Arc::new(ready)), common: RwLock::new(Common::read(&dir.join(COMMON))), often: RwLock::default(), dir: dir.to_path_buf(), writer: Mutex::new(None), f })
+        Ok(Lexical { index, reader: Mutex::new(reader), ready: RwLock::new(Arc::new(ready)), tops: Mutex::default(), common: RwLock::new(Common::read(&dir.join(COMMON))), often: RwLock::default(), dir: dir.to_path_buf(), writer: Mutex::new(None), f })
     }
 
     fn ready(&self) -> Arc<Ready> {
@@ -178,13 +181,15 @@ impl Lexical {
     }
     /// Makes what was written visible.
     fn reload(&self) -> Result<()> {
-        self.reader.reload()?;
-        let new = Ready::new(self.reader.searcher(), self.f.all(), self.f.marks, Some(&self.ready()), &self.dir)?;
+        let reader = self.reader.lock();
+        reader.reload()?;
+        let new = Ready::new(reader.searcher(), self.f.all(), self.f.marks, Some(&self.ready()), &self.dir)?;
         *self.ready.write() = Arc::new(new);
         Ok(())
     }
     /// Writes down what the common words of new large parts count, so that a search need not go through all of them.
     fn make_tops(&self) -> Result<()> {
+        let _one = self.tops.lock();
         match self.ready().make_tops(&self.dir) {
             Ok(true) => self.reload(),
             Ok(false) => Ok(()),
@@ -723,6 +728,45 @@ pub(crate) mod tests {
         drop(l);
         // and once more, as long as nobody said that all is to be written to it
         assert!(Lexical::open(d.path()).unwrap().1);
+    }
+
+    #[test]
+    fn what_was_written_last_is_not_hidden_by_what_began_before() {
+        let (d, l) = some();
+        let wait = std::time::Duration::from_millis;
+        let there = l.passages();
+        let put = |ids: std::ops::Range<u32>| l.write(std::iter::once(Ok(&ids.map(|i| (i, Some((item(i, Kind::Note, "Entry"), vec![])))).collect::<Vec<_>>())), |_| String::new()).unwrap();
+        for n in 1..=8 {
+            let before = l.index.load_metas().unwrap().opstamp;
+            let held = l.ready.write();
+            std::thread::scope(|s| {
+                // as tidying does it beside the writing. They have looked at what is there, and are held up with that
+                (0..4).for_each(|_| _ = s.spawn(|| l.reload().unwrap()));
+                std::thread::sleep(wait(5));
+                s.spawn(|| put(9 + n..10 + n));
+                let since = std::time::Instant::now();
+                while l.index.load_metas().unwrap().opstamp == before && since.elapsed().as_secs() < 20 {
+                    std::thread::sleep(wait(1));
+                }
+                // (it is written now, and about to be made visible)
+                std::thread::sleep(wait(5));
+                drop(held);
+            });
+            assert_eq!(l.passages(), there + n as u64);
+        }
+        // what tells of large parts is made by one at a time too
+        let tops = || std::fs::read_dir(d.path()).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "tops")).count();
+        let one = l.tops.lock();
+        std::thread::scope(|s| {
+            s.spawn(|| put(100..700));
+            while l.passages() < 600 {
+                std::thread::sleep(wait(1));
+            }
+            std::thread::sleep(wait(20));
+            assert_eq!(tops(), 0);
+            drop(one);
+        });
+        assert_eq!(tops(), 1);
     }
 
     #[test]
