@@ -16,6 +16,7 @@ use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
+use crowler_core::automatic::is_automatic;
 use crowler_core::collections::{EVERYTHING, is_folder};
 use crowler_core::config::{Config, EXPLAINED, Llm as LlmSettings};
 use crowler_core::index::Request;
@@ -41,6 +42,9 @@ use crate::intake::Intake;
 use crate::lines::{self, Want};
 use crate::open::placed;
 use crate::llm::Message;
+use crate::naget;
+use crate::offline;
+use crate::private;
 use crate::same;
 use crate::web::{self, Wanted};
 
@@ -172,6 +176,14 @@ fn for_the_user() -> Router<Arc<Engine>> {
         .route("/v1/apps/{id}", patch(switch))
         .route("/v1/events", get(events))
         .route("/v1/ask", post(ask))
+        .route("/v1/naget", get(async |State(e): E| -> Got { Ok(Json(naget::account(&e).await?)) }))
+        .route("/v1/sift", post(sift))
+        .route("/v1/topics", post(add_topic))
+        .route("/v1/topics/offer", post(async |State(e): E, Json(w): Json<offline::Wished>| -> Got { Ok(Json(offline::offer(&e, &w).await?)) }))
+        .route("/v1/topic/{id}", post(fetch_topic).delete(remove_topic))
+        .route("/v1/private", get(async |State(e): E| -> Got { Ok(Json(json!(apart(move || Ok(private::list(&e))).await?))) }).post(add_private))
+        .route("/v1/private/{name}", delete(remove_private))
+        .route("/v1/private/{name}/code", get(private_code))
         .route("/v1/web", post(async |State(e): E, Json(w): Json<Wanted>| -> Got { Ok(Json(json!(web::search(&e, &w).await?))) }))
         .route("/v1/grep", post(async |State(e): E, Json(w): Json<Want>| -> Got { Ok(Json(json!(apart(move || lines::find(&e, &w)).await?))) }))
         .route("/v1/item/{id}/label", post(label))
@@ -184,6 +196,7 @@ fn for_the_user() -> Router<Arc<Engine>> {
         .route("/v1/collections", get(async |State(e): E| -> Got { Ok(Json(json!(apart(move || collections::list(&e)).await?))) }).post(add_collection))
         .route("/v1/collections/{id}", get(collection).patch(change_collection).delete(remove_collection))
         .route("/v1/folders", get(folders))
+        .route("/v1/automatic", get(automatic))
         .route("/v1/site/{id}", get(async |State(e): E, Path(id): Path<String>| -> Got { Ok(Json(json!(apart(move || e.crawler()?.status(&id)).await?))) }))
         .route("/v1/connect", post(connect))
         .route("/v1/assistants", get(async |State(e): E| -> Got { Ok(Json(apart(move || Ok(assistants::state(&e))).await?)) }))
@@ -350,8 +363,9 @@ struct ByAddress {
 }
 fn by_address(a: &ByAddress) -> Filter {
     let list = |s: &str| s.split(',').filter(|x| !x.is_empty()).map(String::from).collect::<Vec<_>>();
-    // (a folder may have a comma in its name)
-    let collections = if is_folder(&a.collection) { vec![a.collection.clone()] } else { list(&a.collection) };
+    // (a folder may have a comma in its name, and so may a place)
+    let one = is_folder(&a.collection) || is_automatic(&a.collection) && a.collection.contains(':');
+    let collections = if one { vec![a.collection.clone()] } else { list(&a.collection) };
     Filter { kinds: list(&a.kind).iter().filter_map(|k| Kind::from_id(k)).collect(), groups: list(&a.group).iter().filter_map(|g| Group::from_id(g)).collect(), sources: list(&a.source), collections, ..Default::default() }
 }
 async fn search_by_address(who: Asks, Query(a): Query<ByAddress>) -> Got {
@@ -380,6 +394,53 @@ async fn ask(State(e): E, Json(mut a): Json<Ask>) -> Result<Sse<impl Stream<Item
         }
     });
     Ok(Sse::new(UnboundedReceiverStream::new(from).map(|v| Ok(Event::default().data(v.to_string())))).keep_alive(KeepAlive::default()))
+}
+
+/// Of some results the sentences that answer what was typed. For that their passages go to Naget: only when the user has
+/// switched that on.
+async fn sift(State(e): E, Json(w): Json<naget::Wanted>) -> Got {
+    if !e.ix.config().naget.filter.results {
+        return Err(bad("The context filter is off for results. Switch it on in Settings, under Answers."));
+    }
+    let (f, text) = (e.clone(), w.text.clone());
+    let found = apart(move || naget::passages(&f, &w.text, &w.items[..w.items.len().min(20)])).await?;
+    Ok(Json(json!(naget::sift(&e, &text, &found).await?)))
+}
+
+// ---- pages of the web about a subject
+
+async fn add_topic(State(e): E, Json(new): Json<offline::New>) -> Got {
+    let id = apart(move || offline::add(&e, new)).await?;
+    Ok(Json(json!({"id": id})))
+}
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Fetch {
+    credits: Option<f64>,
+}
+async fn fetch_topic(State(e): E, Path(id): Path<String>, Json(f): Json<Fetch>) -> Got {
+    if apart(move || offline::fetch(&e, &id, f.credits)).await? { Ok(Json(json!({}))) } else { Err(none("subject")) }
+}
+async fn remove_topic(State(e): E, Path(id): Path<String>) -> Got {
+    if apart(move || offline::remove(&e, &id)).await? { Ok(Json(json!({}))) } else { Err(none("subject")) }
+}
+
+async fn add_private(State(e): E, Json(new): Json<private::New>) -> Got {
+    let name = apart(move || private::add(&e, new)).await?;
+    Ok(Json(json!({"name": name})))
+}
+/// What opens a collection on another computer: whoever has it and the account can read all of it.
+async fn private_code(State(e): E, Path(name): Path<String>) -> Got {
+    let code = apart(move || private::code_of(&e, &name)).await?;
+    code.map(|c| Json(json!({"code": c}))).ok_or_else(|| none("private collection"))
+}
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Everywhere {
+    everywhere: bool,
+}
+async fn remove_private(State(e): E, Path(name): Path<String>, Query(q): Query<Everywhere>) -> Got {
+    if apart(move || private::remove(&e, &name, q.everywhere)).await? { Ok(Json(json!({}))) } else { Err(none("private collection")) }
 }
 
 // ---- collections
@@ -423,6 +484,22 @@ async fn folders(State(e): E, Query(f): Query<Folders>) -> Got {
     Ok(Json(json!(apart(move || collections::folders(&e, f.r#in.trim(), f.least, most)).await?)))
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Sorts {
+    r#in: String,
+    /// Not in one, but anywhere: those that are called so.
+    find: String,
+    /// Also those that the user does not want to be offered.
+    all: bool,
+    most: usize,
+}
+async fn automatic(State(e): E, Query(s): Query<Sorts>) -> Got {
+    let most = if s.most == 0 { 100 } else { s.most.min(1000) };
+    let some = apart(move || if s.find.trim().is_empty() { collections::automatic(&e, s.r#in.trim(), &Filter::default(), s.all, most) } else { e.ix.offered_as(&s.find, &Filter::default(), most) });
+    Ok(Json(json!(some.await?)))
+}
+
 // ---- items
 
 #[derive(Default, Deserialize)]
@@ -430,14 +507,22 @@ async fn folders(State(e): E, Query(f): Query<Folders>) -> Got {
 struct Which {
     from: u32,
     most: u32,
+    /// With what the page says for programs to read as it was found, too.
+    data: bool,
 }
 async fn item(a: Asks, Path(id): Path<u32>, Query(w): Query<Which>) -> Got {
     a.apart(move |_, p| {
         let ix = p.ix();
         let Some(i) = ix.store.item(id)? else { return Ok(None) };
         let chunks = ix.store.chunks_of(id, w.from, if w.most == 0 { 200 } else { w.most.min(5000) })?;
+        let details = ix.store.details(id)?;
+        let text = chunks.iter().filter(|_| !details.is_empty()).map(|c| c.text.as_str()).collect::<Vec<_>>().join("\n");
         let chunks: Vec<Value> = chunks.iter().map(|c| json!({"id": c.id, "ord": c.ord, "place": c.place, "text": c.text, "picture": c.media.is_some(), "page": c.page})).collect();
-        Ok(Some(json!({"item": i, "group": i.kind.group(), "source_name": ix.source_name(&i.source), "chunks": chunks})))
+        let mut all = json!({"item": i, "group": i.kind.group(), "source_name": ix.source_name(&i.source), "chunks": chunks, "details": crowler_page::shown_details(&details, &text)});
+        if w.data {
+            all["data"] = details.into();
+        }
+        Ok(Some(all))
     })
     .await?
     .map(Json)
@@ -581,6 +666,10 @@ async fn set_key(State(e): E, Path(name): Path<String>, Json(k): Json<Key>) -> G
         if e.ix.config().meaning.api.key == name {
             e.set_meaning();
         }
+        if e.ix.config().web.key == name {
+            offline::go_on(&e);
+            private::go_on(&e);
+        }
         Ok(())
     })
     .await?;
@@ -613,14 +702,7 @@ async fn forget(a: Asks, Path(id): Path<String>) -> Got {
             let n = g.ix.remove_source(&id)?;
             return g.settle().map(|()| n);
         }
-        anyhow::ensure!(e.board.stop(&id, Duration::from_secs(60)), "This source is still being read. Try again in a moment.");
-        let n = e.ix.remove_source(&id)?;
-        if let Some(site) = id.strip_prefix("web:") {
-            e.crawler()?.forget(site)?;
-        }
-        e.bell.ring();
-        e.tell_status();
-        Ok(n)
+        e.take_out(&id)
     })
     .await?;
     Ok(Json(json!({"removed": n})))

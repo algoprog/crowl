@@ -5,7 +5,7 @@ import { DOES, type Does, GROUPS, KEYS_AT_FIRST, keyOf, keys } from '../lib/say'
 import { Glyph } from '../parts/glyphs'
 import { Choose, Field, Group, Keys, Pick, Row, Slide, Toggle } from './fields'
 
-const COLOURS = [['#f5b83d', 'Amber'], ['#ff8a65', 'Coral'], ['#f28bb0', 'Rose'], ['#b79cf5', 'Violet'], ['#6fb1ff', 'Blue'], ['#4fd0c4', 'Teal'], ['#8fd17a', 'Green'], ['#c3ccd0', 'Silver']] as const
+const COLOURS = [['#d4b158', 'Gold'], ['#f5b83d', 'Amber'], ['#ff8a65', 'Coral'], ['#f28bb0', 'Rose'], ['#b79cf5', 'Violet'], ['#6fb1ff', 'Blue'], ['#4fd0c4', 'Teal'], ['#8fd17a', 'Green'], ['#c3ccd0', 'Silver']] as const
 const TABS = Object.keys(GROUPS) as Tab[]
 
 export function Look() {

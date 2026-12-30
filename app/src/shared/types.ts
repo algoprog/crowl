@@ -103,7 +103,33 @@ export interface Answer {
 }
 
 export interface Chunk { id: number; ord: number; place: string; text: string; picture: boolean; page: boolean }
-export interface Whole { item: Item; group: Group; source_name: string; chunks: Chunk[] }
+export interface Whole { item: Item; group: Group; source_name: string; chunks: Chunk[]; details: Detail[] }
+
+/** What is worth knowing at a glance of what a page is about, as the page itself says it: `extra.facts` of an item. */
+export interface Glance {
+  is: string
+  /** How it is rated, what would be best, and by how many. */
+  rating?: number; best?: number; ratings?: number
+  price?: number; price_to?: number; was?: number; currency?: string
+  /** "InStock", "SoldOut" … */
+  stock?: string
+  /** As the page says them: "2027-01-21T18:30:00+00:00" is the time there. */
+  starts?: string; ends?: string; until?: string
+  status?: string; where?: string; by?: string; pay?: string
+  minutes?: number
+}
+/** Something that a page says it is about or has on it: a product, a recipe, a place, a list. The first one is what it is about. */
+export interface Detail {
+  type: string
+  name: string
+  url?: string
+  about?: string
+  facts: Partial<Glance>
+  rows: { name: string; values: string[] }[]
+  reviews?: { by?: string; at?: string; rating?: number; best?: number; title?: string; text?: string }[]
+  questions?: { asked: string; answers: string[] }[]
+  items?: { name: string; note: string; url: string }[]
+}
 
 export interface Cited { n: number; item: Item; group: Group; source_name: string; place: string[]; chunk: number; picture: boolean }
 
@@ -117,14 +143,16 @@ export interface WebPage {
   text: string
   /** The day it was published, where that is known: "2026-03-14". */
   date: string | null
+  /** It is kept on this computer, under this number. */
+  item?: number
 }
-/** `took` in milliseconds; 0: the same was asked just before. */
-export interface WebSeen { pages: WebPage[]; took: number; credits: string }
+/** `took` in milliseconds; 0: the same was asked just before. `note`: why these are only pages that are kept here. */
+export interface WebSeen { pages: WebPage[]; took: number; credits: string; note: string }
 /** A page that an answer may rest on. */
 export interface CitedPage { n: number; web: WebPage }
 
 export type Access = { state: 'absent' | 'ready' } | { state: 'needs'; what: string; how: string; settings: string | null }
-export type Sort = 'files' | 'browser' | 'pages' | 'app' | 'session' | 'site' | 'account' | 'own'
+export type Sort = 'files' | 'browser' | 'pages' | 'app' | 'session' | 'site' | 'account' | 'topic' | 'private' | 'own'
 export interface Source {
   id: string
   name: string
@@ -141,6 +169,8 @@ export interface Source {
   error: string
   warnings: string[]
   skipped: number
+  /** A download that was interrupted, and can go on. */
+  unfinished?: boolean
 }
 
 /** Another app on this computer that has Crowler search its own things. */
@@ -210,6 +240,9 @@ export interface Look {
   tabs: string[]
   /** Folders with at least so many things in them are offered like collections. 0: none. */
   folders_from: number
+  /** Whether the collections that are there by themselves are offered, and those of them that are not. */
+  automatic: boolean
+  automatic_off: string[]
   css: string
   start_at_login: boolean
   in_dock: boolean
@@ -246,6 +279,9 @@ export interface Collection {
 export interface Collected extends Collection { items: number; kinds: Partial<Record<Kind, number>>; reading: boolean; missing: string[] }
 /** Each folder can be looked in like a collection, by its path. `more`: there are such folders in it, too. */
 export interface Folder { path: string; items: number; more: boolean }
+/** A collection that is there by itself, one for each sort of thing, or a part of one: an app or account, a place in it, a
+ * folder. `under`: the names on the way to it, where it was looked for by its own. `more`: it has parts. */
+export interface Offer { id: string; name: string; path?: string; under?: string; what: 'sort' | 'source' | 'place' | 'folder'; source?: string; items: number; more: boolean }
 export interface Account { id: string; service: string; name: string; on: boolean; every_minutes: number; days: number; keep: string[]; skip: string[]; with: Record<string, unknown> }
 export interface Action { name: string; kinds: Kind[]; run: string[]; open: string; key: string }
 export interface WebSearch { key: string; name: string; url: string }
@@ -268,6 +304,9 @@ export interface Config {
   ask: { passages: number; pictures: number; follow_ups: boolean; instructions: string; web: boolean }
   /** Searching the web with Naget. `depth`: "balanced" or "fast"; `key`: its name in the keychain. */
   web: { on: boolean; depth: string; pages: number; key: string; base_url: string }
+  /** The account at Naget and what is done with it. `account`: who signed in. `topics_everywhere`: pages kept for a subject
+   * are found with all else. */
+  naget: { account: string; filter: Sift; topics: Topic[]; topics_everywhere: boolean; private: Private[] }
   actions: Action[]
   web_searches: WebSearch[]
   /** `find`: by tab, whether they may have what is in it. What is not named is open to them. `collections`: they may make,
@@ -275,6 +314,23 @@ export interface Config {
   assistants: { on: boolean; find: Record<string, boolean>; collections: boolean; web: boolean }
   updates: { automatic: boolean }
 }
+/** Where Naget's context filter leaves only what answers. `of`: by tab, whether passages may go there; what is not named may. */
+export interface Sift { results: boolean; answers: boolean; assistants: boolean; of: Record<string, boolean> }
+/** Pages of the web about a subject, kept on this computer. */
+export interface Topic { id: string; name: string; on: boolean; about: string[]; pages: number }
+/** A collection that other computers have too. `name`: at Naget; `of`: what this computer puts into it, by the id or path of
+ * a collection; `most_mb`: the most it may take there. */
+export interface Private { name: string; title: string; on: boolean; of: string; every_minutes: number; most_mb: number }
+/** How it stands. `own`: the things in it from here; `bytes`: at Naget; `at`: when it was last the same here and there. */
+export interface Synced extends Pick<Private, 'name' | 'title' | 'on' | 'of'> { own: number; bytes: number; at: number | null }
+/** What Naget says of the account. Without a key it is not asked. `free`: of `credits`, those that end today; `granted`: those that stay. */
+export interface AtNaget { key: boolean; name?: string; unlimited?: boolean; credits?: number; free?: number; granted?: number; reset_at?: string; error?: string }
+/** Pages about a subject that could be fetched, and what they cost. */
+export interface Pages { pages: number; credits: number }
+/** Of a result, the sentences that answer what was typed, and the passage that each stands in. None: nothing in it does. */
+export interface Sifted { item: number; bits: Bit[] }
+export interface Bit { ord: number; place: string; text: string }
+
 /** A part of a settings change: objects are merged, `null` puts the default back. */
 export type Patch<T> = { [K in keyof T]?: (T[K] extends unknown[] ? T[K] : T[K] extends object ? Patch<T[K]> : T[K]) | null }
 
@@ -330,6 +386,8 @@ export interface Bridge {
   /** Connects with what was typed: a key, or an address and a password. */
   connect(service: string, typed: Typed, id?: string): { id: string; name: string }
   signSite(url: string): string | null
+  /** The same for Naget: Crowler then makes a key of its own there. False: the window was closed before that. */
+  signInNaget(): boolean
   /** From the bar over a page to sign in with. */
   signingIn(how: 'done' | 'cancel'): void
   services(): Service[]

@@ -252,6 +252,7 @@ function answer(): void {
     signIn: (service, id) => accounts.signIn(service, id),
     connect: (service, typed, id) => accounts.connect(service, typed, id),
     signSite: url => accounts.signSite(url),
+    signInNaget: () => accounts.signInNaget(),
     signingIn: how => signingIn[how](),
     services: () => accounts.services(),
     openSettingsFile: async () => { await engine.ask('PATCH', '/v1/settings', {}); await shell.openPath(join(app.getPath('userData'), 'settings.json')) },

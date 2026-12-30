@@ -1,4 +1,5 @@
-//! Writes web pages as Markdown, one file for each, to look at or to be scored:
+//! Writes web pages as Markdown, one file for each, to look at or to be scored, and beside it what each says for programs
+//! to read, where it says something:
 //! `cargo run --release -p crowler-page --example pages -- FOLDER OUT`
 
 use std::path::PathBuf;
@@ -24,6 +25,10 @@ fn main() {
         bytes += html.len();
         let text: Vec<&str> = p.parts.iter().map(|(_, t)| t.as_str()).collect();
         std::fs::write(to.join(f.with_extension("md").file_name().expect("a name")), text.join("\n\n")).expect("the text cannot be written");
+        if !p.details.things.is_empty() {
+            let all = serde_json::json!({"facts": p.details.facts, "shown": crowler_page::shown_details(&p.details.things, &text.join("\n")), "things": p.details.things});
+            std::fs::write(to.join(f.with_extension("json").file_name().expect("a name")), format!("{all:#}")).expect("what it says of itself cannot be written");
+        }
     }
     println!("{} pages, {} MB, in {:.1} s: {:.2} ms each", files.len(), bytes >> 20, took.as_secs_f32(), took.as_secs_f64() * 1e3 / files.len().max(1) as f64);
 }

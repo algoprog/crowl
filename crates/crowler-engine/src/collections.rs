@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
+use crowler_core::automatic::Automatic;
 use crowler_core::collections::EVERYTHING;
 use crowler_core::config::{self, Collection, Config, Site, real};
-use crowler_core::index::Folder;
+use crowler_core::index::{Folder, Offer};
 use crowler_core::query::Filter;
 use crowler_core::{Group, said};
 use crowler_files::FilesReader;
@@ -30,6 +31,11 @@ fn counted(e: &Engine, id: &str, without: &[Group]) -> Result<(usize, BTreeMap<S
 /// is being read now, and which of its folders are not there.
 pub fn one(e: &Engine, id: &str, without: &[Group]) -> Result<Option<Value>> {
     let c = e.ix.config();
+    if let Some(a) = Automatic::read(id) {
+        let mut v = serde_json::to_value(e.ix.offer(&a, &Filter { without: without.to_vec(), ..Default::default() })?)?;
+        (v["kinds"], v["path"]) = (json!(counted(e, &a.to_string(), without)?.1), json!(a.path(|s| e.ix.source_name(s))));
+        return Ok(Some(v));
+    }
     let Some(x) = c.collection(id).cloned().or_else(|| (id == EVERYTHING).then(|| c.everything())) else { return Ok(None) };
     let (items, kinds) = counted(e, id, without)?;
     let missing: Vec<&String> = x.folders.iter().filter(|f| !config::expand(f).is_dir()).collect();
@@ -54,6 +60,25 @@ pub fn folders(e: &Engine, of: &str, least: Option<usize>, most: usize) -> Resul
     match least.unwrap_or(e.ix.config().look.folders_from as usize) {
         0 => Ok(vec![]),
         least => e.ix.folders(of, &Filter::default(), least, most),
+    }
+}
+
+/// The collections that are there by themselves, one for each sort of thing, or the parts of one: with how much of what
+/// passes a filter is in each. `all`: also those that the user does not want to be offered.
+pub fn automatic(e: &Engine, of: &str, f: &Filter, all: bool, most: usize) -> Result<Vec<Offer>> {
+    let c = e.ix.config();
+    if !all && !c.look.automatic {
+        return Ok(vec![]);
+    }
+    if of.is_empty() {
+        let mut some = e.ix.offered(None, f, most)?;
+        some.retain(|o| all || !c.look.automatic_off.iter().any(|off| Automatic::read(&format!("@{off}")).is_some_and(|a| a.to_string() == o.id)));
+        return Ok(some);
+    }
+    let id = unfit(e.ix.called(&[of.to_string()], &[]))?.remove(0);
+    match Automatic::read(&id) {
+        Some(of) => e.ix.offered(Some(&of), f, most),
+        None => Err(Unfit(format!("“{of}” is no collection that is there by itself.")).into()),
     }
 }
 

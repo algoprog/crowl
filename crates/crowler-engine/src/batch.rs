@@ -159,6 +159,6 @@ impl Handed {
             Some(m) => Part::Picture { media: m.clone(), place: p.place, words: p.text, page: p.page },
             None => Part::at(p.text, p.place),
         }));
-        Ok(Found { ext: self.id, kind: Some(kind), title: self.title, open: self.url, place: self.place, author: self.author, people: self.people, created: self.created, modified: self.modified, version: self.version, mime: self.mime, size: self.size, uses: 0, used: None, starred: self.starred, words_only: self.learn == Some(false), collections: self.collections, parts, to_read: vec![], extra: self.extra })
+        Ok(Found { ext: self.id, kind: Some(kind), title: self.title, open: self.url, place: self.place, author: self.author, people: self.people, created: self.created, modified: self.modified, version: self.version, mime: self.mime, size: self.size, uses: 0, used: None, starred: self.starred, words_only: self.learn == Some(false), collections: self.collections, parts, to_read: vec![], extra: self.extra, details: vec![] })
     }
 }

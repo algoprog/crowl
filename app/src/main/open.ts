@@ -20,6 +20,7 @@ export async function openAddress(url: string): Promise<string> {
 
 async function openItem(i: Item, how: OpenHow, w: Search): Promise<string> {
   if (!isAbsolute(i.open)) {
+    if (!i.open && i.source.startsWith('private:')) return `This is on ${typeof i.extra.computer === 'string' ? `“${i.extra.computer}”` : 'another of your computers'}. Here is only what Crowler knows of it.`
     if (!i.open) return 'There is nothing to open here: it is only kept in Crowler.'
     return openAddress(i.open)
   }

@@ -75,7 +75,7 @@ export function Storage() {
         <Row name="Speed" hint="How much of the computer it may take for reading and learning"><Pick label="Speed" now={ix.speed} set={speed => void set({ indexing: { speed } })} of={[['gentle', 'Gentle'], ['normal', 'Normal'], ['fast', 'Fast']]} /></Row>
         <Row name="Wait while on battery" hint="Searching works as always"><Toggle on={ix.pause_on_battery} set={pause_on_battery => void set({ indexing: { pause_on_battery } })} label="Wait while on battery" /></Row>
       </Group>
-      <Group title="Privacy" hint="Everything Crowler knows is in one folder on this computer. It sends nothing about you or your things anywhere. The only exceptions are the ones you set up yourself: a language model on a server, the websites and accounts it reads for you, and web search, which tells naget.com what you look for there. What its search needs is downloaded once, and new versions of Crowler are fetched from github.com. Neither says anything about you.">
+      <Group title="Privacy" hint="Everything Crowler knows is in one folder on this computer. It sends nothing about you or your things anywhere. The only exceptions are the ones you set up yourself: a language model on a server, the websites and accounts it reads for you, and Naget, the service that searches the web. That one hears what you look for there and the subjects whose pages you want kept, its context filter gets passages of what was found, and private collections go there encrypted. What Crowler’s own search needs is downloaded once, and new versions of it are fetched from github.com. Neither says anything about you.">
         <Row name="Forget what I opened and picked" hint="Results are then ordered as on the first day"><Sure ask="Forget all of it?" run={() => void post('/v1/forget-use').catch(trouble)}>Forget</Sure></Row>
       </Group>
     </>
@@ -86,7 +86,7 @@ export function Storage() {
 
 type Told = [name: string, type: string, about: string]
 interface Explained { groups: [string, string, Told[]][]; plain: Config }
-const PART: Record<string, string> = { look: 'Look and keys', ranking: 'Order of results', indexing: 'Reading', files: 'Files', browsers: 'Browsers', llm: 'Language model', labels: 'Categories and keywords', ask: 'Answers', web: 'Web search', assistants: 'AI assistants', grep: 'Finding lines in files', updates: 'New versions' }
+const PART: Record<string, string> = { look: 'Look and keys', ranking: 'Order of results', indexing: 'Reading', files: 'Files', browsers: 'Browsers', llm: 'Language model', labels: 'Categories and keywords', ask: 'Answers', web: 'Web search', naget: 'Pages kept here and private collections', 'naget.filter': 'Only what answers you', assistants: 'AI assistants', grep: 'Finding lines in files', updates: 'New versions' }
 const spoken = (s: string) => s.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase())
 const at = (o: unknown, path: string): unknown => path.split('.').reduce<unknown>((v, k) => (v as Record<string, unknown> | undefined)?.[k], o)
 const patch = (path: string, v: unknown) => path.split('.').reduceRight<unknown>((inner, k) => ({ [k]: inner }), v)

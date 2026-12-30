@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Answer, Cited, Filter, Group, Hit, Request, Told, Whole } from '@shared/types'
+import type { Answer, Bit, Cited, Filter, Group, Hit, Request, Sifted, Told, Whole } from '@shared/types'
 import { away, config, get, post, useTold, wrong } from '../lib/app'
 import { total } from '../lib/say'
 
@@ -120,6 +120,33 @@ export function tabsOf(f: Found): Group[] {
   const order: Group[] = own.length ? own : ['files', 'messages', 'mail', 'web', 'pictures', 'notes', 'sessions', 'people', 'apps']
   const n = new Map(f.groups)
   return order.filter(g => n.get(g))
+}
+
+/** Whether words ask something: one alone names a thing. (Some languages have no space between them.) */
+const asks = (text: string) => (text.match(/[\p{L}\p{N}]+/gu) ?? []).length > 1 || [...text].length > 5 && /[\u0e00-\u0eff\u3040-\u9fff]/u.test(text)
+export interface Answering { bits: Map<number, Bit[]>; error: string }
+const NO_BITS: Answering = { bits: new Map(), error: '' }
+/** So many of the first results are looked through, once nobody typed for so long. */
+const LOOKED = 10, REST = 600
+/**
+ * Of the first results the sentences that answer what was typed: Naget's context filter picks them, when the user wants
+ * that. Nothing goes there while they still type.
+ */
+export function useAnswering(text: string, hits: Hit[], on: boolean): Answering {
+  const c = config.use(), [found, setFound] = useState<Answering & { of: string }>({ ...NO_BITS, of: '' })
+  const wanted = on && !!c?.naget.filter.results && !!c.web.key && asks(text)
+  const items = hits.filter(h => h.text.join('') && h.item.kind !== 'app' && h.item.kind !== 'folder' && c?.naget.filter.of[h.group] !== false).slice(0, LOOKED).map(h => h.item.id)
+  const key = wanted && items.length ? JSON.stringify([text.trim(), items]) : ''
+  useEffect(() => {
+    if (!key) return
+    const stop = new AbortController(), [q, ids] = JSON.parse(key) as [string, number[]]
+    const t = setTimeout(() => post<Sifted[]>('/v1/sift', { text: q, items: ids }, stop.signal).then(
+      all => setFound({ bits: new Map(all.map(x => [x.item, x.bits])), error: '', of: key }),
+      e => { if (!stop.signal.aborted) setFound({ ...NO_BITS, error: wrong(e), of: key }) },
+    ), REST)
+    return () => { clearTimeout(t); stop.abort() }
+  }, [key])
+  return key && found.of === key ? found : NO_BITS
 }
 
 const wholes = new Map<number, Promise<Whole>>()

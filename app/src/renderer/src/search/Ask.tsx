@@ -9,7 +9,7 @@ import { Page, Site } from './Web'
 
 /** What an answer may rest on: something kept here, or a page of the web. */
 type Source = Cited | CitedPage
-export interface Turn { q: string; meant: string; /** The web is asked, too. */ web: boolean; sources: Source[]; /** Why the web could not be. */ note: string; text: string; thinking: boolean; done: boolean; used: number[]; next: string[]; error: string }
+export interface Turn { q: string; meant: string; /** The web is asked, too. */ web: boolean; /** What was found here went through Naget's filter. */ sifted: boolean; sources: Source[]; /** Why the web could not be, or the filter. */ note: string; text: string; thinking: boolean; done: boolean; used: number[]; next: string[]; error: string }
 
 /** A talk about what the user has: each question sees the ones before it. */
 export function useTalk() {
@@ -22,7 +22,7 @@ export function useTalk() {
     const mine = new AbortController()
     stop.current = mine
     let before: [string, string][] = [], typed: string[] = []
-    setTurns(all => { const ended = all.filter(t => t.done); before = ended.map(t => [t.meant || t.q, t.text]); typed = ended.map(t => t.q); return [...all, { q: question, meant: '', web: about.web, sources: [], note: '', text: '', thinking: false, done: false, used: [], next: [], error: '' }] })
+    setTurns(all => { const ended = all.filter(t => t.done); before = ended.map(t => [t.meant || t.q, t.text]); typed = ended.map(t => t.q); return [...all, { q: question, meant: '', web: about.web, sifted: false, sources: [], note: '', text: '', thinking: false, done: false, used: [], next: [], error: '' }] })
     try {
       // the state above is only sure after a turn of the page
       await new Promise(go => setTimeout(go))
@@ -36,9 +36,9 @@ export function useTalk() {
         rest = lines.pop()!
         for (const l of lines) {
           if (!l.startsWith('data:') || mine.signal.aborted) continue
-          const v = JSON.parse(l.slice(5)) as Partial<{ question: string; sources: Source[]; note: string; text: string; thinking: boolean; done: boolean; used: number[]; next: string[]; error: string }>
+          const v = JSON.parse(l.slice(5)) as Partial<{ question: string; sources: Source[]; sifted: boolean; note: string; text: string; thinking: boolean; done: boolean; used: number[]; next: string[]; error: string }>
           change(t => ({
-            ...(v.question ? { meant: v.question, sources: v.sources ?? [], note: v.note ?? '' } : {}),
+            ...(v.question ? { meant: v.question, sources: v.sources ?? [], sifted: v.sifted === true, note: v.note ?? '' } : {}),
             ...(v.text ? { text: t.text + v.text, thinking: false } : {}),
             ...(v.thinking ? { thinking: true } : {}),
             ...(v.done ? { done: true, used: v.used ?? [] } : {}),
@@ -111,7 +111,7 @@ export function AskView({ turns, ask, halt, wide }: { turns: Turn[]; ask: (q: st
                 {'web' in s ? <Site of={s.web.site} /> : <Face hit={s} />}
                 <span className="lines">
                   <span className="l1"><b>{'web' in s ? s.web.title : s.item.title}</b><span className="cite">{s.n}</span></span>
-                  <span className="l2">{'web' in s ? [s.web.site, s.web.date && when(new Date(`${s.web.date}T12:00`).getTime())].filter(Boolean).join(' · ') : [s.place.slice(0, 2).join(', '), when(s.item.created ?? s.item.modified ?? s.item.added), where(s.item, s.source_name)].filter(Boolean).join(' · ')}</span>
+                  <span className="l2">{'web' in s ? [s.web.site, s.web.date && when(new Date(`${s.web.date}T12:00`).getTime()), s.web.item !== undefined && 'kept here'].filter(Boolean).join(' · ') : [s.place.slice(0, 2).join(', '), when(s.item.created ?? s.item.modified ?? s.item.added), where(s.item, s.source_name)].filter(Boolean).join(' · ')}</span>
                 </span>
               </button>
             ))}

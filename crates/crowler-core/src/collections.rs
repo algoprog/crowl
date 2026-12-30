@@ -41,6 +41,10 @@ fn without_empty(v: &mut Value) {
 
 /// An id made from a name, which none of these has: "Tax papers, 2026" is "tax-papers-2026".
 pub fn id_of(name: &str, taken: &[Collection]) -> String {
+    id_among(name, "collection", |id| id == EVERYTHING || taken.iter().any(|c| c.id == id))
+}
+/// An id made from a name, which no other thing of its sort has. `plain`: for a name without letters.
+pub fn id_among(name: &str, plain: &str, taken: impl Fn(&str) -> bool) -> String {
     let mut id = String::new();
     for c in fold(name).chars() {
         if id.len() >= LONGEST_ID {
@@ -53,11 +57,10 @@ pub fn id_of(name: &str, taken: &[Collection]) -> String {
         }
     }
     let id = match id.trim_end_matches('-') {
-        "" => "collection",
+        "" => plain,
         id => id,
     };
-    let free = |id: &str| id != EVERYTHING && taken.iter().all(|c| c.id != id);
-    if free(id) { id.into() } else { (2..).map(|n| format!("{id}-{n}")).find(|i| free(i)).unwrap_or_default() }
+    if taken(id) { (2..).map(|n| format!("{id}-{n}")).find(|i| !taken(i)).unwrap_or_default() } else { id.into() }
 }
 
 /// Whether something names a folder by its whole path, or the beginning of an address on the web, and no collection.

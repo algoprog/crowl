@@ -190,6 +190,9 @@ pub struct Found {
     pub to_read: Vec<String>,
     /// Small facts for the preview: width, height, duration, camera, status, reactions.
     pub extra: Map<String, Value>,
+    /// All that it says for programs to read, such as prices, ratings and reviews: things with a `type`. Kept beside it, and
+    /// not looked through: what is to be found by it stands among its parts.
+    pub details: Vec<Value>,
 }
 
 /// Whether an address leads to a page on the web. Where anyone may have written what opens an item, such as in a news

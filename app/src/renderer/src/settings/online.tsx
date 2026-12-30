@@ -6,7 +6,7 @@ import { Icon } from '../parts/bits'
 import { Choose, Count, Field, Group, Pick, Row, Toggle, Words } from './fields'
 import { Back, SourceRow, look, useSources } from './sources'
 
-const OFTEN: [string, string][] = [['5', 'Every 5 minutes'], ['15', 'Every 15 minutes'], ['30', 'Every half hour'], ['60', 'Every hour'], ['240', 'Every 4 hours'], ['1440', 'Once a day']]
+export const OFTEN: [string, string][] = [['5', 'Every 5 minutes'], ['15', 'Every 15 minutes'], ['30', 'Every half hour'], ['60', 'Every hour'], ['240', 'Every 4 hours'], ['1440', 'Once a day']]
 
 // ---- online accounts
 

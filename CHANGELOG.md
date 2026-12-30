@@ -2,6 +2,23 @@
 
 Each version of Crowler, newest first. A release takes its notes from the first part.
 
+## 0.5.0 · not out yet
+
+Mail, messages, documents and pictures are collections by themselves, web pages keep their stars and prices, and a collection can be the same on all your computers.
+
+- **Collections that are there by themselves.** Emails, messages, documents, images, notes, web pages and more: each is a collection that nobody has to make, with a part for every account, mail folder, chat, folder, album and website. Press ⌘G (Ctrl+G) in the search window, choose one or several, and only they are searched. Those you have no use for can be switched off.
+- **What web pages say about themselves.** Stars and reviews, prices, dates, opening hours, ingredients: what a website writes for search engines is kept with the page. The preview shows it on a card, the list shows the stars and the price, and all of it is found by a search.
+- **Private collections.** The same collection on all your computers. It is encrypted on yours before it leaves, and only the code that you copy opens it elsewhere. In Settings, under Collections.
+- **Web pages kept here.** Name a subject, and Crowler fetches up to 1,000 pages about it, after it has said how many there are and what they cost. ⌥↩ (Alt+Enter) finds them without asking anybody, also when there is no internet. In Settings, under Web search.
+- **Only what answers you.** Out of what was found, the sentences that answer your question: in the results, for the answers of your language model, and for AI assistants. For this, passages of your things leave your computer. Those of mail and messages do so only if you allow that as well. In Settings, under Answers.
+- **A service for these three.** Naget, which searches the web for Crowler, does them too, once you sign in there or enter a key. Each has a switch of its own, and all are off until you turn them on.
+- **New colours:** warm black and gold in the dark, and paper in the light.
+- **For AI assistants:** they can look in one kind of thing or one place alone, such as your notes or one album.
+- **Mended:** what an app writes at the very moment that Crowler reads it is found the next time. On Windows, folders on other computers and those written with / are found by their paths.
+- After this update Crowler reads your websites once more, for what their pages say about themselves.
+
+[Which file is for your computer](https://github.com/algoprog/crowler#get-it). The Mac app is signed, and Apple has checked it. The Windows installer is not signed, so Windows warns of it the first time: choose "More info", then "Run anyway".
+
 ## 0.4.0 · 28 December 2026
 
 Crowl is called Crowler now. It has collections to search in, reads scans several times faster, finds lines in code sooner for you and your coding agents, and can search the web, too.

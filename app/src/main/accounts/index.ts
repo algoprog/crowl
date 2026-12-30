@@ -9,6 +9,7 @@ import { inside } from '../inside'
 import { keys } from './readers/keys'
 import { type Picture, iconOf, kept } from './icon'
 import { calendar, mail } from './mail'
+import { AT_NAGET, atNaget } from './naget'
 import type { Reader, Who } from './service'
 import { windows } from './readers/windows'
 import { type Fetch, SignedOut, Web, serversOf } from './web'
@@ -116,6 +117,15 @@ export class Accounts {
   async signSite(url: string): Promise<string | null> {
     const host = new URL(url).host, own = `site-${host.replace(/[^a-z0-9.-]/gi, '-')}`
     return await signIn({ name: host, start: url, profile: own }) ? own : null
+  }
+
+  /** Signs in to Naget, whose key the engine then has. False: the window was closed before that. */
+  async signInNaget(): Promise<boolean> {
+    const own = await atNaget().finally(() => empty(AT_NAGET))
+    if (!own) return false
+    await this.#engine.ask('PUT', '/v1/key/naget', { key: own.key })
+    await this.#engine.ask('PATCH', '/v1/settings', { web: { key: 'naget' }, naget: { account: own.name } })
+    return true
   }
 
   /** Reads one account for the engine, which asked for it. */

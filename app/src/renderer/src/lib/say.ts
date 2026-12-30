@@ -1,4 +1,4 @@
-import type { Group, Hit, Item, Kind, Status, Why } from '@shared/types'
+import type { Glance, Group, Hit, Item, Kind, Status, Why } from '@shared/types'
 import { config } from './app'
 
 export const GROUPS: Record<Group, string> = { files: 'Files', pictures: 'Pictures', messages: 'Messages', mail: 'Mail', web: 'Web', notes: 'Notes', sessions: 'AI sessions', people: 'People', apps: 'Apps' }
@@ -44,6 +44,29 @@ export function long(seconds: number): string {
   return h ? `${h}:${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` : `${m}:${String(s % 60).padStart(2, '0')}`
 }
 
+/** "€349", as money is written here. */
+export function money(n: number, of?: string): string {
+  if (!of) return n.toLocaleString()
+  try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: of, minimumFractionDigits: Number.isInteger(n) ? 0 : 2 }).format(n) } catch { return `${n.toLocaleString()} ${of}` }
+}
+/** "InStock" as "In stock". */
+export const spaced = (s: string) => s.replace(/^Event(?=[A-Z])/, '').replace(/([a-z])([A-Z])/g, (_, a: string, b: string) => `${a} ${b.toLowerCase()}`)
+/** A time that a page says, "2027-01-21T18:30:00+00:00", as the clock there shows it. */
+export function there(s: string, how: 'long' | 'short' | 'clock' = 'long'): string {
+  const m = /^(\d{4})-(\d\d)-(\d\d)(?:[T ](\d\d):(\d\d))?/.exec(s)
+  if (!m) return s
+  const t = Date.UTC(+m[1]!, +m[2]! - 1, +m[3]!, +(m[4] ?? 0), +(m[5] ?? 0)), clock = m[4] && `${m[4]}:${m[5]}` !== '00:00'
+  return say(t, { timeZone: 'UTC', ...(how !== 'clock' && { day: 'numeric', month: how, year: 'numeric' }), ...(how === 'long' && { weekday: 'long' }), ...(clock && { hour: 'numeric', minute: '2-digit' }) })
+}
+/** What something costs: "€349", "€20 to €30", "Free". */
+export const costs = (g: Partial<Glance>) => (g.price === undefined ? '' : g.price === 0 && !g.price_to ? 'Free' : g.price_to ? `${money(g.price, g.currency)} to ${money(g.price_to, g.currency)}` : money(g.price, g.currency))
+/** What else is worth a word in a row of results, beside how it is rated. */
+export const glance = (g: Partial<Glance>) => [
+  g.status && spaced(g.status), g.starts && there(g.starts, 'short'), costs(g) || g.pay, g.stock && !/InStock|OnlineOnly|InStoreOnly/.test(g.stock) && spaced(g.stock),
+  g.price === undefined && !g.starts && g.minutes && (g.minutes < 60 ? `${g.minutes} min` : `${Math.floor(g.minutes / 60)} h${g.minutes % 60 ? ` ${g.minutes % 60} min` : ''}`),
+].filter(Boolean).join(' · ')
+export const factsOf = (i: Item) => (typeof i.extra.facts === 'object' && i.extra.facts ? i.extra.facts as Partial<Glance> : null)
+
 /** A text with the signs of Markdown drawn as what they stand for: dots and boxes of lists, headings, bold, links. */
 export const tidy = (s: string) => s
   .replace(/^([ \t]*)[-*+] \[[xX]\] /gm, '$1☑ ').replace(/^([ \t]*)[-*+] \[ \] /gm, '$1☐ ').replace(/^([ \t]*)[-*+] (?=\S)/gm, '$1• ')
@@ -53,10 +76,11 @@ export const tidy = (s: string) => s
 
 /** Where an item is, from the app it is in to the place there. */
 export function where(i: Item, source: string): string {
-  const place = i.place.replace(/^~\//, '').split(/[/\\]/).filter(Boolean).join(' › ')
+  // (of what another computer has, the place begins with that one: "attic / ~/Boats")
+  const place = i.place.replace(/(^| \/ )~\//, '$1').split(/[/\\]/).map(p => p.trim()).filter(Boolean).join(' › ')
   const file = i.source === 'files'
   if (file) return place || source
-  return place && place.toLowerCase() !== source.toLowerCase() ? `${source} › ${i.kind === 'page' || i.kind === 'bookmark' ? i.place : place}` : source
+  return place && place.toLowerCase() !== source.toLowerCase() ? `${source} › ${i.kind === 'page' || i.kind === 'bookmark' ? i.place.replaceAll(' / ', ' › ') : place}` : source
 }
 export function used(i: Item): string {
   const n = i.uses + i.opens, last = Math.max(i.used ?? 0, i.opened ?? 0)
@@ -101,12 +125,12 @@ export const pageOf = (place: string) => { const n = /\bpage (\d+)\b/i.exec(plac
 export const timeOf = (h: Hit) => (h.item.kind === 'video' && h.why.some(w => w.why === 'looks' || w.why === 'text') && /^at ([\d:]+)$/.exec(h.place)?.[1]) || ''
 
 const KEYS = {
-  open: 'Enter', folder: 'Mod+Enter', look: 'Mod+Y', ask: 'Tab', web: 'Alt+Enter', wall: 'Mod+P', actions: 'Mod+K', pin: 'Mod+D', copy: 'Mod+Shift+C', similar: 'Mod+L', collection: 'Mod+E', inside: 'Mod+Shift+E', settings: 'Mod+,',
+  open: 'Enter', folder: 'Mod+Enter', look: 'Mod+Y', ask: 'Tab', web: 'Alt+Enter', wall: 'Mod+P', actions: 'Mod+K', pin: 'Mod+D', copy: 'Mod+Shift+C', similar: 'Mod+L', collection: 'Mod+E', where: 'Mod+G', inside: 'Mod+Shift+E', settings: 'Mod+,',
   next: 'ArrowDown', back: 'ArrowUp', tab: 'Mod+ArrowRight', untab: 'Mod+ArrowLeft', close: 'Escape',
 }
 export type Does = keyof typeof KEYS
 export const DOES: Record<Does, string> = {
-  open: 'Open', folder: 'Show in folder', look: 'Quick look', ask: 'Ask a question', web: 'Search the web', wall: 'Picture wall', actions: 'All actions', pin: 'Pin or unpin', copy: 'Copy path or link', similar: 'Find similar', collection: 'Next collection', inside: 'Look in its folder', settings: 'Settings',
+  open: 'Open', folder: 'Show in folder', look: 'Quick look', ask: 'Ask a question', web: 'Search the web', wall: 'Picture wall', actions: 'All actions', pin: 'Pin or unpin', copy: 'Copy path or link', similar: 'Find similar', collection: 'Next collection', where: 'Choose where to look', inside: 'Look in its folder', settings: 'Settings',
   next: 'Next result', back: 'Result before', tab: 'Next tab', untab: 'Tab before', close: 'Close',
 }
 export const KEYS_AT_FIRST: Record<Does, string> = KEYS
@@ -132,6 +156,10 @@ export const is = (e: Parameters<typeof pressed>[0], d: Does) => pressed(e).toLo
 
 /** What a folder is called. */
 export const named = (folder: string) => (folder === '~' ? 'My home folder' : folder.split(/[/\\]/).filter(Boolean).at(-1) ?? folder)
+/** What other computers put into a private collection is here as of a source that begins so. */
+export const isPrivate = (source: string) => source.startsWith('private:')
+/** The computer that a thing is on, when it is not this one and cannot be opened from here. */
+export const elsewhere = (i: Item) => (i.open || !isPrivate(i.source) ? '' : typeof i.extra.computer === 'string' ? i.extra.computer : 'another computer')
 export const isFile = (i: Item) => /^(\/|[a-z]:[\\/]|\\\\)/i.test(i.open)
 export const total = (g: [Group, number][]) => g.reduce((n, x) => n + x[1], 0)
 export const same = (a: Hit, b: Hit) => a.item.id === b.item.id

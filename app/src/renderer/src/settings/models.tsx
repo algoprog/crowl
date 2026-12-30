@@ -4,6 +4,7 @@ import { arrived, config, post, set, wrong } from '../lib/app'
 import { KINDS } from '../lib/say'
 import { Glyph } from '../parts/glyphs'
 import { Choose, Count, Field, Group, Pick, Row, Secret, Slide, Some, Sure, Toggle } from './fields'
+import { Filter } from './naget'
 
 // ---- answers and labels
 
@@ -75,6 +76,7 @@ export function Answers() {
           <Row name="Reads at most, writes at most"><Count label="Reads at most" now={l.context} set={context => put({ context })} min={1024} max={1_000_000} /><Count label="Writes at most" now={l.answer} set={answer => put({ answer })} min={50} max={32000} unit="tokens" /></Row>
         </Group>
       )}
+      <Filter />
       <Labels models={models} />
     </>
   )

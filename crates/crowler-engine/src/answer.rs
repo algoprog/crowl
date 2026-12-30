@@ -19,6 +19,8 @@ use crate::background::picture_of;
 use crate::engine::Engine;
 use crate::labels::dot;
 use crate::llm::{Bit, Message};
+use crate::naget::{self, Looked};
+use crate::offline;
 use crate::web::{self, Page, Wanted};
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -60,27 +62,42 @@ pub async fn answer(e: Arc<Engine>, ask: Ask, mut on: impl FnMut(Value) -> bool)
         let found = tokio::task::spawn_blocking(move || {
             let c = f.ix.config();
             let v = f.question_vector(&r, Duration::from_secs(20));
-            f.ix.evidence(&r, v.as_ref().map(|v| v.as_slice()), c.ask.passages.clamp(1, 60))
+            // what is left of them takes less room: so more of them are looked through
+            let many = c.ask.passages * if c.naget.filter.answers { 2 } else { 1 };
+            f.ix.evidence(&r, v.as_ref().map(|v| v.as_slice()), many.clamp(1, 60))
         });
-        anyhow::Ok((question, found.await??))
+        let (mut found, mut note, mut sifted) = (found.await??, String::new(), false);
+        if c.naget.filter.answers {
+            match naget::sift(&e, &question, &found.iter().map(Looked::of).collect::<Vec<_>>()).await {
+                Ok(bits) => {
+                    sifted = !bits.is_empty();
+                    naget::narrow(&mut found, &bits);
+                }
+                Err(err) => note = format!("The context filter could not be used. {}", said(&err)),
+            }
+        }
+        anyhow::Ok((question, found, sifted, note))
     };
     // the web says nothing about "this document"
-    let wide = ask.only.is_empty() && ask.web.unwrap_or(c.web.on && c.ask.web);
+    let wide = ask.only.is_empty() && ask.web.unwrap_or(c.ask.web && (c.web.on || offline::any(&c)));
     let out = async {
         if !wide {
-            return anyhow::Ok(vec![]);
+            return anyhow::Ok((vec![], String::new()));
         }
         // what was answered holds what was found here, and stays here: the web is asked with what was typed, and no more
         let talk: String = ask.typed.iter().rev().take(3).rev().map(|q| format!("Question: {q}\n")).collect();
         let w = Wanted { text: alone(&e, &c, &talk, typed).await?, after: ask.filter.after, before: ask.filter.before, ..Default::default() };
-        Ok(web::search(&e, &w).await?.pages)
+        let seen = web::search(&e, &w).await?;
+        Ok((seen.pages, seen.note))
     };
     let (here, out) = tokio::join!(here, out);
-    let (question, found) = here?;
+    let (question, found, sifted, unsifted) = here?;
     // without the web there may still be an answer
-    let (pages, note) = out.map_or_else(|err| (vec![], format!("The web could not be searched. {}", said(&err))), |p| (p, String::new()));
+    let unsearched = |why: &str| if why.is_empty() { String::new() } else { format!("The web could not be searched. {why}") };
+    let (pages, note) = out.map_or_else(|err| (vec![], unsearched(&said(&err))), |(pages, why)| (pages, unsearched(&why)));
+    let note = [note, unsifted].into_iter().filter(|n| !n.is_empty()).collect::<Vec<_>>().join(" ");
     let (sources, pictures) = choose(&e, &c, found, pages);
-    if !on(json!({"question": question, "sources": sources.iter().map(|s| &s.shown).collect::<Vec<_>>(), "note": note})) {
+    if !on(json!({"question": question, "sources": sources.iter().map(|s| &s.shown).collect::<Vec<_>>(), "sifted": sifted, "note": note})) {
         return Ok(());
     }
     if sources.is_empty() {
@@ -237,6 +254,8 @@ fn choose(e: &Engine, c: &Config, found: Vec<Evidence>, pages: Vec<Page>) -> (Ve
         }
     }
     room += for_web;
+    // a page that is kept here may have been found with everything else, too
+    let pages: Vec<Page> = pages.into_iter().filter(|p| p.item.is_none_or(|i| sources.iter().all(|s| s.shown["item"]["id"] != i))).collect();
     let many = pages.len();
     for (k, p) in pages.into_iter().enumerate() {
         let n = sources.len() + 1;

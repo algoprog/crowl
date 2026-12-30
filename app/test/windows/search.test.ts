@@ -86,6 +86,57 @@ test('tabs and times narrow, and say so when nothing is left', async () => {
   await c.search.until('document.querySelectorAll(".left .row").length > 3')
 })
 
+test('each sort of things is a collection with parts, and one is found by its name', async () => {
+  const s = c.search, MOD = process.platform === 'darwin' ? 'Meta' : 'Control'
+  const list = '[...document.querySelectorAll(".within .over .to")].map(b => b.innerText.replace(/\\s+/g, " ").trim()).join("|")'
+  const now = (name: string) => s.until(`document.querySelector(".within > button")?.innerText.trim() === ${JSON.stringify(name)}`)
+  // (a file that came and went in a test before this one may still be on its way out)
+  await until('what went to be gone', async () => (await c.api<{ id: string; items: number }[]>('/v1/automatic')).find(o => o.id === '@documents')?.items === 4)
+  await c.type('', '!!document.querySelector(".within")')
+  // by the keys, and with the keys through the list: what is in one is unfolded, and chosen
+  await s.key('g', [MOD])
+  await s.until(`${list} === 'Everything 10|Documents 4|Images 3'`)
+  for (const k of ['ArrowDown', 'ArrowDown', 'ArrowRight']) await s.key(k)
+  await s.until(`${list} === 'Everything 10|Documents 4|Harbour 2|Kitchen 2|Images 3'`)
+  for (const k of ['ArrowDown', 'Enter']) await s.key(k)
+  await now('Harbour')
+  await s.until('[...document.querySelectorAll(".left .row b")].map(b => b.textContent).sort().join() === "crane plan.md,tide table.txt"')
+  // the search goes on where it was
+  assert.equal(await s.run('document.activeElement.matches(".q input")'), true)
+  // by its name, by what people call it as well, and by that of a folder
+  for (const [name, is] of [['pic', 'Images 3'], ['kit', 'Kitchen Documents 2']] as const) {
+    await s.key('g', [MOD])
+    await s.until('document.activeElement.matches(".within .find input")')
+    await s.type(name)
+    await s.until(`${list}.startsWith(${JSON.stringify(is)})`)
+    await s.key('Enter')
+    await now(is.split(' ')[0]!)
+  }
+  await s.until('document.querySelectorAll(".left .row").length === 2')
+  // in the search field too, beside what is chosen, and one after the other where nobody has made any
+  await c.type('in:images', 'document.querySelectorAll(".left .row").length === 5')
+  await s.key('e', [MOD])
+  await now('Everything')
+  await s.until('document.querySelectorAll(".left .row").length === 3')
+  await c.type('')
+  await s.key('e', [MOD])
+  await now('Documents')
+  await s.key('e', [MOD])
+  await now('Images')
+  await s.key('e', [MOD])
+  await now('Everything')
+  // who does not want them has none
+  await c.api('/v1/settings', 'PATCH', { look: { automatic_off: ['images'] } })
+  await s.until(`!!document.querySelector('.within')`)
+  await s.key('g', [MOD])
+  await s.until(`${list} === 'Everything 10|Documents 4'`)
+  await s.key('Escape')
+  await c.api('/v1/settings', 'PATCH', { look: { automatic: false } })
+  await s.until('!document.querySelector(".within")')
+  await c.api('/v1/settings', 'PATCH', { look: { automatic: null, automatic_off: null } })
+  await now('Everything')
+})
+
 test('answers a question from the files, and names them', async () => {
   await c.type('how many bolts does the crane need?')
   await c.search.key('Tab')

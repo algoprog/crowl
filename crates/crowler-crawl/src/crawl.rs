@@ -27,7 +27,7 @@ use crate::{ASKS_TO_SIGN_IN, Changed, Failed, Rendered, Report, Status, Tools, l
 const HOUR: Millis = 3_600_000;
 const DAY: Millis = 24 * HOUR;
 /// Raised when pages are read in a new way, so that all are read again.
-const WAY: u32 = 3;
+const WAY: u32 = 4;
 /// Single pages read at the same time. Most are of different websites; those of the same one still take turns.
 const SINGLES: usize = 6;
 
@@ -261,7 +261,7 @@ impl Crawler {
             drop(to);
             // when this ends early, each thread still finishes the page it is at
             for (u, got) in from {
-                let got = got.and_then(|g| Ok(found(&g.c, &g.at, *g.read, &Row1::default(), Some(out))?.0));
+                let got = got.and_then(|g| Ok(found(&g.c, &g.at, *g.read, &Row1::default(), false, Some(out))?.0));
                 if !each(out, u, got)? {
                     break;
                 }
@@ -278,7 +278,7 @@ impl Crawler {
 
     fn one(&self, url: &str, profile: &str, out: Option<&mut dyn Sink>) -> Result<Found> {
         let g = self.runtime.block_on(self.single(url, profile, out.is_some()))?;
-        Ok(found(&g.c, &g.at, *g.read, &Row1::default(), out)?.0)
+        Ok(found(&g.c, &g.at, *g.read, &Row1::default(), false, out)?.0)
     }
 
     async fn single(&self, url: &str, profile: &str, pictures: bool) -> Result<Single> {
@@ -400,6 +400,7 @@ struct Read {
     words: i64,
     shown: i64,
     bare: i64,
+    marks: String,
     pictures: Vec<Picture>,
     shot: Option<pictures::Small>,
     parts: Option<Vec<Part>>,
@@ -555,14 +556,15 @@ async fn read(c: &Arc<Ctx>, start: Url, got: &mut Got) -> Result<What, Trouble> 
         }
 
         let title = p.title.trim_start_matches(|c: char| c == '(' || c == ')' || c.is_ascii_digit()).trim();
-        let all = std::iter::once(title).chain(p.parts.iter().flat_map(|(h, t)| [h.as_str(), t.as_str()])).collect::<Vec<_>>().join("\n");
+        let all = std::iter::once(title).chain(p.parts.iter().filter(|p| p.0 != page::DETAILS).flat_map(|(h, t)| [h.as_str(), t.as_str()])).collect::<Vec<_>>().join("\n");
         let words = text::hash(&text::lasting(&all));
         if !c.site.pictures {
             p.pictures.clear();
         }
         let shown = p.pictures.iter().filter(|s| !s.social).map(|s| name_of(&s.from)).collect::<Vec<_>>().join("\n");
         let shown = if shown.is_empty() { 0 } else { text::hash(&shown) };
-        if words == got.row.words && shown == got.row.shown && !got.row.partly && got.row.stand == Stand::Kept && got.at.as_ref().is_some_and(|a| a.as_str() == got.row.address) {
+        let marks = marks(&p.details);
+        if words == got.row.words && shown == got.row.shown && got.row.version.get(READ..) == Some(&marks) && !got.row.partly && got.row.stand == Stand::Kept && got.at.as_ref().is_some_and(|a| a.as_str() == got.row.address) {
             if partly {
                 (got.etag, got.last_modified) = Default::default();
             }
@@ -584,7 +586,7 @@ async fn read(c: &Arc<Ctx>, start: Url, got: &mut Got) -> Result<What, Trouble> 
         }
         let bare = state::short(&text::without_numbers(&all));
         let mime = if a.mime.is_empty() { "text/html".into() } else { a.mime };
-        return Ok(What::Read(Box::new(Read { page: p, kind: Kind::Page, mime, size: a.body.len() as u64, words, shown, bare, pictures: kept, shot, parts: None, partly, last_modified: a.last_modified })));
+        return Ok(What::Read(Box::new(Read { page: p, kind: Kind::Page, mime, size: a.body.len() as u64, words, shown, bare, marks, pictures: kept, shot, parts: None, partly, last_modified: a.last_modified })));
     }
     Err(Trouble::TooManyHops)
 }
@@ -626,7 +628,7 @@ async fn document(c: &Arc<Ctx>, at: &Url, a: net::Answer, got: &mut Got) -> Resu
         _ => Kind::Document,
     };
     let page = Page { title: name, ..Default::default() };
-    Ok(What::Read(Box::new(Read { page, kind, mime, size, words, shown: 0, bare: words, pictures: vec![], shot: None, parts: Some(parts), partly: false, last_modified: a.last_modified })))
+    Ok(What::Read(Box::new(Read { page, kind, mime, size, words, shown: 0, bare: words, marks: marks(&Default::default()), pictures: vec![], shot: None, parts: Some(parts), partly: false, last_modified: a.last_modified })))
 }
 
 async fn shrink(c: &Ctx, bytes: Vec<u8>) -> Result<Option<pictures::Small>> {
@@ -706,9 +708,25 @@ async fn fetch_picture(c: &Ctx, u: &Url) -> Result<Vec<u8>, bool> {
     }
 }
 
+/// The digits of a version (of sixteen) that stand for what one reads and sees on a page, and those up to which it goes on
+/// with what it costs and when it is. The others stand for all else that it says for programs to read.
+const READ: usize = 9;
+const COSTS: usize = 12;
+
+/// The digits for what a page says for programs to read: a new price is a change of the page, one rating more is none.
+fn marks(d: &page::Details) -> String {
+    let costs: Vec<String> = ["price", "price_to", "currency", "stock", "starts", "status"].iter().filter_map(|k| d.facts.get(*k)).map(Value::to_string).collect();
+    let all = json!([d.facts, d.things]).to_string();
+    format!("{:03x}{:04x}", text::hash(&costs.join("\n")) as u64 & 0xfff, text::hash(&all) as u64 & 0xffff)
+}
+/// Whether a page changed for those who read it. What it costs cannot be told for one that was read in another way.
+fn differs(before: &str, now: &str, other_way: bool) -> bool {
+    !before.is_empty() && (before.get(..READ) != now.get(..READ) || !other_way && before.get(READ..COSTS) != now.get(READ..COSTS))
+}
+
 /// The item for the index, how many pictures were new, and the numbers of all it shows. New ones are kept through
 /// `out`, which says under what name; without it pictures are left out.
-fn found(c: &Ctx, at: &Url, r: Read, before: &Row1, out: Option<&mut dyn Sink>) -> Result<(Found, u64, Vec<i64>)> {
+fn found(c: &Ctx, at: &Url, r: Read, before: &Row1, other_way: bool, out: Option<&mut dyn Sink>) -> Result<(Found, u64, Vec<i64>)> {
     let p = r.page;
     let host = address::site_of(at);
     let place = [&c.site.name, &p.site, &host].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or_default();
@@ -756,10 +774,11 @@ fn found(c: &Ctx, at: &Url, r: Read, before: &Row1, out: Option<&mut dyn Sink>) 
             }
         }
     }
-    f.version = format!("{:016x}", text::hash(&format!("{}\n{}\n{has_shot}", r.words, names.join("\n"))) as u64);
+    let seen = format!("{:016x}", text::hash(&format!("{}\n{}\n{has_shot}", r.words, names.join("\n"))) as u64);
+    f.version = format!("{}{}", &seen[..READ], r.marks);
     // when it last changed: what we saw ourselves, else what the page or its server says
     let said = p.changed.or_else(|| page::read_date(&r.last_modified).filter(|t| *t < now() - HOUR)).or(p.made);
-    f.modified = if before.stand == Stand::Kept && !before.version.is_empty() && before.version != f.version { Some(p.changed.filter(|t| Some(*t) > before.modified).unwrap_or_else(now)) } else { before.modified.or(said) };
+    f.modified = if before.stand == Stand::Kept && differs(&before.version, &f.version, other_way) { Some(p.changed.filter(|t| Some(*t) > before.modified).unwrap_or_else(now)) } else { before.modified.or(said) };
     let mut x = Map::new();
     let mut add = |k: &str, v: Value| {
         if !matches!(&v, Value::String(s) if s.is_empty()) && v != Value::Null {
@@ -772,6 +791,10 @@ fn found(c: &Ctx, at: &Url, r: Read, before: &Row1, out: Option<&mut dyn Sink>) 
     add("lang", p.lang.into());
     add("type", p.sort.into());
     add("icon", p.icon.map(String::from).into());
+    if !p.details.facts.is_empty() {
+        add("facts", p.details.facts.into());
+    }
+    f.details = p.details.things;
     f.extra = x;
     Ok((f, kept, shows))
 }
@@ -1398,11 +1421,11 @@ impl<'a> Run<'a> {
                 let (words, shown, bare, partly) = (read.words, read.shown, read.bare, read.partly);
                 read.page.links.clear();
                 let Ok(u) = Url::parse(&to) else { return Ok(()) };
-                let (mut f, kept, shows) = found(&c, &u, read, &row, Some(&mut *self.out))?;
+                let (mut f, kept, shows) = found(&c, &u, read, &row, other_way, Some(&mut *self.out))?;
                 self.report.pictures += kept;
                 let was = row.stand == Stand::Kept;
                 let before = self.out.version(&to);
-                let changed = was && !row.version.is_empty() && row.version != f.version;
+                let changed = was && differs(&row.version, &f.version, other_way);
                 if changed {
                     row.changes += 1;
                     row.changed_at = Some(now());

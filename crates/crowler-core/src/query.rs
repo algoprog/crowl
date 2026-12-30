@@ -7,6 +7,7 @@ use jiff::{ToSpan, Zoned};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::automatic::Automatic;
 use crate::collections::{PART, is_folder};
 use crate::model::{Group, Kind, Millis};
 use crate::words::{Words, fold, is_common, stemmed};
@@ -115,6 +116,8 @@ impl Filter {
 pub struct Known {
     pub sources: Vec<(String, String)>,
     pub collections: Vec<(String, String)>,
+    /// Those that are there by themselves, under each name that they have.
+    pub automatic: Vec<(String, String)>,
 }
 
 /// Reads what was typed. `open`: the last word may still be growing.
@@ -345,7 +348,14 @@ fn set_filter(f: &mut Filter, key: &str, value: &str, known: &Known, today: &Zon
             let begun_part = |id: &str, path: &str| begun(id, &last(path)) || v.contains(PART) && fold(path).starts_with(&v);
             let exact = if matches!(key, "in" | "collection") { of(&known.collections, &whole) } else { vec![] };
             let sources = if exact.is_empty() && matches!(key, "in" | "source" | "app") { of(&known.sources, &begun) } else { vec![] };
-            let some = if exact.is_empty() && sources.is_empty() && matches!(key, "in" | "collection") { of(&known.collections, &begun_part) } else { exact };
+            let mut some = if exact.is_empty() && sources.is_empty() && matches!(key, "in" | "collection") { of(&known.collections, &begun_part) } else { exact };
+            if let Some(a) = Automatic::read(value).filter(|_| matches!(key, "in" | "collection")) {
+                some = vec![a.to_string()];
+            } else if some.is_empty() && sources.is_empty() && matches!(key, "in" | "collection") {
+                // then those that nobody made: by a whole name, or by the beginning of one
+                let named = |is: &dyn Fn(&str) -> bool| known.automatic.iter().find(|k| is(&fold(&k.1))).map(|k| k.0.clone());
+                some = named(&|name| name == v).or_else(|| named(&|name| v.chars().count() > 2 && name.starts_with(&v))).into_iter().collect();
+            }
             match () {
                 () if !sources.is_empty() => f.sources.extend(sources),
                 () if !some.is_empty() => f.collections.extend(some),
@@ -607,7 +617,7 @@ mod tests {
     }
     fn known() -> Known {
         let of = |all: &[(&str, &str)]| all.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
-        Known { sources: of(&[("files", "Files"), ("slack", "Slack"), ("chrome", "Chrome"), ("whatsapp", "WhatsApp")]), collections: of(&[("tax-papers", "Tax papers"), ("y25", "Tax papers/2025"), ("chrome-2", "Chrome"), ("code", "Code")]) }
+        Known { sources: of(&[("files", "Files"), ("slack", "Slack"), ("chrome", "Chrome"), ("whatsapp", "WhatsApp")]), collections: of(&[("tax-papers", "Tax papers"), ("y25", "Tax papers/2025"), ("chrome-2", "Chrome"), ("code", "Code")]), ..Known::default() }
     }
     fn ask(s: &str) -> Query {
         read(s, &known(), true, &today())

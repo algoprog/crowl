@@ -29,7 +29,10 @@ use crate::host::{Around, Ending, Host, Windows};
 use crate::llm::Llm;
 use crate::meaning::Meaning;
 use crate::models::{self, Fetching};
+use crate::naget::Sifted;
+use crate::offline;
 use crate::pictures::Thumbs;
+use crate::private;
 use crate::versions::Versions;
 use crate::web::Lately;
 use crate::work::{self, Board, Lane, Shown, Sort, Watch};
@@ -141,6 +144,8 @@ pub struct Engine {
     pub gists: Mutex<Gists>,
     /// What the web was asked last.
     pub lately: Lately,
+    /// What the context filter said last.
+    pub sifted: Sifted,
     /// Other apps that search with Crowler.
     pub guests: Guests,
     /// What AI assistants asked for.
@@ -186,6 +191,9 @@ pub struct SourceInfo {
     pub items: u32,
     #[serde(flatten)]
     pub shown: Shown,
+    /// A download that was interrupted, and can go on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unfinished: bool,
 }
 
 /// Finds lines in files. What was learned before goes when the user does not want it kept.
@@ -244,6 +252,7 @@ impl Engine {
             recent: Mutex::default(),
             gists: Mutex::default(),
             lately: Lately::default(),
+            sifted: Sifted::default(),
             guests: Guests::new(dir.join("apps"), config),
             assistants: Asks::default(),
             greps: RwLock::new(greps),
@@ -403,7 +412,10 @@ impl Engine {
         let on: HashSet<&str> = jobs.iter().map(|j| j.id.as_str()).collect();
         let ours = |id: &str| id.contains(':') || id == "files" || id == "pages" || self.readers.iter().any(|r| r.id() == id) || self.browsers.iter().any(|b| b.id == id);
         self.ix.hide(kept.iter().map(|s| s.1.as_str()).filter(|id| ours(id) && !on.contains(id)).map(String::from).collect());
-        self.board.set(jobs, |id| last.get(id).copied().flatten());
+        let c = self.ix.config();
+        self.ix.set_aside(if c.naget.topics_everywhere { HashSet::new() } else { c.naget.topics.iter().map(|t| offline::source(&t.id)).collect() });
+        // a download that was interrupted goes on
+        self.board.set(jobs, |id| last.get(id).copied().flatten().filter(|_| !id.strip_prefix("topic:").is_some_and(|t| offline::unfinished(self, t))));
     }
 
     // ---- meaning
@@ -742,7 +754,7 @@ impl Engine {
         for (s, _, k) in self.ix.store.counts()? {
             *n.entry(s).or_default() += k;
         }
-        let one = |id: String, name: String, about: &str, sort: Sort, on: bool, access: Access| SourceInfo { items: n.get(&id).copied().unwrap_or(0), shown: self.board.shown(&id).unwrap_or_default(), id, name, about: about.into(), sort, on, access };
+        let one = |id: String, name: String, about: &str, sort: Sort, on: bool, access: Access| SourceInfo { items: n.get(&id).copied().unwrap_or(0), shown: self.board.shown(&id).unwrap_or_default(), id, name, about: about.into(), sort, on, access, unfinished: false };
         let mut all = vec![one("files".into(), "Files".into(), "Documents, pictures, code and apps in the folders you choose", Sort::Files, c.files.on, Access::Ready)];
         for b in &self.browsers {
             all.push(one(b.id.clone(), b.name.clone(), "History and bookmarks", Sort::Browser, c.browsers.on.contains(&b.id), b.access.clone()));
@@ -760,11 +772,29 @@ impl Engine {
         for a in &c.accounts {
             all.push(one(format!("{}:{}", a.service, a.id), work::account(&a.service, &a.name), "Online account", Sort::Account, a.on, Access::Ready));
         }
+        for t in &c.naget.topics {
+            all.push(SourceInfo { unfinished: offline::unfinished(self, &t.id), ..one(offline::source(&t.id), t.name.clone(), "Pages of the web about it, kept here", Sort::Topic, t.on, Access::Ready) });
+        }
+        for p in &c.naget.private {
+            all.push(one(private::source(&p.name), p.title.clone(), "From your other computers, encrypted on the way", Sort::Private, p.on, Access::Ready));
+        }
         let mut handed: Vec<&String> = n.keys().filter(|id| !id.contains(':') && !all.iter().any(|s| s.id == **id)).collect();
         handed.sort();
         let handed: Vec<_> = handed.into_iter().map(|id| one(id.clone(), self.ix.source_name(id), "Handed in by another program", Sort::Own, true, Access::Ready)).collect();
         all.extend(handed);
         Ok(all)
+    }
+
+    /// Takes a source out, with all that came from it.
+    pub fn take_out(&self, id: &str) -> Result<usize> {
+        anyhow::ensure!(self.board.stop(id, Duration::from_secs(60)), "This source is still being read. Try again in a moment.");
+        let n = self.ix.remove_source(id)?;
+        if let Some(site) = id.strip_prefix("web:") {
+            self.crawler()?.forget(site)?;
+        }
+        self.bell.ring();
+        self.tell_status();
+        Ok(n)
     }
 
     pub fn status(&self) -> Result<Value> {

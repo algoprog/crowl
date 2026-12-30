@@ -30,13 +30,22 @@ Start at the home page for the whole website. Start further in, as with `https:/
 
 The main text of each page as clean Markdown: without menus, footers, cookie notices and adverts, with its headings, lists, code and tables. Its title, author and dates. And up to 12 pictures of about 200 × 200 or larger, with their captions. PDF and Office files that a page links to are read as well.
 
+**What a page says about itself for programs.** Shops, recipes, events, cafés, films, jobs and many other pages tell search engines in a fixed form what they show, in the words of [schema.org](https://schema.org): how it is rated and by how many, what it costs and whether it is in stock, reviews, opening hours, ingredients and steps, dates and places, questions with their answers. Crowler keeps all of it, whether it stands in a script (JSON-LD), in marks on the page (microdata, RDFa) or in its head (Open Graph).
+
+- In the list of results you see the stars and the price, or when an event begins.
+- The preview shows a card with everything: ratings, prices and offers, reviews, and whatever else the page says.
+- All of it is found by a search, and [answers](../README.md) and [AI assistants](agents.md) read it as well.
+- Other programs get it with [`GET /v1/item/12`](scripts.md#over-http).
+
+This goes for all pages that Crowler reads: those of websites you name, and those of bookmarks and pages you visit often, if you have it read these.
+
 The same page under several addresses is kept once.
 
 Little room is needed: pictures are made at most 1280 dots wide or high and packed as WebP, mostly 50 to 250 KB each, and what Crowler remembers about a website, to see what changed, is about 300 bytes a page. The most room goes to pictures: leave `screenshots` off, and switch `pictures` off too, for websites where the text is what counts.
 
 ## When a page changes
 
-Crowler asks the website only whether something changed since the last time. If so, it reads the page again and compares what there is to read. New adverts, view counters and “updated 3 hours ago” are not a change; a new price is.
+Crowler asks the website only whether something changed since the last time. If so, it reads the page again and compares what there is to read. New adverts, view counters, one more rating and “updated 3 hours ago” are not a change; a new price is. The number of ratings is brought up to date all the same.
 
 After a change Crowler comes back in half the time, down to one hour. When nothing changed it waits half as long again, up to 30 days. A page that is not there twice in a row, or once and also missing from the website's own list, is taken out of the index. If it cannot be reached for another reason, what is known of it stays. A picture that did not come is asked for again the next time.
 

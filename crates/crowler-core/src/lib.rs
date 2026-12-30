@@ -1,6 +1,7 @@
 //! What Crowler keeps and how it searches.
 
 mod ahead;
+pub mod automatic;
 mod best;
 pub mod chunk;
 pub mod collections;

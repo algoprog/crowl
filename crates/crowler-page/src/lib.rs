@@ -3,12 +3,14 @@
 
 mod address;
 mod dates;
+mod details;
 mod dom;
 mod head;
 mod main_part;
 mod pictures;
 #[cfg(test)]
 mod tests;
+mod told;
 mod write;
 
 use std::borrow::Cow;
@@ -22,7 +24,9 @@ use url::Url;
 
 pub use address::{decoded, site_of, tidy};
 pub use dates::read as read_date;
+pub use details::Details;
 pub use pictures::{picture_stem, unwanted_address};
+pub use told::{glance, shown as shown_details};
 
 use dom::el;
 use main_part::Reading;
@@ -70,17 +74,24 @@ pub struct Page {
     pub nofollow: bool,
     pub feeds: Vec<Url>,
     pub links: Vec<Link>,
-    /// The headings above, and the text under them with its own as Markdown.
+    /// The headings above, and the text under them with its own as Markdown. What only its details say comes last, under
+    /// `DETAILS`.
     pub parts: Vec<(String, String)>,
     pub pictures: Vec<Shown>,
+    /// What it says for programs to read: prices, ratings, reviews, times and the like.
+    pub details: Details,
     pub asks_password: bool,
     /// Empty until its own code has run.
     pub shell: bool,
 }
 
+/// What the part of a page is called that nobody sees on it: what it says for programs to read.
+pub const DETAILS: &str = "Structured details";
+
 impl Page {
+    /// The letters one reads on it.
     pub fn text_len(&self) -> usize {
-        self.parts.iter().map(|(_, t)| t.chars().count()).sum()
+        self.parts.iter().filter(|p| p.0 != DETAILS).map(|(_, t)| t.chars().count()).sum()
     }
 }
 
@@ -97,6 +108,8 @@ pub fn read(html: &str, at: &Url) -> Page {
             (p.parts, p.pictures, p.shell) = (q.parts, if q.pictures.is_empty() { p.pictures } else { q.pictures }, false);
         }
     }
+    let text: String = [&p.title].into_iter().chain(p.parts.iter().flat_map(|(h, t)| [h, t])).fold(String::new(), |all, t| all + t + "\n");
+    p.parts.extend(told::words(&p.details, &text).map(|t| (DETAILS.to_string(), t)));
     p
 }
 
@@ -149,6 +162,7 @@ fn read_once(html: &str, at: &Url) -> (Page, String) {
     let mut visible = 0usize;
     let head = r.head(root, at, &mut p, &mut visible);
     r.title = p.title.clone();
+    p.details = details::of(root, &head.data, &head.meta, &head.heading, &r.base, at, &p);
     let Some(body) = head.body else { return (p, head.without_code) };
     if !matches!(p.sort.as_str(), "QAPage" | "DiscussionForumPosting") {
         r.find_comments(body);

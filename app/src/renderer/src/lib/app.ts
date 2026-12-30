@@ -39,6 +39,8 @@ export class Kept<T> {
 }
 
 export const config = new Kept<Config | null>(null)
+/** Where pages of the web are looked for: out there, and among those that are kept here. */
+export const webOf = (c: Config | null) => { const out = c?.web.on === true, here = c?.naget.topics.some(t => t.on) === true; return { out, here, any: out || here } }
 export const status = new Kept<Status | null>(null)
 export const update = new Kept<Update | null>(null)
 export const engine = new Kept<{ ready: boolean; error: string }>({ ready: false, error: '' })
@@ -120,12 +122,12 @@ export function useLook(): void {
   useEffect(() => {
     if (!c) return
     const r = document.documentElement, l = c.look
-    const accent = /^#[0-9a-f]{6}$/i.test(l.accent) ? l.accent : '#f5b83d'
+    const accent = /^#[0-9a-f]{6}$/i.test(l.accent) ? l.accent : '#d4b158'
     r.dataset.rows = l.rows
     r.dataset.os = window.crowler.platform
     r.dataset.glass = window.crowler.glass ? 'yes' : 'no'
     r.style.setProperty('--amber', accent)
-    r.style.setProperty('--accfg', light(accent) ? '#221803' : '#ffffff')
+    r.style.setProperty('--accfg', light(accent) ? '#1a1306' : '#ffffff')
     r.style.setProperty('--scale', String(Math.min(2, Math.max(0.7, l.scale))))
     let own = document.getElementById('own')
     if (!own) { own = document.createElement('style'); own.id = 'own'; document.head.append(own) }

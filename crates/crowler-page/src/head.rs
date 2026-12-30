@@ -10,7 +10,7 @@ use url::Url;
 
 use crate::dom::{BLOCKS, cut, el, flat_all, heading, letters, squeeze};
 use crate::main_part::{Raw, Reading, SENTENCE};
-use crate::{Link, Page, address, dates, last_name};
+use crate::{Link, Page, address, dates, details, last_name};
 
 #[derive(Default)]
 pub(crate) struct Head<'a> {
@@ -22,6 +22,10 @@ pub(crate) struct Head<'a> {
     pub wants_code: bool,
     /// The longest text for visitors whose browser runs no code.
     pub without_code: String,
+    pub heading: String,
+    /// What it says for programs to read, in scripts and in its head, where a name may come more than once.
+    pub data: Vec<Value>,
+    pub meta: Vec<(String, String)>,
 }
 
 impl Reading {
@@ -82,7 +86,7 @@ impl Reading {
                             }
                             "h2" if h2.len() < 3 => h2.push(heading(n)),
                             "script" => match e.attr("type").unwrap_or("") {
-                                "application/ld+json" => data.extend(serde_json::from_str::<Value>(text().trim().trim_end_matches(';')).ok()),
+                                t if t.trim().eq_ignore_ascii_case("application/ld+json") => data.extend(details::written(&text())),
                                 _ if e.attr("src").is_some() || text().len() > 200 => h.scripts += 1,
                                 _ => {}
                             },
@@ -96,8 +100,11 @@ impl Reading {
                             "meta" => {
                                 if let Some(c) = e.attr("content").map(str::trim).filter(|c| !c.is_empty()) {
                                     for k in ["property", "name", "itemprop", "http-equiv"] {
-                                        if let Some(k) = e.attr(k) {
-                                            meta.entry(k.to_lowercase()).or_insert_with(|| c.to_string());
+                                        if let Some(k) = e.attr(k).map(str::to_lowercase) {
+                                            if h.meta.len() < 300 {
+                                                h.meta.push((k.clone(), c.to_string()));
+                                            }
+                                            meta.entry(k).or_insert_with(|| c.to_string());
                                         }
                                     }
                                 }
@@ -121,12 +128,12 @@ impl Reading {
                                 }
                             }
                             "a" | "area" | "frame" => links.push(n),
-                            "time" if times.len() < 8 => times.extend(e.attr("datetime").and_then(dates::read)),
+                            "time" if times.len() < 8 => times.extend(e.attr("datetime").and_then(dates::day)),
                             "input" => p.asks_password |= e.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("password")),
                             _ => {}
                         }
                         if let Some(prop) = e.attr("itemprop") {
-                            let value = || e.attr("datetime").or(e.attr("content")).and_then(dates::read);
+                            let value = || e.attr("datetime").or(e.attr("content")).and_then(dates::day);
                             match prop {
                                 "datePublished" => item_made = item_made.or_else(value),
                                 "dateModified" => item_changed = item_changed.or_else(value),
@@ -200,11 +207,12 @@ impl Reading {
             p.lang = m(&["content-language", "og:locale", "dc.language"]);
         }
         p.lang = p.lang.split(['-', '_', ',']).next().unwrap_or("").trim().to_lowercase();
-        let day = |keys: &[&str]| keys.iter().filter_map(|k| meta.get(*k)).find_map(|v| dates::read(v));
+        let day = |keys: &[&str]| keys.iter().filter_map(|k| meta.get(*k)).find_map(|v| dates::day(v));
         p.made = day(&["article:published_time", "datepublished", "date", "dc.date", "dc.date.issued", "dcterms.created", "citation_publication_date", "parsely-pub-date", "pubdate"]).or(ld.made).or(item_made).or(times.first().copied());
         p.changed = day(&["article:modified_time", "og:updated_time", "datemodified", "last-modified", "dcterms.modified", "revised"]).or(ld.changed).or(item_changed);
         p.title = best_title(&m(&["og:title", "twitter:title"]), &title, &h1, &h2, &p.site, at);
         p.icon = icon.1.or_else(|| at.join("/favicon.ico").ok());
+        (h.heading, h.data) = (h1.into_iter().next().unwrap_or_default(), data);
         h.social = Some(m(&["og:image:secure_url", "og:image", "og:image:url", "twitter:image", "twitter:image:src"])).filter(|s| !s.is_empty()).or(Some(ld.picture).filter(|s| !s.is_empty())).and_then(|s| self.base.join(&s).ok()).filter(|u| matches!(u.scheme(), "http" | "https"));
         h.social_words = squeeze(&m(&["og:image:alt", "twitter:image:alt"]));
         p.refresh = meta.get("refresh").and_then(|c| {
@@ -312,7 +320,7 @@ impl Linked {
                 let p = v.get("image").map(|i| if let Value::Array(a) = i { a.first().unwrap_or(i) } else { i });
                 out.picture = p.and_then(|p| p.as_str().or_else(|| p.get("url").and_then(Value::as_str))).filter(|s| s.starts_with("http")).unwrap_or("").to_string();
             }
-            let day = |k: &str| v.get(k).and_then(Value::as_str).and_then(dates::read);
+            let day = |k: &str| v.get(k).and_then(Value::as_str).and_then(dates::day);
             out.made = out.made.or_else(|| day("datePublished"));
             out.changed = out.changed.or_else(|| day("dateModified"));
         }

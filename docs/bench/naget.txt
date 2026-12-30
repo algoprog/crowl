@@ -1,0 +1,31 @@
+Naget's context filter, its pages to keep and private collections, measured before they were built in (docs/services.md). Naget 0.17.0, a Mac with an M2 Pro whose cores were busy with
+other things, 29 December 2026. Everything that was sent was made up.
+
+1. The context filter (POST /read with a text and a question), from here to the last byte of the answer:
+
+letters sent        seconds
+ 20,000                0.37
+100,000                1.17
+300,000                2.89
+It takes 500,000 at most. Of 47,424 words it left the one sentence that answered. A question that nothing in a text answers
+gets a few sentences all the same. So Crowler sends 80,000 letters at most, and says that these sentences were picked, not
+that they are right.
+
+2. Pages to keep, by subject: 100 pages cost about 0.2 credits (1,000 credits are a dollar). Asked for 1,000 pages about "how
+tides work", Naget offered 964. A download that breaks off is given again within 15 minutes without a new price.
+
+3. Naget's program that encrypts (naget-local, 1 MB), alone:
+
+12,000 made-up documents, 31.8 million letters: written in 2.0 s as 8 files of 51 MB together. All of them read again, in the
+13 turns that it takes, in 2.4 s with at most 95 MB of memory: each text was the same as before.
+160 small changes to an index of 12 MB, one after the other: 48 to 250 ms each, 1.2 s at most, about 0.5 MB to send each time.
+There were never more than 5 files.
+
+4. The whole way, with two Crowlers and naget.com: 1,501 made-up notes.
+
+                                                     seconds
+fetch the program, encrypt all, send 4.9 MB              2.9
+the other one: fetch, open, all of it found              3.6
+one note changed: sent                                   0.6
+the other one has the change                             1.1
+At Naget the collection was called crowler-c65d97cd9faf, was encrypted and private, and gone after it was deleted.

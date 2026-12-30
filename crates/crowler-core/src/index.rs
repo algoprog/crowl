@@ -13,6 +13,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::ahead::Asked;
+use crate::automatic::{self, At, Automatic, FILES, SORTS, WAY};
 use crate::best;
 use crate::chunk::{self, Form, OVERVIEW, Sizes};
 use crate::collections::{EVERYTHING, PART, Tree, bare, folder, is_folder, shown as in_short};
@@ -41,13 +42,35 @@ impl In {
         !self.sets.contains(&true) && !self.sources.contains(&true)
     }
 }
+/// What is in an automatic collection, or in a part of one.
+struct Sorted {
+    kinds: u32,
+    /// By the number of a source, and those as a zone has them. None: from all.
+    sources: Option<Vec<bool>>,
+    bits: u32,
+    /// Among these alone: what has some endings, or lies in one place.
+    items: Option<Arc<Items>>,
+}
+impl Sorted {
+    fn has(&self, item: u32, b: &Brief) -> bool {
+        self.has_all(b.src, b.kind) && self.items.as_ref().is_none_or(|i| i.has(item))
+    }
+    /// The same for all of a kind that comes from a source, as far as these say it.
+    fn has_all(&self, src: u16, kind: u8) -> bool {
+        self.kinds >> kind & 1 == 1 && self.sources.as_ref().is_none_or(|s| s.get(src as usize) == Some(&true))
+    }
+    fn zone(&self, n: usize, z: &Zone) -> bool {
+        z.kinds & self.kinds != 0 && z.sources & self.bits != 0 && self.items.as_ref().is_none_or(|i| i.some_in(n))
+    }
+}
 /// Which collections are looked in.
 struct Scope {
     /// Those that were asked for, and a bit for each of their sets and sources as a zone has them.
     some: In,
     bits: [u32; 2],
-    /// What is in the folders that were asked for beside them.
+    /// What is in the folders that were asked for beside them, and in the automatic collections.
     folders: Option<Arc<Items>>,
+    sorted: Vec<Sorted>,
     /// Everything is.
     all: bool,
     /// What a collection keeps apart is only found in that one.
@@ -55,19 +78,22 @@ struct Scope {
     /// Nothing that is in these collections and folders.
     not: In,
     not_folders: Option<Arc<Items>>,
+    not_sorted: Vec<Sorted>,
 }
 impl Scope {
     fn has(&self, item: u32, b: &Brief) -> bool {
         let among = |some: &Option<Arc<Items>>| some.as_ref().is_some_and(|f| f.has(item));
-        let is = self.some.has(b.src, b.set) || (self.all || among(&self.folders)) && !self.apart.has(b.src, b.set);
-        is && !self.not.has(b.src, b.set) && !among(&self.not_folders)
+        let is = self.some.has(b.src, b.set) || (self.all || among(&self.folders) || self.sorted.iter().any(|s| s.has(item, b))) && !self.apart.has(b.src, b.set);
+        is && !self.not.has(b.src, b.set) && !among(&self.not_folders) && !self.not_sorted.iter().any(|s| s.has(item, b))
     }
-    /// The same for all that comes from a source and is in a set, where no folders are asked for.
-    fn has_all(&self, src: u16, set: u16) -> bool {
-        (self.some.has(src, set) || self.all && !self.apart.has(src, set)) && !self.not.has(src, set)
+    /// The same for all of a kind that comes from a source and is in a set, where nothing is asked for that has to be
+    /// looked up.
+    fn has_all(&self, src: u16, kind: u8, set: u16) -> bool {
+        let among = |some: &[Sorted]| some.iter().any(|s| s.has_all(src, kind));
+        (self.some.has(src, set) || (self.all || among(&self.sorted)) && !self.apart.has(src, set)) && !self.not.has(src, set) && !among(&self.not_sorted)
     }
     fn zone(&self, n: usize, z: &Zone) -> bool {
-        self.all || z.sets & self.bits[0] != 0 || z.sources & self.bits[1] != 0 || self.folders.as_ref().is_some_and(|f| f.some_in(n))
+        self.all || z.sets & self.bits[0] != 0 || z.sources & self.bits[1] != 0 || self.folders.as_ref().is_some_and(|f| f.some_in(n)) || self.sorted.iter().any(|s| s.zone(n, z))
     }
 }
 /// A bit for each of these that is wanted, which some share.
@@ -203,6 +229,19 @@ const CHANGES: usize = 50_000;
 const TO_SORT: usize = 1 << 15;
 /// So many items that a filter lets through are looked up one by one.
 const NAMED: usize = 2000;
+/// So many of them say whether all are in one place.
+const TASTED: usize = 512;
+/// The places in so many sources are remembered.
+const WAYS: usize = 8;
+
+/// Where the things of a source lie in it, as it was at a time.
+struct Ways {
+    changes: u64,
+    made: Instant,
+    took: Duration,
+    /// Every place that has something right in it, with what that is.
+    all: std::collections::BTreeMap<String, Vec<u32>>,
+}
 
 /// What is worked out from the settings, for as long as they stay these.
 struct Own {
@@ -244,6 +283,10 @@ pub struct Index {
     names: RwLock<HashMap<String, String>>,
     /// Sources that are switched off: what is kept of them is not found.
     hidden: RwLock<HashSet<String>>,
+    /// Sources that are found only where somebody looks in them, or in what they are a part of.
+    aside: RwLock<HashSet<String>>,
+    /// The places in the sources whose parts were looked at last, by the numbers of these.
+    ways: Mutex<Vec<(u16, Arc<Ways>)>>,
     /// All that is kept was gone over by the rule there is now for what is learned.
     gone_over: AtomicBool,
     /// Goes up with every change, so that others know when to look again.
@@ -289,6 +332,28 @@ pub struct Folder {
     /// So many things are in it and in those below.
     pub items: usize,
     /// Of those below some have enough in them to be told of as well.
+    pub more: bool,
+}
+
+/// A collection that is there by itself, or a part of one.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Offer {
+    /// By this it is looked in, as another collection by its id.
+    pub id: String,
+    pub name: String,
+    /// A folder's whole path, and that of a place that is a folder.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    /// The names on the way to it, where it was looked for by its own.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub under: String,
+    /// "sort", "source", "place" or "folder".
+    pub what: &'static str,
+    /// What its things come from, when that is one source.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    pub items: usize,
+    /// It has parts of its own.
     pub more: bool,
 }
 
@@ -485,6 +550,8 @@ impl Index {
             sources: RwLock::new(sources),
             names: RwLock::new(HashMap::new()),
             hidden: RwLock::default(),
+            aside: RwLock::default(),
+            ways: Mutex::default(),
             gone_over: AtomicBool::new(false),
             changes: AtomicU64::new(1),
         };
@@ -576,9 +643,18 @@ impl Index {
             self.changed();
         }
     }
+    /// Items of these sources are not found with everything else: only by who looks in the source, or in a collection.
+    pub fn set_aside(&self, ids: HashSet<String>) {
+        if *self.aside.read() != ids {
+            *self.aside.write() = ids;
+            self.changed();
+        }
+    }
     /// Which sources are searched, by their number, of those asked for (none: all). None when that is every one.
     fn searched(&self, asked: &[String]) -> Option<Vec<bool>> {
-        let hidden = self.hidden.read();
+        self.but(asked, &self.hidden.read())
+    }
+    fn but(&self, asked: &[String], hidden: &HashSet<String>) -> Option<Vec<bool>> {
         if asked.is_empty() && hidden.is_empty() {
             return None;
         }
@@ -593,7 +669,24 @@ impl Index {
         Known {
             sources: self.sources.read().iter().map(|(_, id)| (id.clone(), self.source_name(id))).collect(),
             collections: self.tree().1.paths().chain([(EVERYTHING, EVERYTHING)]).map(|(id, path)| (id.into(), path.into())).collect(),
+            automatic: self.automatic_names(),
         }
+    }
+    /// What the automatic collections are called, each name with the id. Where a sort of things comes from several
+    /// sources, these are parts of it.
+    fn automatic_names(&self) -> Vec<(String, String)> {
+        if self.of_app || !self.config().look.automatic {
+            return vec![];
+        }
+        let mut all: Vec<(String, String)> = SORTS.iter().flat_map(|s| s.names().map(|name| (Automatic::all(s).to_string(), name))).collect();
+        let tally = self.store.tally().unwrap_or_default();
+        for (n, source) in self.sources.read().iter().filter(|s| s.1 != FILES) {
+            for sort in SORTS.iter().filter(|s| s.part_of.is_empty() && tally.iter().any(|t| t.0 == *n && s.kinds() >> t.1 & 1 == 1)) {
+                let part = Automatic::all(sort).of(At::Source(source.clone(), vec![]));
+                all.push((part.to_string(), part.path(|s| self.source_name(s))));
+            }
+        }
+        all
     }
 
     // ---- collections
@@ -614,7 +707,16 @@ impl Index {
     /// What is meant by these names of collections: ids, and folders as the index names them. Of the `closed` ones nothing
     /// is known, and nothing is in a folder of which nothing is kept: that is said, or nobody would find out why.
     pub fn called(&self, names: &[String], closed: &[String]) -> Result<Vec<String>> {
-        let all = self.config().collections_called(names, closed)?;
+        let c = self.config();
+        let one = |name: &String| {
+            if let Some(a) = Automatic::read(name).filter(|_| !self.of_app) {
+                return Ok(a.to_string());
+            }
+            let own = c.collections_called(std::slice::from_ref(name), closed).map(|mut one| one.remove(0));
+            // what somebody made goes before what is there by itself
+            own.or_else(|e| { let called = crate::words::fold(name.trim()); self.automatic_names().into_iter().find(|n| crate::words::fold(&n.1) == called).map(|n| n.0).ok_or(e) })
+        };
+        let all = names.iter().map(one).collect::<Result<Vec<_>>>()?;
         match self.folders_among(&all).iter().find(|f| !self.words.has_folder(f)) {
             Some(f) => bail!("Crowler has nothing from “{}”. It knows what is in the folders that are read for everything or for a collection, and pages of the websites it reads.", in_short(f)),
             None => Ok(all),
@@ -623,6 +725,85 @@ impl Index {
     /// Those of these names that are folders. An app calls its collections as it likes.
     fn folders_among(&self, names: &[String]) -> Vec<String> {
         names.iter().filter(|c| !self.of_app && is_folder(c)).cloned().collect()
+    }
+    /// Those that are automatic collections.
+    fn automatic_among(&self, names: &[String]) -> Vec<Automatic> {
+        names.iter().filter(|_| !self.of_app).filter_map(|c| Automatic::read(c)).collect()
+    }
+    /// The sources that are meant by an id: the one that has it, or else all that belong to it. By their numbers.
+    fn numbers(&self, id: &str) -> Vec<bool> {
+        let all = self.sources.read();
+        let one = all.iter().any(|s| s.1 == id);
+        let mut may = vec![];
+        for (n, _) in all.iter().filter(|s| if one { s.1 == id } else { query::is_of(&s.1, id) }) {
+            may.resize(may.len().max(*n as usize + 1), false);
+            may[*n as usize] = true;
+        }
+        may
+    }
+    /// The sources that something in an automatic collection can come from. None: all.
+    fn sources_of(&self, a: &Automatic) -> Option<Vec<bool>> {
+        match &a.at {
+            At::Source(id, _) => Some(self.numbers(id)),
+            // what another source has in a folder is among the things of that source
+            At::Folder(path) if !path.contains("://") => Some(self.numbers(FILES)),
+            _ => None,
+        }
+    }
+    /// What an automatic collection asks beside kinds and sources: these alone may be found.
+    fn items_of(&self, a: &Automatic) -> Result<Option<Arc<Items>>> {
+        let within = if let At::Folder(path) = &a.at { std::slice::from_ref(path) } else { &[] };
+        let exts = a.sort.endings.iter().map(|e| e.to_string()).collect();
+        let marked = self.words.passing(&Filter { exts, ..Default::default() }, within, None)?.map(|p| p.0);
+        let At::Source(id, way) = &a.at else { return Ok(marked) };
+        if way.is_empty() {
+            return Ok(marked);
+        }
+        let there = self.placed(id, &way.join(WAY))?;
+        Ok(Some(Arc::new(marked.map_or(there.clone(), |m| m.and(&there)))))
+    }
+    fn sorted(&self, all: &[Automatic]) -> Result<Vec<Sorted>> {
+        let one = |a: &Automatic| {
+            let sources = self.sources_of(a);
+            Ok(Sorted { kinds: a.sort.kinds(), bits: sources.as_ref().map_or(u32::MAX, |s| bits(s)), sources, items: self.items_of(a)? })
+        };
+        all.iter().map(one).collect()
+    }
+    /// What lies in a place of these sources and below it.
+    fn placed(&self, source: &str, way: &str) -> Result<Items> {
+        let mut all = vec![];
+        for n in self.numbers(source).iter().enumerate().filter(|(_, is)| **is).map(|(n, _)| n as u16) {
+            all.extend(self.ways(n)?.all.iter().filter(|(at, _)| *at == way || automatic::below(way, at).is_some()).flat_map(|(_, items)| items).copied());
+        }
+        Ok(all.into_iter().collect())
+    }
+    /// The places in a source. To find them, all that comes from it is gone through: where that takes a while, they are
+    /// not found anew with each change.
+    fn ways(&self, src: u16) -> Result<Arc<Ways>> {
+        const SOON: Duration = Duration::from_millis(20);
+        let changes = self.changes();
+        let known = self.ways.lock().iter().find(|w| w.0 == src).map(|w| w.1.clone());
+        if let Some(w) = known.filter(|w| w.changes == changes || w.took > SOON && w.made.elapsed() < w.took * 20) {
+            return Ok(w);
+        }
+        let (began, source) = (Instant::now(), self.sources.read().iter().find(|s| s.0 == src).map(|s| s.1.clone()).unwrap_or_default());
+        let mut all: std::collections::BTreeMap<String, Vec<u32>> = Default::default();
+        self.store.each_place(src, |item, kind, title, place| {
+            for at in automatic::places(&source, kind, place, title) {
+                match all.get_mut(&at) {
+                    Some(items) => items.push(item),
+                    None => _ = all.insert(at, vec![item]),
+                }
+            }
+        })?;
+        let new = Arc::new(Ways { changes, made: Instant::now(), took: began.elapsed(), all });
+        let mut ways = self.ways.lock();
+        ways.retain(|w| w.0 != src);
+        ways.push((src, new.clone()));
+        if ways.len() > WAYS {
+            ways.remove(0);
+        }
+        Ok(new)
     }
     /// What is in these folders, also in those below them. None: there are no folders among these names.
     fn items_in(&self, folders: &[String]) -> Result<Option<Arc<Items>>> {
@@ -648,17 +829,48 @@ impl Index {
     fn scope(&self, f: &Filter) -> Result<Option<Scope>> {
         let c = self.config();
         let (folders, not_folders) = (self.folders_among(&f.collections), self.folders_among(&f.not_in));
-        let all = folders.len() == f.collections.len() || f.collections.iter().any(|c| c == EVERYTHING);
+        // what one automatic collection asks is told by the kinds, the sources and the marks, as with folders
+        let (sorted, not_sorted) = (self.automatic_among(&f.collections), self.automatic_among(&f.not_in));
+        let all = folders.len() == f.collections.len() || sorted.len() == 1 && f.collections.len() == 1 || f.collections.iter().any(|c| c == EVERYTHING);
         // what is kept apart is found in its own folders too
         let own = |c: &Collection| c.folders.iter().any(|own| { let own = folder(own); folders.iter().any(|f| f.starts_with(&own)) });
         let some = self.in_those(&f.collections.iter().map(String::as_str).collect());
         let apart = self.in_those(&c.collections.iter().filter(|c| c.apart && (folders.is_empty() || !own(c))).map(|c| c.id.as_str()).collect());
         let not = self.in_those(&f.not_in.iter().map(String::as_str).collect());
-        if all && apart.is_empty() && not.is_empty() && not_folders.is_empty() {
+        if all && apart.is_empty() && not.is_empty() && not_folders.is_empty() && not_sorted.is_empty() {
             return Ok(None);
         }
-        let folders = if all { None } else { self.items_in(&folders)? };
-        Ok(Some(Scope { bits: [bits(&some.sets), bits(&some.sources)], some, folders, all, apart, not, not_folders: self.items_in(&not_folders)? }))
+        let (folders, sorted) = if all { (None, vec![]) } else { (self.items_in(&folders)?, self.sorted(&sorted)?) };
+        Ok(Some(Scope { bits: [bits(&some.sets), bits(&some.sources)], some, folders, sorted, all, apart, not, not_folders: self.items_in(&not_folders)?, not_sorted: self.sorted(&not_sorted)? }))
+    }
+    /// The kinds and sources that a filter lets through, as a bit for each and by their numbers (none: all). Where only
+    /// automatic collections are looked in, also by what all of these have in common.
+    fn wanted(&self, f: &Filter) -> (u32, Option<Vec<bool>>) {
+        let mut kinds = 0u32;
+        for k in f.kinds.iter().copied().chain(f.groups.iter().flat_map(|g| Kind::ALL.iter().copied().filter(move |k| k.group() == *g))) {
+            kinds |= 1 << k as u8;
+        }
+        if kinds == 0 {
+            // "pdf" with "documents": both must hold, so an ending alone lets all kinds through
+            kinds = u32::MAX;
+        }
+        for k in Kind::ALL.iter().filter(|k| f.without.contains(&k.group())) {
+            kinds &= !(1 << *k as u8);
+        }
+        let aside = self.aside.read();
+        let mut sources = if aside.is_empty() || !f.sources.is_empty() || !f.collections.is_empty() { self.searched(&f.sources) } else { self.but(&[], &self.hidden.read().union(&aside).cloned().collect()) };
+        drop(aside);
+        let sorted = self.automatic_among(&f.collections);
+        if !sorted.is_empty() && sorted.len() == f.collections.len() {
+            kinds &= sorted.iter().fold(0, |all, a| all | a.sort.kinds());
+            if let Some(from) = sorted.iter().map(|a| self.sources_of(a)).collect::<Option<Vec<_>>>() {
+                let any = |n: usize| from.iter().any(|f| f.get(n) == Some(&true)) && sources.as_ref().is_none_or(|s| s.get(n) == Some(&true));
+                let most = from.iter().map(Vec::len).max().unwrap_or(0);
+                let both = (0..most).map(any).collect();
+                sources = Some(both);
+            }
+        }
+        (kinds, sources)
     }
     /// The settings for what comes from a source and is in the collections of this set.
     pub fn config_for(&self, source: &str, set: u16) -> Arc<Config> {
@@ -698,52 +910,79 @@ impl Index {
     /// How many things of each kind are in the collections and folders, and of the sources, that a filter names.
     pub fn counts_in(&self, f: &Filter) -> Result<Vec<(Kind, usize)>> {
         let mut all: std::collections::BTreeMap<u8, usize> = Default::default();
-        if !self.folders_among(&f.collections).is_empty() || !self.folders_among(&f.not_in).is_empty() {
+        self.tallied(f)?.into_iter().for_each(|((_, kind), n)| *all.entry(kind).or_default() += n);
+        Ok(all.into_iter().map(|(k, n)| (Kind::from_u8(k), n)).collect())
+    }
+    /// All that passes a filter, but for what is of the sources that this id names ("web" names each website). By their
+    /// numbers, in that order.
+    pub fn every(&self, f: &Filter, but: &str) -> Result<Vec<u32>> {
+        let (allowed, not) = (self.allowed(f, false)?, self.numbers(but));
+        let mut all = allowed.zones(|n, _| allowed.here(n).filter(|(_, b)| not.get(b.src as usize) != Some(&true)).map(|(i, _)| i).collect::<Vec<_>>()).concat();
+        all.sort_unstable();
+        Ok(all)
+    }
+    /// Those of these things that pass a filter.
+    pub fn among(&self, f: &Filter, items: &[u32]) -> Result<Vec<u32>> {
+        let allowed = self.allowed(f, false)?;
+        Ok(items.iter().copied().filter(|i| allowed.facts.brief(*i).is_some_and(|b| allowed.passes(*i, &b))).collect())
+    }
+    /// The same from each source, by its number, and of each kind, by its.
+    fn tallied(&self, f: &Filter) -> Result<std::collections::BTreeMap<(u16, u8), usize>> {
+        let mut all: std::collections::BTreeMap<(u16, u8), usize> = Default::default();
+        let named = || f.collections.iter().chain(&f.not_in).cloned().collect::<Vec<_>>();
+        let looked_up = |a: &Automatic| !a.sort.endings.is_empty() || matches!(&a.at, At::Folder(_)) || matches!(&a.at, At::Source(_, way) if !way.is_empty());
+        if !self.folders_among(&named()).is_empty() || self.automatic_among(&named()).iter().any(looked_up) {
             // what is in a folder is gone through
             let allowed = self.allowed(f, false)?;
-            let kinds = |n: usize, _: Zone| allowed.here(n).fold([0usize; 32], |mut kinds, (_, b)| { kinds[b.kind as usize % 32] += 1; kinds });
+            let kinds = |n: usize, _: Zone| allowed.here(n).fold(HashMap::new(), |mut kinds: HashMap<(u16, u8), usize>, (_, b)| { *kinds.entry((b.src, b.kind)).or_default() += 1; kinds });
             for here in allowed.zones(kinds) {
-                here.iter().enumerate().filter(|(_, n)| **n > 0).for_each(|(kind, n)| *all.entry(kind as u8).or_default() += n);
+                here.into_iter().for_each(|(of, n)| *all.entry(of).or_default() += n);
             }
         } else {
-            let (scope, may) = (self.scope(f)?, self.searched(&f.sources));
+            let (scope, (kinds, may)) = (self.scope(f)?, self.wanted(f));
             for (src, kind, set, n) in self.store.tally()? {
-                if scope.as_ref().is_none_or(|s| s.has_all(src, set)) && may.as_ref().is_none_or(|m| m.get(src as usize) == Some(&true)) && !f.without.contains(&Kind::from_u8(kind).group()) {
-                    *all.entry(kind).or_default() += n;
+                if kinds >> kind & 1 == 1 && scope.as_ref().is_none_or(|s| s.has_all(src, kind, set)) && may.as_ref().is_none_or(|m| m.get(src as usize) == Some(&true)) {
+                    *all.entry((src, kind)).or_default() += n;
                 }
             }
         }
-        Ok(all.into_iter().map(|(k, n)| (Kind::from_u8(k), n)).collect())
+        Ok(all)
     }
     /// The folders right in this one that have at least so many things in them which pass a filter, those with most first
     /// and at most so many. In none: the outermost of all files. One that only leads to another is passed over.
     pub fn folders(&self, of: &str, f: &Filter, least: usize, most: usize) -> Result<Vec<Folder>> {
         let allowed = self.allowed(f, false)?;
-        // with about how much is in each: no less than there is
+        let passing = |path: &str| self.words.in_folder(path, &|i| allowed.facts.brief(i).is_some_and(|b| allowed.passes(i, &b)));
+        // with about how much is in each: no less than there is. That says little of how much there is of some kinds
+        let some_kinds = allowed.kinds != u32::MAX;
         let enough = |of: &str| -> Result<Vec<(String, u64)>> {
             let mut some: Vec<(String, u64)> = self.words.folders(of)?.into_iter().filter(|f| f.1 >= least.max(1) as u64).collect();
+            if some_kinds {
+                some = some.into_par_iter().map(|(path, _)| Ok((passing(&path)? as u64, path))).collect::<Result<Vec<_>>>()?.into_iter().map(|(n, path)| (path, n)).filter(|f| f.1 >= least.max(1) as u64).collect();
+            }
             some.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             Ok(some)
         };
+        // (a folder is a thing in the one above it too, where folders are among what is looked for. On the web nothing is one)
+        let itself = |path: &str| u64::from(!path.contains("://") && allowed.kinds >> Kind::Folder as u8 & 1 == 1);
         let mut some = enough(&if of.is_empty() { String::new() } else { folder(of) })?;
         // the one folder that all files are in says no more than everything does
-        while of.is_empty() && let [(one, _)] = &some[..] {
+        let mut whole = 0;
+        while of.is_empty() && let [(one, n)] = &some[..] && n + itself(one) >= whole {
             let below = enough(one)?;
             if below.is_empty() {
                 break;
             }
-            some = below;
+            (whole, some) = (*n, below);
         }
         let mut all = vec![];
         for (mut path, mut about) in some {
             let mut below = enough(&path)?;
-            // (that other one is a thing in it too, but on the web nothing is a folder)
-            let itself = !path.contains("://") as u64;
-            while let Some((next, n)) = below.first().cloned().filter(|b| b.1 + itself >= about) {
+            while let Some((next, n)) = below.first().cloned().filter(|b| b.1 + itself(&path) >= about) {
                 (path, about) = (next, n);
                 below = enough(&path)?;
             }
-            let items = self.words.in_folder(&path, &|i| allowed.facts.brief(i).is_some_and(|b| allowed.passes(i, &b)))?;
+            let items = passing(&path)?;
             if items >= least.max(1) {
                 all.push(Folder { path: bare(&path).into(), items, more: !below.is_empty() });
             }
@@ -766,6 +1005,165 @@ impl Index {
         }
         all.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(all)
+    }
+    /// The collections that are there by themselves, each with how much is in it of what passes a filter. Or the parts of
+    /// one, those with most in them first and at most so many; where all is in one of them, its parts.
+    pub fn offered(&self, of: Option<&Automatic>, f: &Filter, most: usize) -> Result<Vec<Offer>> {
+        if self.of_app {
+            return Ok(vec![]);
+        }
+        let mut all = match of {
+            Some(a) => self.parts_of(a, f, most)?,
+            None => SORTS.iter().filter(|s| s.part_of.is_empty()).map(|s| self.offer(&Automatic::all(s), f)).collect::<Result<Vec<_>>>()?.into_iter().filter(|o| o.items > 0).collect(),
+        };
+        // two folders of one name are told apart by the ones that they are in
+        let named = all.iter().fold(HashMap::new(), |mut n: HashMap<String, usize>, o| { *n.entry(o.name.clone()).or_default() += 1; n });
+        for o in all.iter_mut().filter(|o| !o.path.is_empty() && named[&o.name] > 1) {
+            let up = o.path[..o.path.len() - o.name.len().min(o.path.len())].trim_end_matches(['/', '\\']);
+            if let Some(up) = up.rsplit(['/', '\\']).next().filter(|up| !up.is_empty()) {
+                o.name = format!("{up}{}{}", if o.path.contains('\\') { '\\' } else { '/' }, o.name);
+            }
+        }
+        Ok(all)
+    }
+    /// The automatic collections and their parts that are called so, or have a word in their name that begins so: at most
+    /// so many. Those further in come later, and are not looked for longer than somebody would wait.
+    pub fn offered_as(&self, name: &str, f: &Filter, most: usize) -> Result<Vec<Offer>> {
+        const PATIENCE: Duration = Duration::from_millis(400);
+        const PARTS: usize = 1000;
+        let (began, name) = (Instant::now(), crate::words::fold(name.trim()));
+        let fits = |n: &str| { let n = crate::words::fold(n); n.starts_with(&name) || n.match_indices(|c: char| !c.is_alphanumeric()).any(|(i, sign)| n[i + sign.len()..].starts_with(&name)) };
+        // (a sort of things also by what else people call it)
+        let called = |o: &Offer| fits(&o.name) || o.what == "sort" && Automatic::read(&o.id).is_some_and(|a| a.sort.names().skip(1).any(|n| fits(&n)));
+        let mut found = vec![];
+        let mut left: std::collections::VecDeque<(Option<Automatic>, String)> = [(None, String::new())].into();
+        while let Some((of, under)) = left.pop_front().filter(|_| !name.is_empty() && found.len() < most && began.elapsed() < PATIENCE) {
+            for mut o in self.offered(of.as_ref(), f, PARTS)? {
+                if o.more {
+                    left.push_back((Automatic::read(&o.id), if under.is_empty() { o.name.clone() } else { format!("{under}{PART}{}", o.name) }));
+                }
+                if called(&o) {
+                    o.under = under.clone();
+                    found.push(o);
+                }
+            }
+        }
+        found.truncate(most);
+        Ok(found)
+    }
+    /// An automatic collection, or a part of one, as it is offered.
+    pub fn offer(&self, a: &Automatic, f: &Filter) -> Result<Offer> {
+        let f = Filter { collections: vec![a.to_string()], ..f.clone() };
+        let tally = self.tallied(&f)?;
+        let items = tally.values().sum();
+        let mut o = Offer { id: a.to_string(), name: a.name(|s| self.source_name(s)), path: String::new(), under: String::new(), what: "sort", source: String::new(), items, more: false };
+        match &a.at {
+            At::All => {}
+            At::Source(id, way) => {
+                (o.what, o.source) = (if way.is_empty() { "source" } else { "place" }, id.clone());
+                o.path = way.last().filter(|p| is_folder(p)).cloned().unwrap_or_default();
+            }
+            At::Folder(path) => (o.what, o.path) = ("folder", in_short(path)),
+        }
+        // from several sources, or of several forms: these are its parts
+        let (mut from, mut kinds): (HashSet<u16>, HashSet<u8>) = Default::default();
+        tally.keys().for_each(|(src, kind)| { from.insert(*src); kinds.insert(*kind); });
+        o.more = items > 1 && (from.len() > 1 || kinds.len() > 1 && a.sort.parts().next().is_some() || self.lies_apart(&f)?);
+        Ok(o)
+    }
+    /// Whether what passes a filter lies in several places, as far as some of it from everywhere says.
+    fn lies_apart(&self, f: &Filter) -> Result<bool> {
+        const EACH: usize = 8;
+        let allowed = self.allowed(f, false)?;
+        let zones = allowed.zones(|n, _| n);
+        let some: Vec<u32> = zones.iter().step_by(zones.len().div_ceil(TASTED / EACH).max(1)).flat_map(|z| {
+            let here: Vec<u32> = allowed.here(*z).map(|i| i.0).collect();
+            let step = if zones.len() == 1 { here.len().div_ceil(TASTED) } else { here.len().div_ceil(EACH) };
+            here.into_iter().step_by(step.max(1)).collect::<Vec<_>>()
+        }).collect();
+        self.store.apart(&some)
+    }
+    fn parts_of(&self, a: &Automatic, f: &Filter, most: usize) -> Result<Vec<Offer>> {
+        let mut all = match &a.at {
+            At::Folder(path) => self.folders_of(a, path, f, most)?,
+            At::Source(id, way) => self.places_of(a, id, way, f)?,
+            At::All => {
+                let whole = self.tallied(&Filter { collections: vec![a.to_string()], ..f.clone() })?;
+                let mut all = self.folders_of(a, "", f, most)?;
+                let sources: HashSet<u16> = whole.keys().map(|k| k.0).collect();
+                let sources: Vec<String> = self.sources.read().iter().filter(|s| s.1 != FILES && sources.contains(&s.0)).map(|s| s.1.clone()).collect();
+                for id in sources {
+                    all.push(self.offer(&a.of(At::Source(id, vec![])), f)?);
+                }
+                // one form of things says no more than all of them do
+                let mut forms = a.sort.parts().map(|s| self.offer(&Automatic::all(s), f)).collect::<Result<Vec<_>>>()?;
+                forms.retain(|o| o.items > 0);
+                if forms.len() > 1 {
+                    all.sort_by(|a, b| b.items.cmp(&a.items).then_with(|| a.name.cmp(&b.name)));
+                    all.truncate(most);
+                    forms.extend(all);
+                    return Ok(forms);
+                }
+                if let [one] = &all[..] && one.items == whole.values().sum::<usize>() {
+                    let one = Automatic::read(&one.id).filter(|_| one.more);
+                    return one.map_or(Ok(vec![]), |one| self.parts_of(&one, f, most));
+                }
+                all
+            }
+        };
+        all.sort_by(|a, b| b.items.cmp(&a.items).then_with(|| a.name.cmp(&b.name)));
+        all.truncate(most);
+        Ok(all)
+    }
+    /// The folders right in this one with files of a sort in them. In none: the outermost.
+    fn folders_of(&self, a: &Automatic, path: &str, f: &Filter, most: usize) -> Result<Vec<Offer>> {
+        let sources = if path.contains("://") { f.sources.clone() } else { vec![FILES.into()] };
+        let f = Filter { collections: vec![Automatic::all(a.sort).to_string()], sources, ..f.clone() };
+        let one = |f: Folder| {
+            let one = a.of(At::Folder(folder(&f.path)));
+            Offer { id: one.to_string(), name: one.name(|s| s.into()), path: in_short(&f.path), under: String::new(), what: "folder", source: String::new(), items: f.items, more: f.more }
+        };
+        Ok(self.folders(path, &f, 1, most)?.into_iter().map(one).collect())
+    }
+    /// The places right in one of a source that have things of a sort in them. One that only leads to another is passed
+    /// over.
+    fn places_of(&self, a: &Automatic, source: &str, way: &[String], f: &Filter) -> Result<Vec<Offer>> {
+        let allowed = self.allowed(&Filter { collections: vec![a.of(At::Source(source.into(), vec![])).to_string()], ..f.clone() }, false)?;
+        let passes = |i: &&u32| allowed.facts.brief(**i).is_some_and(|b| allowed.passes(**i, &b));
+        let mut way = way.join(WAY);
+        // each place that has something right in it, with how much
+        let mut there: std::collections::BTreeMap<String, usize> = Default::default();
+        for n in self.numbers(source).iter().enumerate().filter(|(_, is)| **is).map(|(n, _)| n as u16) {
+            for (at, items) in self.ways(n)?.all.iter().filter(|(at, _)| **at == way || automatic::below(&way, at).is_some()) {
+                let n = items.iter().filter(passes).count();
+                if n > 0 {
+                    *there.entry(at.clone()).or_default() += n;
+                }
+            }
+        }
+        loop {
+            let itself = there.contains_key(&way);
+            // by the next name on the way: how much there is, and in how many places
+            let mut next: std::collections::BTreeMap<&str, (usize, usize)> = Default::default();
+            for (rest, n) in there.iter().filter_map(|(at, n)| Some((automatic::below(&way, at)?, n))).filter(|(rest, _)| !rest.is_empty()) {
+                let here = next.entry(rest.split(WAY).next().unwrap_or(rest)).or_default();
+                *here = (here.0 + n, here.1 + 1);
+            }
+            let to = |name: &str| if way.is_empty() { name.to_string() } else { format!("{way}{WAY}{name}") };
+            if let (false, 1, Some((name, (_, places)))) = (itself, next.len(), next.first_key_value()) {
+                let on = to(name);
+                if *places == 1 && there.contains_key(&on) {
+                    return Ok(vec![]);
+                }
+                way = on;
+                continue;
+            }
+            let one = |(name, (items, places)): (&&str, &(usize, usize))| {
+                let one = a.of(At::Source(source.into(), to(name).split(WAY).map(String::from).collect()));
+                Offer { id: one.to_string(), name: one.name(|s| s.into()), path: Some(name.to_string()).filter(|n| is_folder(n)).unwrap_or_default(), under: String::new(), what: "place", source: source.into(), items: *items, more: *places > 1 }
+            };
+            return Ok(next.iter().map(one).collect());
+        }
     }
     /// These items are in other collections now: those of the set with this number. What is learned otherwise there is
     /// gone over.
@@ -990,6 +1388,7 @@ impl Index {
     /// Lets go of memory and tidies the journal, when nothing more comes in for now.
     pub fn rest(&self) -> Result<()> {
         self.words.rest();
+        self.ways.lock().clear();
         self.written()?;
         self.store.settle()
     }
@@ -1198,28 +1597,39 @@ impl Index {
 
     /// `found`: only what the word index and the vectors find will be asked about, and not what is just coming in.
     fn allowed(&self, f: &Filter, found: bool) -> Result<Allowed> {
-        let mut kinds = 0u32;
-        for k in f.kinds.iter().copied().chain(f.groups.iter().flat_map(|g| Kind::ALL.iter().copied().filter(move |k| k.group() == *g))) {
-            kinds |= 1 << k as u8;
-        }
-        if kinds == 0 {
-            // "pdf" with "documents": both must hold, so an ending alone lets all kinds through
-            kinds = u32::MAX;
-        }
-        for k in Kind::ALL.iter().filter(|k| f.without.contains(&k.group())) {
-            kinds &= !(1 << *k as u8);
-        }
-        let sources = self.searched(&f.sources);
+        let (kinds, sources) = self.wanted(f);
         let bits = sources.as_ref().map_or(u32::MAX, |s| bits(s));
         let known = found.then(|| crate::lexical::Known {
             kinds,
             sources: sources.as_ref().map(|may| self.sources.read().iter().filter(|(n, _)| may.get(*n as usize) == Some(&true)).map(|(_, id)| id.clone()).collect()),
         });
-        let within = self.folders_among(&f.collections);
-        let (mut only, places) = self.words.passing(f, if within.len() == f.collections.len() { &within } else { &[] }, known.as_ref())?.unzip();
+        let mut within = self.folders_among(&f.collections);
+        if within.len() < f.collections.len() {
+            within.clear();
+        }
+        // what a single automatic collection asks beside its kinds and sources is asked of the marks with the rest
+        let mut asked = std::borrow::Cow::Borrowed(f);
+        let mut there = None;
+        if let ([_], [one]) = (&f.collections[..], &self.automatic_among(&f.collections)[..]) {
+            match &one.at {
+                At::Folder(path) => within.push(path.clone()),
+                At::Source(id, way) if !way.is_empty() => there = Some(self.placed(id, &way.join(WAY))?),
+                _ => {}
+            }
+            if !one.sort.endings.is_empty() && f.exts.is_empty() {
+                asked.to_mut().exts = one.sort.endings.iter().map(|e| e.to_string()).collect();
+            } else if !one.sort.endings.is_empty() {
+                let these = self.items_of(&Automatic::all(one.sort))?;
+                there = these.map(|t| there.map_or_else(|| (*t).clone(), |o: Items| o.and(&t)));
+            }
+        }
+        let (mut only, places) = self.words.passing(&asked, &within, known.as_ref())?.unzip();
+        if let Some(there) = there {
+            only = Some(Arc::new(only.map_or(there.clone(), |o: Arc<Items>| o.and(&there))));
+        }
         let scope = self.scope(f)?;
         // what is in a small collection is soon named one by one, and then nothing else has to be looked at
-        if let Some(s) = scope.as_ref().filter(|s| !s.all) {
+        if let Some(s) = scope.as_ref().filter(|s| !s.all && s.sorted.is_empty()) {
             let numbers = |of: &[bool]| of.iter().enumerate().filter(|(_, may)| **may).map(|(i, _)| i as u16).collect::<Vec<_>>();
             let n = s.folders.as_ref().map_or(0, |f| f.len()) + self.store.tally()?.iter().filter(|t| s.some.has(t.0, t.2)).map(|t| t.3).sum::<usize>();
             if n <= NAMED && only.as_ref().is_none_or(|o: &Arc<Items>| o.len() > n) {
@@ -2254,6 +2664,85 @@ mod tests {
     }
 
     #[test]
+    fn each_sort_of_things_is_a_collection_with_parts() {
+        let d = tempfile::tempdir().unwrap();
+        let ix = Index::open(d.path(), with(json!([{"id": "diary", "apart": true}, {"id": "trips", "sources": ["slack:harbour"]}]))).unwrap();
+        ix.set_model("test", 64).unwrap();
+        let src = |id: &str, name: &str| ix.source(id, name).unwrap();
+        let (files, work, home, slack, chats, photos, web) = (src("files", "Files"), src("outlook-work:anna", "Outlook, work"), src("imap:home", "Home mail"), src("slack:harbour", "Slack, Harbour"), src("downloads", "Downloads"), src("photos", "Photos"), src("web:docs", "Docs"));
+        let boat = "The boat to the island leaves at nine.";
+        let at = |kind: Kind, id: &str, title: &str, place: &str| { let mut f = item(kind, id, title, boat); f.place = place.into(); f };
+        let file = |kind: Kind, path: &str| item(kind, path, path.rsplit('/').next().unwrap(), boat);
+        let put = |src: u16, all: Vec<Found>| _ = ix.put_all(src, 1, all).unwrap();
+        put(work, vec![at(Kind::Mail, "1", "Lease", "Inbox"), at(Kind::Mail, "2", "Tiles", "Inbox"), at(Kind::Mail, "3", "Crew", "Projects / Ferry"), at(Kind::Mail, "4", "Plan", "Projects / Pier"), at(Kind::Event, "5", "Meeting", "Calendar")]);
+        put(home, vec![at(Kind::Mail, "1", "Aunt", "home@example.com / Inbox"), at(Kind::Mail, "2", "Offer", "home@example.com / Spam")]);
+        put(slack, vec![at(Kind::Message, "1", "#ferry", "Harbour"), at(Kind::Message, "2", "#ferry", "Harbour"), at(Kind::Message, "3", "Tom", "Harbour")]);
+        put(chats, vec![at(Kind::Message, "1", "Marta", "Telegram"), at(Kind::Message, "2", "Marta", "Telegram")]);
+        put(photos, vec![at(Kind::Image, "1", "IMG_1", "Lisbon, Family"), at(Kind::Image, "2", "IMG_2", "Lisbon"), at(Kind::Image, "3", "IMG_3", "")]);
+        let mut all: Vec<Found> = (0..4).map(|i| file(Kind::Image, &format!("/anna/Photos/2025/{i}.jpg"))).collect();
+        all.extend((0..2).map(|i| file(Kind::Image, &format!("/anna/Photos/2024/Porto/{i}.jpg"))));
+        all.extend([file(Kind::Image, "/anna/Code/site/public/logo.png"), file(Kind::Code, "/anna/Code/site/a.rs"), file(Kind::Code, "/anna/Code/site/b.rs")]);
+        all.extend([file(Kind::Document, "/anna/Papers/lease.pdf"), file(Kind::Document, "/anna/Papers/tiles.docx"), file(Kind::Sheet, "/anna/Papers/Money/budget.xlsx"), within(file(Kind::Document, "/anna/Diary/may.md"), &["diary"])]);
+        put(files, all);
+        put(web, vec![item(Kind::Page, "https://docs.example.com/guide/a", "A", boat), item(Kind::Page, "https://docs.example.com/news", "News", boat)]);
+        settle(&ix);
+
+        // what is offered, and what is in each: as many as are found there, by words and by meaning
+        let find = |id: &str| {
+            let some = ix.called(&[id.to_string()], &[]).unwrap();
+            let r = |text: &str| Request { text: text.into(), filter: Filter { collections: some.clone(), ..Default::default() }, limit: 90, ..Default::default() };
+            let q = meaning("boat island");
+            let n = [ix.search(&r("boat"), Some(&q)), ix.search(&r("boat"), None), ix.search(&r(""), None)].map(|a| { let mut all: Vec<u32> = a.unwrap().results.iter().flat_map(|h| std::iter::once(h.item.id).chain(h.also.iter().map(|a| a.0))).collect(); all.sort(); all });
+            assert!(n[0] == n[1] && n[1] == n[2], "{id}: {n:?}");
+            assert_eq!(n[0].len(), ix.counts_in(&r("").filter).unwrap().iter().map(|k| k.1).sum::<usize>(), "{id}");
+            n[0].len()
+        };
+        let told = |of: &str| {
+            let all = ix.offered(Automatic::read(of).as_ref(), &Filter::default(), 9).unwrap();
+            all.iter().for_each(|o| assert_eq!(find(&o.id), o.items, "{}", o.id));
+            all.into_iter().map(|o| format!("{} {}{}", o.name, o.items, if o.more { " …" } else { "" })).collect::<Vec<_>>()
+        };
+        // (what is kept apart is in none of them)
+        assert_eq!(told(""), ["Emails 6 …", "Messages 5 …", "Documents 3 …", "Images 10 …", "Calendar 1", "Web pages 2", "Code 2"]);
+        assert_eq!(told("@emails"), ["Outlook, work 4 …", "Home mail 2 …"]);
+        assert_eq!(told("@emails:outlook-work:anna"), ["Inbox 2", "Projects 2 …"]);
+        assert_eq!((told("@emails:outlook-work:anna/Projects"), told("@emails:imap:home")), (vec!["Ferry 1".to_string(), "Pier 1".into()], vec!["Inbox 1".to_string(), "Spam 1".into()]));
+        assert_eq!((told("@messages"), told("@messages:slack:harbour"), told("@messages:downloads")), (vec!["Slack, Harbour 3 …".to_string(), "Downloads 2".into()], vec!["#ferry 2".to_string(), "Tom 1".into()], vec![]));
+        // (a folder that is called as an app is told apart from it)
+        assert_eq!(told("@images"), ["anna/Photos 6 …", "Photos 3 …", "public 1"]);
+        assert_eq!((told("@images:photos"), told("@images:/anna/Photos")), (vec!["Lisbon 2".to_string(), "Family 1".into()], vec!["2025 4".to_string(), "Porto 2".into()]));
+        // documents by their form as well as by folder. A folder that all of them lie in says no more than the sort does
+        assert_eq!(told("@documents"), ["PDFs 1", "Word documents 1", "Spreadsheets 1", "Money 1"]);
+        assert_eq!((told("@documents:/anna/Papers"), told("@pdfs"), told("@code"), told("@web")), (vec!["Money 1".to_string()], vec![], vec![], vec![]));
+        ix.put(files, 1, file(Kind::Document, "/anna/notes.txt")).unwrap();
+        settle(&ix);
+        assert_eq!(told("@documents"), ["PDFs 1", "Word documents 1", "Spreadsheets 1", "Text files 1", "Papers 3 …"], "nor is one passed over beside which something lies");
+
+        // looked for by their names, wherever they are
+        let named = |name: &str| ix.offered_as(name, &Filter::default(), 9).unwrap().into_iter().map(|o| format!("{}|{}", o.under, o.name)).collect::<Vec<_>>();
+        assert_eq!((named("inbox"), named("ferry"), named("20")), (vec!["Emails/Outlook, work|Inbox".to_string(), "Emails/Home mail|Inbox".into()], vec!["Messages/Slack, Harbour|#ferry".to_string(), "Emails/Outlook, work/Projects|Ferry".into()], vec!["Images/anna/Photos|2025".to_string()]));
+        assert_eq!((named("Doc"), named(" "), named("nothing so")), (vec!["|Documents".to_string(), "Documents|Word documents".into()], vec![], vec![]));
+        assert_eq!((named("pic"), named("exc")), (vec!["|Images".to_string()], vec!["Documents|Spreadsheets".to_string()]), "also by what else people call them");
+
+        // several at once, beside collections that somebody made, and without some
+        let r = |some: &[&str], not: &[&str]| { let named = |all: &[&str]| ix.called(&all.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &[]).unwrap(); Request { text: "boat".into(), filter: Filter { collections: named(some), not_in: named(not), ..Default::default() }, limit: 90, ..Default::default() } };
+        let n = |some: &[&str], not: &[&str]| ix.search(&r(some, not), Some(&meaning("boat island"))).unwrap().results.iter().map(|h| 1 + h.also.len()).sum::<usize>();
+        assert_eq!((n(&["emails", "messages"], &[]), n(&["emails", "trips"], &[]), n(&["@images:/anna/Photos/2025", "@pdfs", "diary"], &[])), (11, 9, 6));
+        assert_eq!((n(&["emails"], &["@emails:imap"]), n(&["images"], &["@images:/anna/Photos", "trips"]), n(&[], &["@documents", "images", "code"])), (4, 4, 14));
+        // as it is typed: by the names there are, by a source in one, and by its beginning
+        let typed = |text: &str| ix.search(&Request { text: text.into(), limit: 90, ..Default::default() }, None).unwrap().understood.filter;
+        assert_eq!(["in:emails boat", "in:pdf boat", "in:\"emails/outlook, w\" boat", "in:imag boat", "in:@images:photos/Lisbon boat"].map(|t| typed(t).collections), [["@emails"], ["@pdfs"], ["@emails:outlook-work:anna"], ["@images"], ["@images:photos/Lisbon"]].map(|c| c.map(String::from).to_vec()));
+        assert_eq!((typed("in:trips boat").collections, typed("in:slack boat").sources, typed("in:papers boat").places, typed("folder:images boat").places), (vec!["trips".to_string()], vec!["slack:harbour".to_string()], vec!["papers".to_string()], vec!["images".to_string()]));
+        assert!(ix.called(&["@none".into()], &[]).unwrap_err().to_string().contains("no collection “@none”"));
+        // as things are now
+        let lisbon = ix.search(&r(&["@images:photos/Lisbon"], &[]), None).unwrap().results[0].item.id;
+        ix.remove(&[lisbon]).unwrap();
+        put(photos, vec![at(Kind::Image, "9", "IMG_9", "Evora")]);
+        settle(&ix);
+        assert_eq!(told("@images:photos").iter().find(|p| p.starts_with("Evora")), Some(&"Evora 1".to_string()));
+    }
+
+    #[test]
     fn an_app_names_collections_as_it_hands_things_in() {
         let d = tempfile::tempdir().unwrap();
         let ix = Index::open_of_app(d.path(), Config::default()).unwrap();
@@ -2450,6 +2939,7 @@ mod tests {
             let date = |n: u64| (h(n, 9) > 0).then(|| t - (h(n + 1, 400) * DAY as u64 + h(n + 2, DAY as u64)) as i64);
             (f.created, f.modified) = (date(1), date(4));
             f.people = vec![["Anna Rossi", "Ben Okafor", "Cleo Brandt"][same(7, 3) as usize].into()];
+            f.place = ["Inbox", "Inbox / Old", "Drafts"][same(11, 3) as usize].into();
             f.starred = h(8, 30) == 0;
             f.extra = json!({"level": h(9, 5)}).as_object().unwrap().clone();
             if kind == Kind::Image {
@@ -2458,6 +2948,16 @@ mod tests {
             f.collections = [("boats", 2), ("few", 60), ("work", 9), ("private", 12)].iter().enumerate().filter(|(n, (_, of))| h(20 + *n as u64, *of) == 0).map(|(_, (id, _))| id.to_string()).collect();
             within.borrow_mut().insert(f.ext.clone(), f.collections.clone());
             ix.put(sources[same(10, 4) as usize], 1, f).unwrap()
+        };
+        // whether something is in an automatic collection
+        let by_itself = |c: &str, i: &Item| match c {
+            "@emails" => i.kind == Kind::Mail,
+            "@documents:files" => matches!(i.kind, Kind::Document | Kind::Sheet) && i.source == "files",
+            "@sheets:mail" => i.kind == Kind::Sheet && i.source.starts_with("mail:"),
+            "@emails:mail:work/Inbox" => i.kind == Kind::Mail && i.source == "mail:work" && i.place != "Drafts",
+            "@images" => i.kind == Kind::Image,
+            "@notes:files/Drafts" => i.kind == Kind::Note && i.source == "files" && i.place == "Drafts",
+            _ => false,
         };
         let check = |seed: u64| {
             let all: Vec<Item> = ix.store.items(&(1..=700).collect::<Vec<_>>()).unwrap();
@@ -2487,18 +2987,19 @@ mod tests {
                 if h(13, 5) == 0 {
                     f.extra = json!({"level": [1, 3]}).as_object().unwrap().clone();
                 }
-                let some = |n: u64| ["boats", "few", "work", "private", "everything", "none"][n as usize].to_string();
+                let some = |n: u64| ["boats", "few", "work", "private", "everything", "none", "@emails", "@documents:files", "@sheets:mail", "@emails:mail:work/Inbox", "@images", "@notes:files/Drafts"][n as usize].to_string();
                 if h(14, 2) == 0 {
-                    f.collections = (0..1 + h(15, 2)).map(|k| some(h(16 + k, 6))).collect();
+                    f.collections = (0..1 + h(15, 2)).map(|k| some(h(16 + k, 12))).collect();
                 }
                 if h(18, 4) == 0 {
-                    f.not_in = vec![some(h(19, 4))];
+                    f.not_in = vec![some([0, 1, 2, 3, 6, 7, 9][h(19, 7) as usize])];
                 }
                 let fits = |i: &&Item| {
                     let date = i.date() / 60_000 * 60_000;
-                    let is_in = |c: &str| within.borrow()[&i.ext].iter().any(|x| x == c) || (c, i.source.as_str()) == ("work", "mail:work") || (c, i.source.as_str()) == ("private", names[3]);
-                    let all = f.collections.is_empty() || f.collections.iter().any(|c| c == "everything");
-                    (f.collections.iter().any(|c| is_in(c)) || all && !is_in("private"))
+                    let is_in = |c: &str| within.borrow()[&i.ext].iter().any(|x| x == c) || (c, i.source.as_str()) == ("work", "mail:work") || (c, i.source.as_str()) == ("private", names[3]) || by_itself(c, i);
+                    let by_itself = |c: &String| by_itself(c, i);
+                    let all = f.collections.is_empty() || f.collections.iter().any(|c| c == "everything" || by_itself(c));
+                    (f.collections.iter().any(|c| !by_itself(c) && is_in(c)) || all && !is_in("private"))
                         && !f.not_in.iter().any(|c| is_in(c))
                         && (f.kinds.is_empty() || f.kinds.contains(&i.kind))
                         && (f.groups.is_empty() || f.groups.contains(&i.kind.group()))
@@ -2654,6 +3155,22 @@ mod tests {
         assert!(ix.search(&r, None).unwrap().results.is_empty());
         ix.hide(HashSet::new());
         assert_eq!((ix.items(), ix.search(&r, None).unwrap().results.len()), (all, 1));
+    }
+
+    #[test]
+    fn a_source_set_aside_is_found_only_by_who_looks_in_it() {
+        let (_d, ix) = filled();
+        let all = ix.items();
+        ix.set_aside(["slack:acme".to_string()].into());
+        assert_eq!(ix.items(), all);
+        let said = "Anna Rossi in #general".to_string();
+        assert!(!titles(&ix, "invoice chairs").contains(&said) && !titles(&ix, "").contains(&said));
+        let of = |filter: Filter| ix.search(&Request { text: "invoice chairs".into(), filter, ..Default::default() }, None).unwrap().results.iter().map(|r| r.item.title.clone()).collect::<Vec<_>>();
+        assert!(of(Filter { sources: vec!["slack".into()], ..Default::default() }).contains(&said));
+        assert!(of(Filter { collections: vec!["@messages".into()], ..Default::default() }).contains(&said));
+        assert!(!of(Filter { kinds: vec![Kind::Message], ..Default::default() }).contains(&said));
+        ix.set_aside(HashSet::new());
+        assert!(titles(&ix, "invoice chairs").contains(&said));
     }
 
     #[test]

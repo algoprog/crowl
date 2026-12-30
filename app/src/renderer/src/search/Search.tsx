@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { Collected, Folder, Group, Hit, Remark, Source, Told } from '@shared/types'
-import { api, app, away, config, engine, get, set, settled, status, trouble, troubles, update, useLook, useTold, wrong } from '../lib/app'
-import { EVERYTHING, calledShort, isFolder, laidOut } from '../lib/collections'
-import { type Does, GROUPS, day, is, isFile, keyOf, keys, many, named, pressed, readying, toCome } from '../lib/say'
+import type { Group, Hit, Remark, Source, Told } from '@shared/types'
+import { api, app, away, config, engine, get, set, settled, status, trouble, troubles, update, useLook, useTold, webOf, wrong } from '../lib/app'
+import { calledShort, isAutomatic, isFolder, laidOut } from '../lib/collections'
+import { type Does, GROUPS, day, elsewhere, is, isFile, keyOf, keys, many, pressed, readying, toCome } from '../lib/say'
 import { Icon, Over } from '../parts/bits'
 import { Eyes, Glyph } from '../parts/glyphs'
 import { type Act, ActMenu, actsFor } from './Actions'
 import { AskView, answeredBy, useTalk } from './Ask'
-import { type Given, type Time, count, forgetWholes, tabsOf, times, useFind } from './find'
+import { type Answering, type Given, type Time, count, forgetWholes, tabsOf, times, useAnswering, useFind } from './find'
 import { Preview } from './Preview'
 import { Results } from './Results'
 import { OPEN, type Sieve, Wall } from './Wall'
 import { WebView, pagesIn, useWeb } from './Web'
+import { Within, useOffered } from './Within'
 
 type Mode = 'find' | 'ask' | 'wall' | 'web'
 interface Pasted { id: string; url: string; name: string }
@@ -37,15 +38,15 @@ export function Search() {
   const [sieve, setSieve] = useState<Sieve>(OPEN)
   const [held, setHeld] = useState(false)
   // one that was removed meanwhile is looked in no more
-  const collections = c?.collections ?? NONE, within = useMemo(() => chosen.filter(id => isFolder(id) || collections.some(x => x.id === id)), [chosen, collections])
+  const collections = c?.collections ?? NONE, within = useMemo(() => chosen.filter(id => isFolder(id) || isAutomatic(id) || collections.some(x => x.id === id)), [chosen, collections])
   const inIt = within.map(id => calledShort(collections, id)).join(', ')
-  const folders = useFolders()
+  const offered = useOffered(), [where, setWhere] = useState(false)
   const field = useRef<HTMLInputElement>(null)
   const shape = useRef<number[][]>([])
   const talk = useTalk()
   const out = useWeb()
   // who asks while he searches the web wants an answer from there, too
-  const [abroad, setAbroad] = useState(false), wide = !!c?.web.on && !about && (abroad || c.ask.web)
+  const webs = webOf(c), [abroad, setAbroad] = useState(false), wide = webs.any && !about && (abroad || c?.ask.web === true)
 
   const found = useFind({ text: like ? '' : text, tab: mode === 'wall' ? null : tab, time, source, within, picture: picture?.id ?? null, like: like?.of ?? null, only: [], looks: mode === 'wall', limit: mode === 'wall' ? 600 : 60 }, mode === 'find' || mode === 'wall')
   // a file has to be read first, and what was found before is not like it
@@ -53,6 +54,7 @@ export function Search() {
   const hits: Hit[] = (reading ? null : found.answer?.results) ?? NONE
   const at = hits.findIndex(h => h.item.id === sel)
   const hit = hits[at] ?? null
+  const answering = useAnswering(text, hits, mode === 'find' && !like && !picture)
   const bare = mode === 'find' && !text && !picture && !like && c?.look.start_with === 'nothing' && !tab && !time && !source && !within.length
 
   // a new question starts at its first result; the same one, asked again, stays where the user is
@@ -141,14 +143,15 @@ export function Search() {
     setAbroad(far)
     if (!q.trim()) return
     setText('')
-    void talk.ask(q.trim(), { ...(about ? { only: [about.item.id] } : {}), web: wide || !!c?.web.on && far, filter: { ...(source ? { sources: [source] } : {}), ...(within.length ? { collections: within } : {}), ...(time?.id ? { after: time.after, before: time.before } : {}) } })
-  }, [talk, about, source, within, time, abroad, wide, c])
+    void talk.ask(q.trim(), { ...(about ? { only: [about.item.id] } : {}), web: wide || webs.any && far, filter: { ...(source ? { sources: [source] } : {}), ...(within.length ? { collections: within } : {}), ...(time?.id ? { after: time.after, before: time.before } : {}) } })
+  }, [talk, about, source, within, time, abroad, wide, webs.any])
   // here alone the web is asked: when the user says so, for the words as they stand
   const goOut = (when = time) => { setMode('web'); setAbout(null); setPicture(null); setLike(null); void out.look(text, when) }
   const copyLink = () => { if (out.page) void app.copy(out.page.url).then(() => setNote('Copied'), trouble) }
   // what is kept here that is like the page
   const alike = () => { const p = out.page; if (p) { setMode('find'); compare(p.title, { file: new File([`${p.title}\n\n${p.text}`], `${p.title.slice(0, 80)}.md`) }) } }
 
+  const offers = collections.length + offered.sorts.length + offered.folders.length > 0
   const tabs = tabsOf(found)
   const turn = (by: number) => { const all: (Group | null)[] = [null, ...tabs]; setTab(all[(all.indexOf(tab) + by + all.length) % all.length] ?? null) }
   const move = (by: number, sideways = false) => {
@@ -169,8 +172,9 @@ export function Search() {
     if (e.nativeEvent.isComposing) return
     const does = (d: Does, f: () => void) => { if (!is(e, d)) return false; e.preventDefault(); f(); return true }
     if (does('settings', () => void app.settings()) || does('wall', () => setMode(mode === 'wall' ? 'find' : 'wall')) || does('web', goOut)) return
-    // everything, then one collection after the other, as they are listed
-    if (collections.length && does('collection', () => { const all = ['', ...laidOut(collections).map(x => x[1].id)], next = all[(all.indexOf(within.at(-1) ?? '') + 1) % all.length]; setChosen(next ? [next] : []) })) return
+    if (offers && does('where', () => { if (mode === 'wall') setMode('find'); setWhere(true) })) return
+    // everything, then one collection after the other, as they are listed; those by kind for who has made none
+    if (offers && does('collection', () => { const all = ['', ...(collections.length ? laidOut(collections).map(x => x[1].id) : offered.sorts.map(o => o.id))], next = all[(all.indexOf(within.at(-1) ?? '') + 1) % all.length]; setChosen(next ? [next] : []) })) return
     if (does('close', () => {
       if (acts) setActs(null)
       else if (mode === 'ask' && talk.turns.at(-1)?.done === false) talk.halt()
@@ -202,13 +206,15 @@ export function Search() {
     if (is(e, 'copy') && getSelection()?.toString()) return
     const act = list.find(a => a.key && pressed(e).toLowerCase() === a.key.toLowerCase())
     if (act) { e.preventDefault(); act.run(); return }
+    // of what cannot be opened it says why
+    if (hit && does('open', () => open(hit.item.id))) return
     const n = /^Mod\+(\d)$/.exec(pressed(e))?.[1]
     if (n) { e.preventDefault(); setTab(n === '1' ? null : tabs[Number(n) - 2] ?? null) }
   }
 
   const words = useMemo(() => [...new Set([...(hit?.title ?? []), ...(hit?.text ?? [])].filter((_, i, a) => { const t = hit?.title.length ?? 0; return i < t ? i % 2 === 1 : (i - t) % 2 === 1 && i < a.length }))], [hit])
   const n = count(found, tab)
-  const hint = mode === 'web' ? 'Search the web' : mode === 'ask' ? (about ? `Ask about ${about.item.title}` : talk.turns.length ? 'Ask a follow-up' : wide ? 'Ask about your things and the web' : 'Ask about your files, mail and messages') : mode === 'wall' ? 'Describe a picture, or paste one' : 'Search everything'
+  const hint = mode === 'web' ? (webs.out || !webs.here ? 'Search the web' : 'Search the web pages kept here') : mode === 'ask' ? (about ? `Ask about ${about.item.title}` : talk.turns.length ? 'Ask a follow-up' : wide ? 'Ask about your things and the web' : 'Ask about your files, mail and messages') : mode === 'wall' ? 'Describe a picture, or paste one' : 'Search everything'
 
   return (
     // the keys work wherever the focus is
@@ -227,7 +233,7 @@ export function Search() {
           />
         </div>
         {mode === 'wall' && <span className="n">{many(hits.length, 'picture')}</span>}
-        {mode === 'ask' && c?.web.on && !about && <button type="button" className={`icbtn ${wide ? 'on' : ''}`} aria-pressed={wide} title={wide ? 'Answers look on the web as well: your question goes to naget.com, and nothing else does. Click to keep to your own things.' : 'Look on the web as well. Your question then goes to naget.com.'} aria-label="Look on the web as well" onClick={() => { setAbroad(false); void set({ ask: { web: !wide } }); field.current?.focus() }}><Glyph of="web" size={21} /></button>}
+        {mode === 'ask' && webs.any && !about && <button type="button" className={`icbtn ${wide ? 'on' : ''}`} aria-pressed={wide} title={wide ? `Answers look ${webs.out ? 'on the web as well: your question goes to naget.com, and nothing else does' : 'into the web pages kept here as well'}. Click to keep to your own things.` : webs.out ? 'Look on the web as well. Your question then goes to naget.com.' : 'Look into the web pages kept here as well. Nothing goes to naget.com for that.'} aria-label="Look on the web as well" onClick={() => { setAbroad(false); void set({ ask: { web: !wide } }); field.current?.focus() }}><Glyph of="web" size={21} /></button>}
         <button type="button" className={`icbtn ${mode === 'wall' ? 'on' : ''}`} title={`Picture wall (${keys(keyOf('wall'))}). Paste or drop a picture to find ones like it.`} aria-label="Picture wall" onClick={() => setMode(mode === 'wall' ? 'find' : 'wall')}><Glyph of="image" size={21} /></button>
       </div>
 
@@ -239,19 +245,20 @@ export function Search() {
               {(tabs.length ? tabs : tab ? [tab] : []).map(g => <button type="button" role="tab" key={g} aria-selected={tab === g} className={tab === g ? 'on' : ''} onClick={() => setTab(tab === g ? null : g)}>{GROUPS[g]}{!like && <em>{found.groups.find(x => x[0] === g)?.[1] ?? 0}</em>}</button>)}
             </div>
             <Remarks of={found.answer?.understood.remarks ?? []} guessed={found.answer?.understood.guessed ?? []} />
-            {(collections.length > 0 || folders.length > 0 || inIt) && <Within name={inIt} now={within} set={setChosen} outermost={folders} />}
+            {(offers || inIt) && <Within name={inIt} now={within} set={ids => { setChosen(ids); field.current?.focus() }} first={offered} open={where} setOpen={open => { setWhere(open); if (!open) field.current?.focus() }} />}
             <Narrow time={time} setTime={setTime} source={source} setSource={setSource} />
           </div>
           {hits.length || web ? (
             <div className={`cols ${c?.look.preview === false ? 'alone' : ''}`}>
               <div className="left">
                 {web && <button type="button" className="row web on" onClick={() => void app.openAddress(web.url)}><span className="face drawn"><Glyph of="page" size={20} /></span><span className="lines"><span className="l1"><b>Search {web.name} for “{web.q}”</b></span><span className="l2">Opens in your browser</span></span></button>}
-                <Results hits={hits} on={web ? null : sel} pick={pick} open={open} menu={(_id, x, y) => setActs({ x, y })} />
+                <Results hits={hits} on={web ? null : sel} bits={answering.bits} pick={pick} open={open} menu={(_id, x, y) => setActs({ x, y })} />
               </div>
               {c?.look.preview !== false && (hit ? (
-                <Preview hit={hit} words={words}>
+                <Preview hit={hit} words={words} bits={answering.bits.get(hit.item.id)}>
                   <div className="acts">
                     {hit.item.open && <button type="button" className="btn p" onClick={() => open(hit.item.id)}>Open <kbd>{keys(keyOf('open'))}</kbd></button>}
+                    {elsewhere(hit.item) && <span className="far"><Glyph of="lock" size={14} />It is on {elsewhere(hit.item)}</span>}
                     {isFile(hit.item) && <button type="button" className="btn" onClick={() => open(hit.item.id, 'folder')}>Show in folder <kbd>{keys(keyOf('folder'))}</kbd></button>}
                     <button type="button" className="btn" data-over onClick={() => setActs(acts ? null : true)}>More <kbd>{keys(keyOf('actions'))}</kbd></button>
                   </div>
@@ -263,7 +270,7 @@ export function Search() {
       )}
       {mode === 'web' && (
         <>
-          {c?.web.on && <div className="tabs"><span className="what">Pages of the web, found with Naget</span><Narrow time={time} setTime={t => { setTime(t); if (out.of) goOut(t) }} /></div>}
+          {webs.any && <div className="tabs"><span className="what">{webs.out ? `Pages of the web, ${webs.here ? 'those kept here first' : 'found with Naget'}` : 'Pages of the web that are kept on this computer'}</span><Narrow time={time} setTime={t => { setTime(t); if (out.of) goOut(t) }} /></div>}
           <WebView web={out} text={text} look={() => goOut()}>
             <div className="acts">
               <button type="button" className="btn p" onClick={() => { if (out.page) void app.openAddress(out.page.url) }}>Open <kbd>{keys(keyOf('open'))}</kbd></button>
@@ -276,7 +283,7 @@ export function Search() {
       {mode === 'ask' && <AskView turns={talk.turns} ask={q => ask(q)} halt={talk.halt} wide={wide} />}
       {mode === 'wall' && <Wall hits={hits} on={sel} pick={id => (id === sel ? open(id) : pick(id))} open={open} sieve={sieve} setSieve={setSieve} columns={x => { shape.current = x }} />}
 
-      {!bare && <Foot mode={mode} n={n} took={found.took} half={found.half} picks={!!text || !!picture} reads={reading ? like.title : ''} note={note} answered={talk.turns.length > 0} far={talk.turns.at(-1)?.web === true} pages={out.pages.length ? pagesIn(out) : ''} again={text.trim() !== out.of} />}
+      {!bare && <Foot mode={mode} n={n} took={found.took} half={found.half} picks={!!text || !!picture} picked={answering} reads={reading ? like.title : ''} note={note} answered={talk.turns.length > 0} far={webs.out && talk.turns.at(-1)?.web === true} sifted={talk.turns.at(-1)?.sifted === true} pages={out.pages.length ? pagesIn(out) : ''} again={text.trim() !== out.of} />}
       {acts && list.length > 0 && <ActMenu acts={list} at={acts === true ? null : acts} close={() => { setActs(null); field.current?.focus() }} />}
       {held && <div className="dropping"><Glyph of="search" size={19} />Drop a file to find things like it, or a folder to look in it</div>}
     </div>
@@ -290,59 +297,6 @@ function Remarks({ of, guessed }: { of: Remark[]; guessed: [string, string][] })
       {of.filter(r => r.from !== null && r.to !== null).map(r => <span key={r.said} title={`“${r.said}” comes first`}><Glyph of="clock" size={13} />{day(r.from!)}{r.to! - r.from! > 100_000_000 && ` to ${day(r.to! - 1)}`}</span>)}
       {guessed.slice(0, 1).map(([said, meant]) => <span key={said}>“{said}” read as “{meant}”</span>)}
     </div>
-  )
-}
-
-const foldersIn = (path = '') => get<Folder[]>(`/v1/folders${path && `?in=${encodeURIComponent(path)}`}`)
-/** The outermost folders that are offered like collections, as they were when the window came up. */
-function useFolders(): Folder[] {
-  const [some, setSome] = useState<Folder[]>(NONE)
-  const look = useCallback(() => void foldersIn().then(setSome, () => {}), [])
-  useEffect(look, [look])
-  useTold(useCallback((t: Told) => { if (t.what === 'shown' || t.what === 'settings') look() }, [look]))
-  return some
-}
-
-/** Which collections and folders are looked in. It is not there while there is none. */
-function Within({ name, now, set, outermost }: { name: string; now: string[]; set: (ids: string[]) => void; outermost: Folder[] }) {
-  const [open, setOpen] = useState(false)
-  const [all, setAll] = useState<Collected[]>([])
-  const [folders, setFolders] = useState(outermost)
-  useEffect(() => { if (open) { get<Collected[]>('/v1/collections').then(setAll, trouble); foldersIn().then(setFolders, trouble) } }, [open])
-  const is = (id: string) => (id === EVERYTHING ? !now.length : now.includes(id))
-  const pick = (id: string, more: boolean) => {
-    if (id === EVERYTHING) set([])
-    else set(!more ? [id] : now.includes(id) ? now.filter(x => x !== id) : [...now, id])
-    if (!more) setOpen(false)
-  }
-  return (
-    <div className="narrow within">
-      <button type="button" data-over className={name ? 'set' : ''} aria-expanded={open} title={now.length === 1 && isFolder(now[0]!) ? now[0] : `Where to look (${keys(keyOf('collection'))} for the next collection)`} onClick={() => setOpen(!open)}><Glyph of={now.length === 1 && isFolder(now[0]!) ? 'folder' : 'stack'} size={15} /><span>{name || 'Everything'}</span><Glyph of="down" size={14} /></button>
-      {open && (
-        <Over onClose={() => setOpen(false)} className="narrower">
-          <div>
-            <h4>Look in</h4>
-            {laidOut(all).map(([depth, x]) => <button type="button" key={x.id} aria-pressed={is(x.id)} className={is(x.id) ? 'on' : ''} style={{ paddingLeft: 9 + 16 * depth }} title={x.about || undefined} onClick={e => pick(x.id, e.metaKey || e.ctrlKey)}><span>{x.name}</span><em>{x.items.toLocaleString()}</em></button>)}
-            {folders.length > 0 && <><h4>Folders</h4>{folders.map(f => <Inside key={f.path} f={f} depth={0} is={is} pick={pick} />)}</>}
-            {all.length + folders.length > 2 && <p>{keys('Mod')} and a click: several at once</p>}
-          </div>
-        </Over>
-      )}
-    </div>
-  )
-}
-/** A folder, and when it is unfolded those in it. */
-function Inside({ f, depth, is, pick }: { f: Folder; depth: number; is: (id: string) => boolean; pick: (id: string, more: boolean) => void }) {
-  const [below, setBelow] = useState<Folder[] | null>(null)
-  const unfold = () => { if (below) setBelow(null); else foldersIn(f.path).then(setBelow, trouble) }
-  return (
-    <>
-      <div className={`fold1 ${is(f.path) ? 'on' : ''}`} style={{ paddingLeft: 16 * depth }}>
-        {f.more ? <button type="button" className="twist" aria-expanded={!!below} aria-label={`Folders in ${named(f.path)}`} onClick={unfold}><Glyph of="right" size={13} /></button> : <i />}
-        <button type="button" aria-pressed={is(f.path)} title={f.path} onClick={e => pick(f.path, e.metaKey || e.ctrlKey)}><span>{named(f.path)}</span><em>{f.items.toLocaleString()}</em></button>
-      </div>
-      {below?.map(x => <Inside key={x.path} f={x} depth={depth + 1} is={is} pick={pick} />)}
-    </>
   )
 }
 
@@ -410,7 +364,7 @@ function Nothing({ text, error, narrowed, within, folder, widen, ask, web }: { t
   )
 }
 
-function Foot({ mode, n, took, half, picks, reads, note, answered, far, pages, again }: { mode: Mode; n: number; took: number; half: boolean; picks: boolean; /** The file that is read, to compare it. */ reads: string; note: string; answered: boolean; /** The last question went to the web, too. */ far: boolean; /** What came from the web. */ pages: string; /** The words are other ones than the web was asked with. */ again: boolean }) {
+function Foot({ mode, n, took, half, picks, picked, reads, note, answered, far, sifted, pages, again }: { mode: Mode; n: number; took: number; half: boolean; picks: boolean; /** What Naget's filter picked of the first results. */ picked: Answering; /** The file that is read, to compare it. */ reads: string; note: string; answered: boolean; /** The last question went to the web, too. */ far: boolean; /** What it was answered from went through Naget's filter. */ sifted: boolean; /** What came from the web. */ pages: string; /** The words are other ones than the web was asked with. */ again: boolean }) {
   const s = status.use(), e = engine.use(), bad = troubles.use().at(-1), by = answeredBy()
   const [what, setWhat] = useState('')
   const reading = s?.reading, resting = away.use(), newer = useNewer()
@@ -424,15 +378,16 @@ function Foot({ mode, n, took, half, picks, reads, note, answered, far, pages, a
     return () => { on = false; clearInterval(t) }
   }, [reading, resting])
   const left = note ? <span className="note">{note}</span>
-    : bad ? <button type="button" className="bad" title="Click to put away" onClick={() => settled(bad)}><Glyph of="warn" size={15} />{bad}</button>
-    : e.error ? <span className="bad"><Glyph of="warn" size={15} />{e.error}</span>
-    : mode === 'ask' ? (answered ? <span className="local"><i className={by.here ? '' : 'away'} />{by.here ? `Answered on this computer with ${by.name}` : `Answered by ${by.name}, which gets the passages it reads`}{far && '. The question went to naget.com, too'}</span> : <span />)
+    : bad ? <button type="button" className="bad" title="Click to put away" onClick={() => settled(bad)}><Glyph of="warn" size={15} /><span>{bad}</span></button>
+    : e.error ? <span className="bad" title={e.error}><Glyph of="warn" size={15} /><span>{e.error}</span></span>
+    : mode === 'ask' ? (answered ? <span className="local"><i className={by.here ? '' : 'away'} />{by.here ? `Answered on this computer with ${by.name}` : `Answered by ${by.name}, which gets the passages it reads`}{(far || sifted) && `. The question ${sifted ? 'and the passages ' : ''}went to naget.com, too`}</span> : <span />)
     : mode === 'web' ? <span>{pages}</span>
     : reads ? <span className="busy"><i />Reading “{reads}”</span>
     : half ? <span>By words so far, the rest is loading</span>
     : what ? <span className="busy"><i />{what}</span>
     : s?.model.download.running ? <span className="busy"><i />{readying(s)}</span>
-    : picks ? <span>{many(n, 'result')} in {Math.max(1, Math.round(took))} ms</span>
+    : picked.error ? <span className="bad" title={`The sentences that answer could not be picked. ${picked.error}`}><Glyph of="warn" size={15} /><span>{many(n, 'result')}. {picked.error}</span></span>
+    : picks ? <span>{many(n, 'result')} in {Math.max(1, Math.round(took))} ms{picked.bits.size > 0 && ', sentences picked by Naget'}</span>
     : s && toCome(s) ? <span className="busy"><i />{toCome(s)}</span>
     : newer ? <button type="button" className="link" onClick={() => void app.settings('about')}>{newer}</button>
     : <span>{s ? many(s.items, 'item') : ''}</span>

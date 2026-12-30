@@ -14,6 +14,7 @@ import { Answers } from './models'
 import { Everything, Own, Storage } from './more'
 import { Accounts, Sites } from './online'
 import { Order } from './order'
+import { PrivateCollections } from './private'
 import { Apps, Browsers, Files, Overview } from './sources'
 import { Web } from './web'
 import { Welcome } from './welcome'
@@ -39,7 +40,7 @@ function Settings() {
   const ready = config.use() !== null, bad = troubles.use().at(-1), e = engine.use()
   if (name === 'welcome') return ready ? <Welcome at={Number(place) || 0} to={n => go(`welcome/${n}`)} done={then => { if (then === 'settings') go('sources'); else void app.search() }} /> : <Wait error={e.error} />
   const now = PARTS.find(p => p[0] === name) ?? PARTS[0]!
-  const PAGES: Record<Part, () => ReactNode> = { sources: () => <Overview go={go} />, files: () => <Files />, apps: () => <Apps place={place} />, browsers: () => <Browsers />, accounts: () => <Accounts go={go} />, sites: () => <Sites />, collections: () => <Collections go={go} />, look: () => <Look />, ranking: () => <Order />, answers: () => <Answers />, web: () => <Web />, assistants: () => <Assistants />, own: () => <Own />, index: () => <Storage />, all: () => <Everything />, about: () => <About /> }
+  const PAGES: Record<Part, () => ReactNode> = { sources: () => <Overview go={go} />, files: () => <Files />, apps: () => <Apps place={place} />, browsers: () => <Browsers />, accounts: () => <Accounts go={go} />, sites: () => <Sites />, collections: () => <><Collections go={go} /><PrivateCollections /></>, look: () => <Look />, ranking: () => <Order />, answers: () => <Answers />, web: () => <Web />, assistants: () => <Assistants />, own: () => <Own />, index: () => <Storage />, all: () => <Everything />, about: () => <About /> }
   return (
     <div className="prefs">
       <nav>

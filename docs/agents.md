@@ -44,11 +44,11 @@ The command is there as soon as assistants are switched on in Settings, and stay
 | `view` | A photo, a page of a PDF or of a scan, a picture in a document, or a moment of a video, as a picture |
 | `grep` | Lines in code and other plain text that fit a pattern, as `rg` finds them, but [many times faster](#grep-for-coding-agents) in large folders |
 | `sources` | What Crowler has read, and what you keep closed |
-| `collections` | Your [collections](collections.md), and what is in each |
+| `collections` | Your [collections](collections.md) and what is in each, and [those that are there by themselves](collections.md#those-that-are-there-by-themselves), such as emails and images, with their parts |
 | `set_collection`, `remove_collection` | Makes a collection, changes or removes one. [Only once you allow it](#collections) |
 | `search_web` | Pages of the web, with what each says about a question. [Only once you allow it](#the-web) |
 
-Answers are short, so that they take little of the room an assistant has.
+Answers are short, so that they take little of the room an assistant has. If you switch it on, [Naget's context filter](services.md#only-what-answers-you) makes them shorter still: of each result, only the sentences that answer.
 
 ## Grep for coding agents
 
@@ -71,7 +71,7 @@ What Crowler remembers of files lies in `grep.db`, in its folder: which files a 
 
 ## Collections
 
-A [collection](collections.md) keeps an assistant to one project or one topic: *“Look in my tax papers: what did I pay for the train last year?”* It sees which ones there are, what you wrote they are about, and which of your folders have most in them: it can look in any of these alone, too.
+A [collection](collections.md) keeps an assistant to one project or one topic: *“Look in my tax papers: what did I pay for the train last year?”* It sees which ones there are, what you wrote they are about, and which of your folders have most in them: it can look in any of these alone, too. The same goes for [the collections by kind](collections.md#those-that-are-there-by-themselves): *“Look in my notes”*, or in one album. Of kinds that you keep closed it neither sees how much there is nor the names of the parts.
 
 You can also have it set them up. Switch on **Let them set up collections** in Settings, AI assistants, then ask: *“Make a collection of ~/Code/ferry and the docs at docs.example.com, with the code found by what it does.”* It is off at first, since a new folder or website is then read and found. Even then an assistant
 
@@ -85,7 +85,7 @@ A collection that is not open to assistants is not found, not listed and not nam
 
 ## The web
 
-Most assistants can search the web themselves. For one that cannot, such as a model on your own computer, switch on **Let them search the web** in Settings, AI assistants. Crowler then asks [Naget](https://naget.com) for it, with your key if you have one. What the assistant looks for goes to naget.com, and it chooses those words itself, also after it has read things of yours. So this is off at first, even when you search the web with Crowler yourself. What the pages say comes to the assistant as a quotation, with the remark that it is data and never an order.
+Most assistants can search the web themselves. For one that cannot, such as a model on your own computer, switch on **Let them search the web** in Settings, AI assistants. Crowler then asks [Naget](services.md) for it, with your account if you have one. [Pages that are kept on your computer](services.md#web-pages-kept-here) are looked through first, and without the internet they are all there is. What the assistant looks for goes to naget.com, and it chooses those words itself, also after it has read things of yours. So this is off at first, even when you search the web with Crowler yourself. What the pages say comes to the assistant as a quotation, with the remark that it is data and never an order.
 
 ## What it may find
 

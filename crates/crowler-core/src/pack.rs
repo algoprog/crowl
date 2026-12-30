@@ -92,6 +92,10 @@ impl Hard<'_> {
     }
 }
 
+/// Packs a text without a dictionary, so that it can be read whatever becomes of those.
+pub fn alone(text: &str) -> Vec<u8> {
+    packed(text, None)
+}
 fn packed(text: &str, dictionary: Option<(u8, &EncoderDictionary<'static>)>) -> Vec<u8> {
     let plain = || [&[PLAIN], text.as_bytes()].concat();
     if text.len() < SHORT {

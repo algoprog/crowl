@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use crowler_apps::Browser;
-use crowler_core::config::{Account, AppSource, Collection, Config, Site};
+use crowler_core::config::{Account, AppSource, Collection, Config, Private, Site, Topic};
 use crowler_core::source::{Access, Done, Reader};
 use crowler_core::{Millis, now, said};
 use crowler_files::FilesReader;
@@ -53,6 +53,10 @@ pub enum Sort {
     Pages,
     Site,
     Account,
+    /// Web pages about a subject, from Naget.
+    Topic,
+    /// What the user's other computers have in a collection that is kept at Naget.
+    Private,
     /// Handed in by another program.
     Own,
 }
@@ -64,6 +68,8 @@ pub enum What {
     Browser(Browser),
     Site(Site),
     Account(Account),
+    Topic(Topic),
+    Private(Private),
     /// The text of pages the browser knows.
     Pages,
 }
@@ -354,6 +360,13 @@ pub fn jobs(e: &Engine, c: &Config) -> Vec<Job> {
     for a in c.accounts.iter().filter(|a| a.on && !a.id.is_empty()) {
         all.push(Job { id: format!("{}:{}", a.service, a.id), name: account(&a.service, &a.name), lane: Lane::Accounts, mark: mark(a), every: a.every_minutes.max(5) as Millis * MINUTE, least: MINUTE, roots: vec![], what: What::Account(a.clone()) });
     }
+    // nothing makes these due: their pages cost something, so the user says when
+    for t in c.naget.topics.iter().filter(|t| t.on && !t.id.is_empty()) {
+        all.push(Job { id: crate::offline::source(&t.id), name: t.name.clone(), lane: Lane::Accounts, mark: String::new(), every: 36_500 * 24 * HOUR, least: 0, roots: vec![], what: What::Topic(t.clone()) });
+    }
+    for p in c.naget.private.iter().filter(|p| p.on && crate::private::fits(&p.name)) {
+        all.push(Job { id: crate::private::source(&p.name), name: p.title.clone(), lane: Lane::Accounts, mark: mark(&(&p.of, p.most_mb)), every: p.every_minutes.max(5) as Millis * MINUTE, least: MINUTE, roots: vec![], what: What::Private(p.clone()) });
+    }
     all
 }
 
@@ -484,6 +497,8 @@ fn read(e: &Engine, job: &Job, touched: &[PathBuf], whole: bool, out: &mut Intak
                 None => e.host.account(e, a, &key.unwrap_or_default(), out),
             }
         }
+        What::Topic(t) => crate::offline::read(e, t, out, again),
+        What::Private(p) => crate::private::read(e, p, out, again),
         What::Pages => crate::pages::read(e, out, again),
     }
 }

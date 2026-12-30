@@ -1,11 +1,11 @@
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from 'react'
-import type { Collected, Collection, Kind, Told } from '@shared/types'
+import type { Collected, Collection, Config, Kind, Offer, Told } from '@shared/types'
 import { Kept, api, app, config, get, set, trouble, useTold } from '../lib/app'
 import { EVERYTHING, above, laidOut, pathOf } from '../lib/collections'
-import { KINDS, many, named } from '../lib/say'
+import { KINDS, isPrivate, many, named } from '../lib/say'
 import { Glyph } from '../parts/glyphs'
 import { Choose, Count, Each, Field, Group, Pick, Row, Some, Sure, Toggle, Words } from './fields'
-import { Places, both, list, useSources } from './sources'
+import { Drawn, Places, both, list, useSources } from './sources'
 
 // ---- all of them, kept fresh while the page looks at them
 
@@ -17,7 +17,7 @@ function look(): void {
 }
 let soon: ReturnType<typeof setTimeout> | undefined
 const heard = (t: Told) => { if (t.what === 'status' || t.what === 'settings' || t.what === 'index') { clearTimeout(soon); soon = setTimeout(look, 150) } }
-function useCollections(): Collected[] | null {
+export function useCollections(): Collected[] | null {
   const c = all.use(), reading = c?.some(x => x.reading) ?? false
   useEffect(look, [])
   useTold(heard)
@@ -28,7 +28,7 @@ function useCollections(): Collected[] | null {
 type Own = Collection['settings']
 /** What changes: a list as a whole, a setting by itself. `null` takes one back, so that it is as for all again. */
 type Change = Partial<Omit<Collection, 'id' | 'settings'>> & { settings?: { [G in keyof Own]?: { [K in keyof NonNullable<Own[G]>]?: NonNullable<Own[G]>[K] | null } } }
-const change = (id: string, p: Change) => void api<Collected>('PATCH', `/v1/collections/${encodeURIComponent(id)}`, p).then(now => { all.set((all.now ?? []).map(c => (c.id === id ? now : c))) }, trouble)
+export const change = (id: string, p: Change) => void api<Collected>('PATCH', `/v1/collections/${encodeURIComponent(id)}`, p).then(now => { all.set((all.now ?? []).map(c => (c.id === id ? now : c))) }, trouble)
 
 export function Collections({ go }: { go: (part: string) => void }) {
   const c = config.use(), some = useCollections()
@@ -57,17 +57,30 @@ export function Collections({ go }: { go: (part: string) => void }) {
         )}
         {laidOut(own).map(([depth, x]) => <div key={x.id} className="part" style={{ paddingLeft: 24 * depth }}><One c={x} of={own} fresh={x.id === fresh} /></div>)}
       </Group>
+      <ByKind c={c} />
       <Group title="Folders" hint="Each folder can be looked in like a collection too. You find those with much in them in the search window, beside your collections, and for any other one: choose “Look in its folder” on something you found.">
         <Row name="Offered from" hint="Folders with fewer things in them are not listed. 0: none is"><Count label="Folders are offered from so many things on" now={c.look.folders_from} set={folders_from => void set({ look: { folders_from } })} max={1_000_000} unit="things" /></Row>
       </Group>
     </>
   )
 }
-const Drawn = ({ of }: { of: Glyph }) => <span className="face drawn" style={{ width: 30, height: 30 }}><Glyph of={of} size={18} /></span>
 
+/** Those that are there by themselves. */
+function ByKind({ c }: { c: Config }) {
+  const [some, setSome] = useState<Offer[]>([]), { automatic, automatic_off: off } = c.look
+  useEffect(() => { get<Offer[]>('/v1/automatic?all=true').then(setSome, trouble) }, [])
+  const idOf = (name: string) => some.find(o => o.name === name)!.id.slice(1)
+  return (
+    <Group title="By kind" hint={<>Emails, messages, images, documents and the like are collections too, and nobody has to make them. Each has parts: accounts, chats, albums, websites and folders. In the search window they are in the menu that says where to look, and in the search field <code>in:emails</code> or <code>in:pdfs</code> does the same.</>}>
+      <Row name="Offer them"><Toggle on={automatic} set={automatic => void set({ look: { automatic } })} label="Offer collections by kind" /></Row>
+      {automatic && some.length > 0 && <Row name="Which" under={<Each label="Collections by kind" of={some.map(o => o.name)} on={n => !off.includes(idOf(n))} turn={(n, on) => void set({ look: { automatic_off: on ? off.filter(x => x !== idOf(n)) : [...off, idOf(n)] } })} />} />}
+    </Group>
+  )
+}
 /** What is in it, in a line. */
 function Stands({ c, off }: { c: Collected; /** Files are not read at all now. */ off: boolean }): ReactNode {
-  const sources = useSources(), from = [...c.folders.map(named), ...c.sources.map(id => sources?.find(s => s.id === id)?.name ?? id)]
+  const sources = useSources(), others = c.sources.some(isPrivate) ? ['your other computers'] : []
+  const from = [...c.folders.map(named), ...c.sources.filter(id => !isPrivate(id)).map(id => sources?.find(s => s.id === id)?.name ?? id), ...others]
   if (off && c.folders.length) return <span className="bad"><Glyph of="warn" size={13} /> Files are switched off, so its folders are not read</span>
   if (c.missing.length) return <span className="bad"><Glyph of="warn" size={13} /> {many(c.items, 'item')}. {list(c.missing.map(named))} cannot be opened now; what was found there is kept</span>
   if (c.reading && !c.items) return <span className="busy">Reading</span>
@@ -84,9 +97,10 @@ function One({ c, of, fresh }: { c: Collected; /** All of them. */ of: Collected
   const put = useCallback((p: Change) => change(c.id, p), [c.id])
   const files = c.settings.files ?? {}, ix = c.settings.indexing ?? {}
   const folders = (folders: string[]) => put({ folders })
-  // whole sources that can belong to it: those that are read, and those that belong to it already
-  const whole = sources.filter(s => s.sort !== 'files' && (s.on || s.items > 0 || c.sources.includes(s.id)))
-  const lost = c.sources.filter(id => !whole.some(s => s.id === id))
+  // whole sources that can belong to it: those that are read, and those that belong to it already. (What other computers put
+  // into it has its place under “Private collections”.)
+  const whole = sources.filter(s => s.sort !== 'files' && s.sort !== 'private' && (s.on || s.items > 0 || c.sources.includes(s.id)))
+  const lost = c.sources.filter(id => !whole.some(s => s.id === id) && !sources.some(s => s.id === id && s.sort === 'private'))
   return (
     <Row
       name={c.name} face={<Drawn of="stack" />} hint={<Stands c={c} off={!on} />}

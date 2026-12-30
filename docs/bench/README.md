@@ -1,6 +1,6 @@
 # Measurements
 
-On a Mac with an M2 Pro (10 cores, 16 GB), 24 to 28 December 2026, while other programs kept many of its cores busy.
+On a Mac with an M2 Pro (10 cores, 16 GB), 24 to 29 December 2026, while other programs kept many of its cores busy.
 
 | File | What it shows |
 | --- | --- |
@@ -19,6 +19,7 @@ On a Mac with an M2 Pro (10 cores, 16 GB), 24 to 28 December 2026, while other p
 | `films.txt` | How long it takes to find the key moments of films, and how finely these are looked at |
 | `documents.txt` | How good the text is that Crowler makes of PDFs and scans, beside other programs, and which pages it looks at as pictures |
 | `web-pages.txt` | The same for web pages, and how long those take that need a browser |
+| `naget.txt` | How long Naget's context filter and private collections take, and what pages to keep cost |
 
 `hybrid.txt` is older than a change in how long questions are compared by words. Through the whole engine, that change took
 the nDCG@10 by words from 0.5311 to 0.8015 for meetings (QMSum) and from 0.6422 to 0.6509 for SciFact. For NFCorpus and

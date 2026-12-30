@@ -48,7 +48,7 @@ export function Icon({ item, source, kind, size = 34, letter }: { item?: number;
   const src = item !== undefined ? `/icon/item/${item}` : `/icon/source/${encodeURIComponent(source ?? '')}`
   const [none, setNone] = useState(''), [here, setHere] = useState(''), [dark, setDark] = useState(false)
   const drawn = letter
-    ? <span className="face drawn letter" style={{ width: size, height: size, background: letter[1], fontSize: size * 0.52 }}>{letter[0]}</span>
+    ? <span className="face drawn letter" aria-hidden style={{ width: size, height: size, background: letter[1], fontSize: size * 0.52 }}>{letter[0]}</span>
     : <span className={`face drawn ${none === src ? '' : 'late'}`} style={{ width: size, height: size }}><Glyph of={ofKind(kind)} size={size * 0.6} /></span>
   if (none === src) return drawn
   return (

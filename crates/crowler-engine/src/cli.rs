@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use crowler_core::automatic::is_automatic;
 use crowler_core::collections::{is_folder, shown};
 use crowler_core::rank::plain;
 use futures_util::StreamExt;
@@ -27,7 +28,8 @@ const HELP: &str = "Crowler finds what is on this computer and in your accounts.
   crowler status              what is kept, and what is being read
   crowler sources             what can be read, and what is switched on
   crowler read SOURCE         read a source now
-  crowler collections         your collections, and what is in each
+  crowler collections [NAME]  your collections, those that are there by themselves, and what is in each; with a name
+                              such as emails or images: its parts, by app, account and folder
   crowler folders [PATH]      the folders with most in them, or those in one: each can be searched like a collection
   crowler collection NAME     makes a collection, or changes the one of that name. Any of these, as often as needed:
                               --folder PATH, --only '*.pdf', --skip PATTERN, --website ADDRESS, --source ID add to it,
@@ -40,7 +42,7 @@ const HELP: &str = "Crowler finds what is on this computer and in your accounts.
   crowler mcp                 what an assistant starts to talk with Crowler (Model Context Protocol)
   crowler serve               run without the app
 
-In the words: \"exact phrase\", -without, in:slack, in:work (a collection), in:~/Code (a folder), from:anna, type:pdf,
+In the words: \"exact phrase\", -without, in:slack, in:work (a collection), in:emails, in:~/Code (a folder), from:anna, type:pdf,
 before:2024-05, after:monday. For the web: site:rust-lang.org, -site:example.com, before: and after:.";
 
 /// The running Crowler, as other programs reach it.
@@ -103,7 +105,8 @@ fn whole(folder: String) -> String {
 /// Collections by their names, some with commas between them, and folders by their paths.
 fn places(typed: Vec<String>) -> Vec<String> {
     let folder = |t: &str| t == "." || t == ".." || t.starts_with("./") || t.starts_with("../") || t.starts_with(".\\") || t.starts_with("..\\") || is_folder(t) && !t.contains("://");
-    typed.into_iter().flat_map(|t| if folder(&t) { vec![whole(t)] } else { t.split(',').filter(|x| !x.trim().is_empty()).map(String::from).collect() }).collect()
+    // (a place in an automatic one may have a comma in its name)
+    typed.into_iter().flat_map(|t| if folder(&t) { vec![whole(t)] } else if is_automatic(&t) && t.contains(':') { vec![t] } else { t.split(',').filter(|x| !x.trim().is_empty()).map(String::from).collect() }).collect()
 }
 /// All values of an option that may be given several times.
 fn take_all(a: &mut Vec<String>, name: &str) -> Vec<String> {
@@ -192,6 +195,17 @@ pub fn run(dir: &Path, mut a: Vec<String>) -> Result<()> {
             }
             "read" => _ = ask.patch(&format!("/v1/source/{words}"), json!({"do": "read"})).await?,
             "collections" => {
+                let all = ask.get_with("/v1/automatic", &[("in", &words)]).await?;
+                let parts = all.as_array().into_iter().flatten().map(|o| (o["id"].as_str().unwrap_or(""), o["name"].as_str().unwrap_or(""), &o["items"]));
+                if !words.is_empty() {
+                    if raw {
+                        println!("{}", serde_json::to_string_pretty(&all)?);
+                        return Ok(());
+                    }
+                    // most ids end with the name
+                    parts.for_each(|(id, name, items)| println!("{items:>8}  {id}{}", if id.ends_with(name) { String::new() } else { format!("  {name}") }));
+                    return Ok(());
+                }
                 let v = ask.get("/v1/collections").await?;
                 if raw {
                     println!("{}", serde_json::to_string_pretty(&v)?);
@@ -204,6 +218,7 @@ pub fn run(dir: &Path, mut a: Vec<String>) -> Result<()> {
                     deep.insert(c["id"].as_str().unwrap_or(""), own);
                     told(c, own);
                 }
+                parts.for_each(|(id, name, items)| println!("{id:<16} {name:<28} {items:>7}"));
             }
             "folders" => {
                 let of = if words.is_empty() || words.contains("://") { words } else { whole(words) };
@@ -348,8 +363,8 @@ fn results(v: &Value) {
     for h in &all {
         println!("{}  {}", paint(&h["item"]["id"].to_string(), "2"), pieces(&h["title"]));
         println!("    {}", paint(&[h["source_name"].as_str().unwrap_or(""), h["item"]["place"].as_str().unwrap_or(""), h["place"].as_str().unwrap_or("")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "), "2"));
-        let t = pieces(&h["text"]);
-        if !t.is_empty() {
+        let glance = h["item"]["extra"]["facts"].as_object().map(crowler_page::glance).filter(|g| !g.is_empty());
+        for t in glance.into_iter().chain([pieces(&h["text"])].into_iter().filter(|t| !t.is_empty())) {
             println!("    {t}");
         }
     }

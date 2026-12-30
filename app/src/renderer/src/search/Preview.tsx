@@ -1,27 +1,74 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
-import type { Chunk, Cited, Hit, Item, Whole } from '@shared/types'
+import type { Bit, Chunk, Cited, Hit, Item, Whole } from '@shared/types'
 import { config, get } from '../lib/app'
 import { above, pathOf } from '../lib/collections'
 import { pieces } from '../lib/md'
 import { KINDS, about, bytes, day, long, many, moment, pageOf, tidy, used, where, why } from '../lib/say'
 import { Face, Guard, Icon, Marked, dragged, markWords } from '../parts/bits'
 import { Glyph } from '../parts/glyphs'
+import { Known } from './Known'
 import { useWhole } from './find'
 
 type Shown = (Hit | Cited) & { ord?: number }
 
 /** What an item looks like, turned to the place where something was found. */
-export function Preview({ hit, words, small, children }: { hit: Shown; words: string[]; small?: boolean; children?: ReactNode }) {
-  const ord = hit.ord ?? 0
-  const w = useWhole(hit, ord)
+export function Preview({ hit, words, small, bits, children }: { hit: Shown; words: string[]; small?: boolean; /** The sentences in it that answer what was typed, once they are known. */ bits?: Bit[] | undefined; children?: ReactNode }) {
+  // the sentence that was clicked: a new one each time, so that a second click goes there again
+  const [turned, setTurned] = useState<{ item: number; bit: Bit; to: Bit } | null>(null)
+  const at = turned && turned.item === hit.item.id && bits?.includes(turned.bit) ? turned : null
+  const now = at ? { ...hit, ord: at.bit.ord, place: at.bit.place } as Shown : hit
+  const w = useWhole(now, now.ord ?? 0)
   const i = w?.item ?? hit.item
   return (
     <div className={`prev ${small ? 'small' : ''}`}>
-      <Guard of={i.id} none={<div className="view empty"><Glyph of="warn" size={30} /><span>This cannot be shown here.</span></div>}><Body key={i.id} hit={hit} w={w} words={words} small={small} /></Guard>
+      {bits && bits.length > 0 && w && <Guard of={i.id} none={null}><Answers w={w} bits={bits} at={at?.bit ?? null} go={bit => setTurned({ item: hit.item.id, bit, to: { ...bit } })} /></Guard>}
+      <Guard of={i.id} none={<div className="view empty"><Glyph of="warn" size={30} /><span>This cannot be shown here.</span></div>}><Body key={i.id} hit={now} w={w} words={words} small={small} said={{ bits: bits ?? NO_BITS, at: at?.bit ?? null, to: at?.to ?? null }} /></Guard>
       {!small && <Facts hit={hit} i={i} />}
       {children}
     </div>
   )
+}
+
+/** The sentences that answer what was typed. A click shows where one stands. */
+function Answers({ w, bits, at, go }: { w: Whole; bits: Bit[]; at: Bit | null; go: (b: Bit) => void }) {
+  // what is short is read at once: there they are marked, and need no list
+  if (w.chunks.filter(c => c.text).length < 2 && !(Number(w.item.extra.pages) > 1)) return null
+  return (
+    <section className="answers" aria-label="What answers this">
+      <h4><Glyph of="quote" size={14} />What answers this<small>picked by Naget</small></h4>
+      {bits.map((b, k) => <button type="button" key={k} aria-pressed={b === at} title="Show where it stands" onClick={() => go(b)}><span>{tidy(b.text)}</span>{b.place && <small>{b.place}</small>}</button>)}
+    </section>
+  )
+}
+
+/** The sentences that answer, the one that was clicked, and what changes with each click. */
+interface Said { bits: Bit[]; at: Bit | null; to: Bit | null }
+const NO_BITS: Bit[] = []
+/** One of them, as it is looked for in the text. */
+interface Run { text: string; now: boolean }
+const runsOf = (said: Said, ord: number): Run[] => said.bits.filter(b => b.ord === ord).flatMap(b => tidy(b.text).split(/\n| … /).map(s => ({ text: s.trim(), now: b === said.at })).filter(r => r.text.length > 2))
+/** Parts a text where these begin and end, however its lines are broken. */
+export function parted(text: string, runs: Run[]): [string, Run | null][] {
+  const found: [number, number, Run][] = []
+  for (const r of runs) {
+    const m = new RegExp(r.text.split(/\s+/).map(w => w.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')).join('\\s+')).exec(text)
+    if (m) found.push([m.index, m.index + m[0].length, r])
+  }
+  const out: [string, Run | null][] = []
+  let done = 0
+  for (const [from, to, r] of found.sort((a, b) => a[0] - b[0])) {
+    if (from < done) continue
+    if (from > done) out.push([text.slice(done, from), null])
+    out.push([text.slice(from, to), r])
+    done = to
+  }
+  if (done < text.length || !out.length) out.push([text.slice(done), null])
+  return out
+}
+/** A text with the words that were found, and the sentences that answer. */
+function Told({ text, words, runs = [] }: { text: string; words: string[]; runs?: Run[] | undefined }) {
+  if (!runs.length) return <Marked p={markWords(text, words)} />
+  return <>{parted(text, runs).map(([s, r], k) => (r ? <span key={k} className={`told ${r.now ? 'now' : ''}`}><Marked p={markWords(s, words)} /></span> : <Marked key={k} p={markWords(s, words)} />))}</>
 }
 
 function Facts({ hit, i }: { hit: Shown; i: Item }) {
@@ -50,7 +97,7 @@ function Facts({ hit, i }: { hit: Shown; i: Item }) {
   )
 }
 
-function Body({ hit, w, words, small }: { hit: Shown; w: Whole | null; words: string[]; small?: boolean | undefined }) {
+function Body({ hit, w, words, small, said }: { hit: Shown; w: Whole | null; words: string[]; small?: boolean | undefined; said: Said }) {
   const i = w?.item ?? hit.item
   const [noPage, setNoPage] = useState(false)
   if (i.kind === 'image') return <Picture i={i} most={1400} />
@@ -58,11 +105,11 @@ function Body({ hit, w, words, small }: { hit: Shown; w: Whole | null; words: st
   if (i.kind === 'app' || i.kind === 'folder' || i.kind === 'file' && w && !w.chunks.some(c => c.text)) return <Plain i={i} hit={hit} />
   if (/\.(pdf|djvu?|tiff?)$/i.test(i.open) && !noPage) return <Page i={i} start={pageOf(hit.place as string) ?? 1} words={words} none={() => setNoPage(true)} />
   if (!w) return <div className="view" />
-  if (i.kind === 'message') return <Chat w={w} ord={hit.ord ?? 0} words={words} />
-  if (i.kind === 'session') return <Chat w={w} ord={hit.ord ?? 0} words={words} wide />
+  if (i.kind === 'message') return <Chat w={w} ord={hit.ord ?? 0} words={words} said={said} />
+  if (i.kind === 'session') return <Chat w={w} ord={hit.ord ?? 0} words={words} said={said} wide />
   if (i.kind === 'contact' || i.kind === 'event' || i.kind === 'task') return <Card w={w} words={words} />
-  if (i.kind === 'sheet') return <Sheet w={w} ord={hit.ord ?? 0} words={words} />
-  return <Text w={w} ord={hit.ord ?? 0} words={words} />
+  if (i.kind === 'sheet') return <Sheet w={w} ord={hit.ord ?? 0} words={words} said={said} />
+  return <Text w={w} ord={hit.ord ?? 0} words={words} said={said} />
 }
 
 function Picture({ i, most, none }: { i: Item; most: number; none?: ReactNode }) {
@@ -145,12 +192,13 @@ function Page({ i, start, words, none }: { i: Item; start: number; words: string
   )
 }
 
-function useToPlace(dep: unknown) {
+/** Brings the place where something was found into view, and that of a sentence that was clicked. */
+function useToPlace(w: Whole, to: Bit | null) {
   const box = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    const b = box.current, at = b?.querySelector('.here mark') ?? b?.querySelector('.here')
+    const b = box.current, at = b?.querySelector('.told.now') ?? b?.querySelector('.here mark') ?? b?.querySelector('.here')
     if (b && at) b.scrollTop = Math.max(0, at.getBoundingClientRect().top - b.getBoundingClientRect().top + b.scrollTop - b.clientHeight * 0.3)
-  }, [dep])
+  }, [w, to])
   return box
 }
 
@@ -169,9 +217,12 @@ export function joined(chunks: Chunk[]): { ord: number; place: string; text: str
   return out
 }
 
-function Text({ w, ord, words }: { w: Whole; ord: number; words: string[] }) {
+/** What the part of a page is called that nobody sees on it. */
+const DETAILS = 'Structured details'
+
+function Text({ w, ord, words, said }: { w: Whole; ord: number; words: string[]; said: Said }) {
   const { item: i } = w
-  const box = useToPlace(w)
+  const box = useToPlace(w, said.to)
   const code = i.kind === 'code' || /\.(csv|tsv|json|ya?ml|toml|log|xml|ini)$/i.test(i.open)
   // many a text begins with its own title, which stands above it already
   const titled = (s = '') => [i.title, i.title.replace(/\.\w+$/, '')].some(t => t.toLowerCase() === s.trim().toLowerCase())
@@ -181,23 +232,28 @@ function Text({ w, ord, words }: { w: Whole; ord: number; words: string[] }) {
     return all
   }, [w, code, i.title])
   const mail = i.kind === 'mail'
+  // what a page says for programs to read is told as such, and not once more as text
+  const told = w.details.length > 0, read = told ? parts.filter(p => p.place !== DETAILS) : parts
+  // what begins a page is seen with what the page is about above it
+  const at = told && !said.at && ord === read[0]?.ord ? -1 : ord
   return (
     <div className={`view text ${code ? 'code' : ''}`} ref={box}>
       {(mail || !code) && <h3>{i.title}</h3>}
       {mail && <p className="from">{i.author}{i.people.length > 1 && `, to ${i.people.filter(p => p !== i.author).slice(0, 4).join(', ')}`}{Array.isArray(i.extra.attachments) && `. ${many((i.extra.attachments as string[]).length, 'attachment')}`}</p>}
       {i.summary && !mail && <p className="short">{i.summary}</p>}
-      {parts.map((p, n) => (
-        <div key={p.ord} className={p.ord === ord ? 'here' : undefined}>
-          {p.place && p.place !== parts[n - 1]?.place && !code && !titled(p.place) && !p.text.slice(0, 300).includes(p.place.split(' › ').pop()!) && <h5>{p.place}</h5>}
-          {p.picture !== null ? <img src={`/v1/picture/${p.picture}?most=900`} alt={p.text} loading="lazy" /> : <Paragraphs text={p.text} words={words} code={code} />}
+      {told && <Known key={i.id} all={w.details} title={i.title} words={words} found={parts.some(p => p.ord === ord && p.place === DETAILS)} />}
+      {read.map((p, n) => (
+        <div key={p.ord} className={p.ord === at ? 'here' : undefined}>
+          {p.place && p.place !== read[n - 1]?.place && !code && !titled(p.place) && !p.text.slice(0, 300).includes(p.place.split(' › ').pop()!) && <h5>{p.place}</h5>}
+          {p.picture !== null ? <img src={`/v1/picture/${p.picture}?most=900`} alt={p.text} loading="lazy" /> : <Paragraphs text={p.text} words={words} code={code} runs={runsOf(said, p.ord)} />}
         </div>
       ))}
-      {!parts.length && <p className="none">Only its name is known.</p>}
+      {!parts.length && !told && <p className="none">Only its name is known.</p>}
     </div>
   )
 }
-export function Paragraphs({ text, words, code }: { text: string; words: string[]; code?: boolean }) {
-  const mark = (s: string) => <Marked p={markWords(s, words)} />
+export function Paragraphs({ text, words, code, runs }: { text: string; words: string[]; code?: boolean; runs?: Run[] }) {
+  const mark = (s: string) => <Told text={s} words={words} runs={runs} />
   if (code) return <pre>{mark(text)}</pre>
   const parts = pieces(text)
   return (
@@ -227,8 +283,8 @@ function Table({ head, rows, cell, here }: { head: string[]; rows: string[][]; c
 }
 
 /** A talk, as bubbles: "Name: text", line by line. */
-function Chat({ w, ord, words, wide }: { w: Whole; ord: number; words: string[]; wide?: boolean }) {
-  const box = useToPlace(w)
+function Chat({ w, ord, words, said: picked, wide }: { w: Whole; ord: number; words: string[]; said: Said; wide?: boolean }) {
+  const box = useToPlace(w, picked.to)
   const names = useMemo(() => new Set([...w.item.people, w.item.author, 'Me'].filter(Boolean)), [w])
   let last = ''
   return (
@@ -236,6 +292,8 @@ function Chat({ w, ord, words, wide }: { w: Whole; ord: number; words: string[];
       {wide && <h3>{w.item.title}</h3>}
       {joined(w.chunks).map((c, n, all) => {
         const said: { who: string; text: string }[] = []
+        // (who says it stands beside it)
+        const runs = runsOf(picked, c.ord).map(r => ({ ...r, text: r.text.replace(/^[^:\n]{1,60}: /, '') }))
         for (const line of c.text.split('\n')) {
           const m = /^([^:\n]{1,60}): (.*)$/.exec(line)
           if (m && names.has(m[1]!)) said.push({ who: m[1]!, text: m[2]! })
@@ -248,7 +306,7 @@ function Chat({ w, ord, words, wide }: { w: Whole; ord: number; words: string[];
             {c.picture !== null ? <img src={`/v1/picture/${c.picture}?most=700`} alt={c.text} loading="lazy" /> : said.map((s, k) => {
               const name = s.who && s.who !== last && s.who !== 'Me' ? s.who : ''
               if (s.who) last = s.who
-              return <div key={k} className={`said ${s.who === 'Me' ? 'me' : ''}`}>{name && <small>{name}</small>}<div className="bub"><Marked p={markWords(tidy(s.text), words)} /></div></div>
+              return <div key={k} className={`said ${s.who === 'Me' ? 'me' : ''}`}>{name && <small>{name}</small>}<div className="bub"><Told text={tidy(s.text)} words={words} runs={runs} /></div></div>
             })}
           </div>
         )
@@ -286,9 +344,9 @@ export function tables(chunks: Chunk[]): { place: string; head: string[]; rows: 
   return out
 }
 
-function Sheet({ w, ord, words }: { w: Whole; ord: number; words: string[] }) {
+function Sheet({ w, ord, words, said }: { w: Whole; ord: number; words: string[]; said: Said }) {
   const all = useMemo(() => tables(w.chunks), [w])
-  const box = useToPlace(w)
+  const box = useToPlace(w, said.to)
   const mark = (s: string) => <Marked p={markWords(s, words)} />
   return (
     <div className="view grid" ref={box}>

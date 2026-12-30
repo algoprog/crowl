@@ -33,59 +33,67 @@ export function turn(s: Source, on: boolean): void {
   else if (s.sort === 'browser') void set({ browsers: { on: on ? [...c.browsers.on, s.id] : c.browsers.on.filter(b => b !== s.id) } })
   else if (s.sort === 'site') void set({ sites: c.sites.map(x => (x.id === own ? { ...x, on } : x)) })
   else if (s.sort === 'account') void set({ accounts: c.accounts.map(x => (x.id === own ? { ...x, on } : x)) })
+  else if (s.sort === 'topic') void set({ naget: { topics: c.naget.topics.map(x => (x.id === own ? { ...x, on } : x)) } })
+  else if (s.sort === 'private') void set({ naget: { private: c.naget.private.map(x => (x.name === own ? { ...x, on } : x)) } })
   else void set({ apps: { [s.id]: { on } } })
 }
 export const again = (id: string) => void api('PATCH', `/v1/source/${encodeURIComponent(id)}`, { do: 'read' }).then(look, trouble)
 export const halt = (id: string) => void api('PATCH', `/v1/source/${encodeURIComponent(id)}`, { do: 'stop' }).then(look, trouble)
 export const forget = (id: string) => api('DELETE', `/v1/source/${encodeURIComponent(id)}`).then(look, trouble)
 
-/** How a source stands, in one line. */
-export function Stands({ s }: { s: Source }) {
+/** How a source stands, in one line. `well`: what is said while all is well with it. */
+export function Stands({ s, well }: { s: Source; well?: ReactNode }) {
   if (s.on && s.access.state === 'needs') return <span className="wait"><Glyph of="lock" size={13} /> Waits for {s.access.what}</span>
   if (s.sort === 'own') return <>{many(s.items, 'item')}, handed in by another program</>
-  if (s.reading) return <span className="busy">Reading{s.done > 0 && (s.all > s.done ? `, ${s.done.toLocaleString()} of ${s.all.toLocaleString()}` : `, ${s.done.toLocaleString()} so far`)}{s.all > 0 && s.all > s.done && <Bar part={s.done / s.all} />}</span>
+  if (s.reading) return <span className="busy">{s.sort === 'topic' ? 'Fetching' : s.sort === 'private' ? 'Syncing' : 'Reading'}{s.done > 0 && (s.all > s.done ? `, ${s.done.toLocaleString()} of ${s.all.toLocaleString()}` : `, ${s.done.toLocaleString()} so far`)}{s.all > 0 && s.all > s.done && <Bar part={s.done / s.all} />}</span>
   if (s.on && s.error) return <span className="bad"><Glyph of="warn" size={13} /> {s.error}</span>
+  if (s.on && s.read_at && s.sort === 'private') return <>{well ?? <>{s.items ? many(s.items, 'item') : 'Nothing'} from your other computers</>}, synced {ago(s.read_at)}</>
+  if (s.on && s.read_at && s.sort === 'topic') return <>{many(s.items, 'page')}, fetched {ago(s.read_at)}</>
   if (s.on && s.read_at) return <>{many(s.items, 'item')}, looked at {ago(s.read_at)}</>
   if (s.on) return <>{s.items ? many(s.items, 'item') : 'Waits for its turn'}</>
   if (s.items) return <>{many(s.items, 'item')} kept, but not searched</>
   return <>{s.about}</>
 }
 
-/** Takes a website or an account out for good. The app then forgets its sign-in as well. */
+/** Takes out for good what was put here by its name. Of an account or a website the app then forgets the sign-in as well. */
 async function out(s: Source): Promise<void> {
   const c = config.now, own = s.id.slice(s.id.indexOf(':') + 1)
   if (!c) return
+  if (s.sort === 'topic' || s.sort === 'private') { await api('DELETE', `/v1/${s.sort}/${encodeURIComponent(own)}`).then(look, trouble); return }
   await set(s.sort === 'site' ? { sites: c.sites.filter(x => x.id !== own) } : { accounts: c.accounts.filter(x => x.id !== own) })
   await forget(s.id)
 }
 
 /** A source with its switch; what else can be set for it opens under it. */
-export function SourceRow({ s, children, name, about, letter }: { s: Source; children?: ReactNode; name?: string; about?: boolean; letter?: [string, string] | undefined }) {
-  const [open, setOpen] = useState(false)
+export function SourceRow({ s, children, name, about, letter, well, fresh = false }: { s: Source; children?: ReactNode; name?: string; about?: boolean; letter?: [string, string] | undefined; well?: ReactNode; /** It was made just now, and is shown unfolded. */ fresh?: boolean }) {
+  const [open, setOpen] = useState(fresh), byName = ['site', 'account', 'topic', 'private'].includes(s.sort)
+  // (beside it on the page is the collection itself, which has the same name)
+  const called = s.sort === 'private' ? `the private collection ${s.name}` : name ?? s.name
   const more = children !== undefined || s.on || s.items > 0
   return (
     <Row
       name={name ?? s.name} dim={!s.on}
-      face={<Icon source={s.id} kind={FACE[s.sort] ?? 'app'} size={30} letter={letter} />}
-      hint={<>{about && s.on ? <>{s.about}<br /></> : null}<Stands s={s} /></>}
+      face={s.sort === 'private' ? <Drawn of="lock" /> : <Icon source={s.id} kind={FACE[s.sort] ?? 'app'} size={30} letter={letter} />}
+      hint={<>{about && s.on ? <>{s.about}<br /></> : null}<Stands s={s} well={well} /></>}
       under={open && (
         <>
           {children}
           {s.warnings.length > 0 && <details className="warns"><summary>{many(s.skipped, 'item')} could not be read</summary><ul>{s.warnings.slice(0, 40).map((w, i) => <li key={i}>{w}</li>)}</ul></details>}
           <div className="does">
-            {s.on && s.sort !== 'own' && s.access.state === 'ready' && (s.reading ? <button type="button" className="btn quiet" onClick={() => halt(s.id)}>Stop reading</button> : <button type="button" className="btn quiet" onClick={() => again(s.id)}><Glyph of="again" size={14} />Look again now</button>)}
-            {s.sort === 'site' || s.sort === 'account' ? <Sure ask={`Take out ${s.items ? `it and ${many(s.items, 'item')}` : 'this one'}?`} run={() => void out(s)}>Take out of Crowler</Sure>
+            {s.on && s.sort !== 'own' && (s.sort !== 'topic' || s.reading) && s.access.state === 'ready' && (s.reading ? <button type="button" className="btn quiet" onClick={() => halt(s.id)}>{s.sort === 'topic' || s.sort === 'private' ? 'Stop' : 'Stop reading'}</button> : <button type="button" className="btn quiet" onClick={() => again(s.id)}><Glyph of="again" size={14} />{s.sort === 'private' ? 'Sync now' : 'Look again now'}</button>)}
+            {byName ? <Sure ask={`Take out ${s.items ? `it and ${many(s.items, 'item')}` : 'this one'}?`} run={() => void out(s)}>Take out of Crowler</Sure>
               : s.items > 0 && <Sure ask={`Take out ${many(s.items, 'item')}?`} run={() => { if (s.on && s.sort !== 'own') turn(s, false); void forget(s.id) }}>{s.on && s.sort !== 'own' ? 'Switch off and take out of Crowler' : 'Take out of Crowler'}</Sure>}
           </div>
         </>
       )}
     >
-      {more && <button type="button" className={`more ${open ? 'on' : ''}`} aria-expanded={open} aria-label={`More about ${name ?? s.name}`} onClick={() => setOpen(!open)}><Glyph of="down" size={16} /></button>}
-      {s.sort !== 'own' && <Toggle on={s.on} set={on => { turn(s, on); if (on) setOpen(false) }} label={`Search ${name ?? s.name}`} />}
+      {more && <button type="button" className={`more ${open ? 'on' : ''}`} aria-expanded={open} aria-label={`More about ${called}`} onClick={() => setOpen(!open)}><Glyph of="down" size={16} /></button>}
+      {s.sort !== 'own' && <Toggle on={s.on} set={on => { turn(s, on); if (on) setOpen(false) }} label={`Search ${called}`} />}
     </Row>
   )
 }
-const FACE: Partial<Record<Source['sort'], Kind>> = { files: 'folder', browser: 'page', session: 'session', site: 'page', account: 'contact' }
+export const Drawn = ({ of }: { of: Glyph }) => <span className="face drawn" style={{ width: 30, height: 30 }}><Glyph of={of} size={18} /></span>
+const FACE: Partial<Record<Source['sort'], Kind>> = { files: 'folder', browser: 'page', session: 'session', site: 'page', account: 'contact', topic: 'bookmark' }
 
 // ---- what macOS keeps from other programs
 

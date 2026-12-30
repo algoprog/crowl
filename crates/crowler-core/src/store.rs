@@ -101,6 +101,7 @@ CREATE TABLE IF NOT EXISTS tally (src INTEGER NOT NULL, kind INTEGER NOT NULL, w
 CREATE TABLE IF NOT EXISTS totals (id INTEGER PRIMARY KEY, passages INTEGER NOT NULL, waiting INTEGER NOT NULL, words INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS to_facts (item INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS to_vectors (chunk INTEGER PRIMARY KEY, gone INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS details (item INTEGER PRIMARY KEY, data BLOB NOT NULL);
 
 CREATE TRIGGER IF NOT EXISTS item_came AFTER INSERT ON items BEGIN
   INSERT INTO tally VALUES (new.src, new.kind, new.within, 1) ON CONFLICT DO UPDATE SET n = n + 1;
@@ -110,6 +111,7 @@ CREATE TRIGGER IF NOT EXISTS item_went AFTER DELETE ON items BEGIN
   UPDATE tally SET n = n - 1 WHERE src = old.src AND kind = old.kind AND within = old.within;
   INSERT OR IGNORE INTO to_facts VALUES (old.id);
 END;
+CREATE TRIGGER IF NOT EXISTS details_went AFTER DELETE ON items BEGIN DELETE FROM details WHERE item = old.id; END;
 CREATE TRIGGER IF NOT EXISTS item_changed AFTER UPDATE OF kind, created, modified, uses, used, opens, opened, starred, pinned, within ON items BEGIN
   INSERT OR IGNORE INTO to_facts VALUES (new.id);
 END;
@@ -568,6 +570,32 @@ impl Store {
         })
     }
 
+    /// Tells the place of each item of a source, with its number, kind and title.
+    pub fn each_place(&self, src: u16, mut tell: impl FnMut(u32, Kind, &str, &str)) -> Result<()> {
+        self.reading(|c| {
+            let mut q = c.prepare_cached("SELECT i.id, i.kind, i.title, i.place, f.path, i.ext FROM items i LEFT JOIN folders f ON f.id = i.folder WHERE i.src = ?1")?;
+            let mut all = q.query([src])?;
+            // the things in one folder come one after another
+            let mut last = (String::new(), String::new());
+            while let Some(r) = all.next()? {
+                let [title, place, folder, name] = [2, 3, 4, 5].map(|i| r.get_ref(i).ok().and_then(|v| v.as_str().ok()).unwrap_or_default());
+                if last.0 != folder {
+                    last = (folder.to_string(), shown(folder));
+                }
+                // (what `Lean` left out)
+                let (title, place) = if folder.is_empty() { (title, place) } else { (if title.is_empty() { name } else { title.trim() }, if place.is_empty() { &last.1 } else { place.trim() }) };
+                tell(r.get(0)?, Kind::from_u8(r.get(1)?), title, place);
+            }
+            Ok(())
+        })
+    }
+    /// Whether these items lie in more than one place.
+    pub fn apart(&self, items: &[u32]) -> Result<bool> {
+        let all = ids(&items.iter().map(|i| *i as u64).collect::<Vec<_>>());
+        let sql = format!("SELECT count(DISTINCT ifnull('/' || folder, place || char(10) || iif(kind = {}, title, ''))) > 1 FROM items WHERE id IN ({all})", Kind::Message as u8);
+        self.reading(|c| Ok(c.query_row(&sql, [], |r| r.get(0))?))
+    }
+
     // ---- items
 
     /// The change mark kept for an item, its number, and that of the set of collections it is in.
@@ -629,6 +657,12 @@ impl Store {
             }
         };
 
+        if !f.details.is_empty() {
+            t.prepare_cached("INSERT OR REPLACE INTO details VALUES (?1, ?2)")?.execute(params![id, crate::pack::alone(&serde_json::to_string(&f.details)?)])?;
+        } else if old.is_some() {
+            t.prepare_cached("DELETE FROM details WHERE item = ?1")?.execute([id])?;
+        }
+
         let before: Vec<(i64, i64, u32)> = t.prepare_cached("SELECT id, hash, ord FROM chunks WHERE item = ?1 ORDER BY ord")?.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
         let mut old_ones: std::collections::HashMap<i64, Vec<(i64, u32)>> = Default::default();
         for (c, h, ord) in before.iter().rev() {
@@ -688,6 +722,15 @@ impl Store {
             Ok(gone)
         })
     }
+    /// Which of these items is what in which source, each with a mark that changes when anything does that is kept of it: a new
+    /// version, other passages, or words that were read in its pictures.
+    pub fn marks(&self, items: &[u32]) -> Result<Vec<(u32, String, String, String)>> {
+        let passages = "(SELECT ifnull(max(c.id), 0) || ' ' || count(*) || ' ' || count(r.chunk) FROM chunks c LEFT JOIN to_read r ON r.chunk = c.id WHERE c.item = i.id)";
+        self.each(&format!("SELECT i.id, s.name, {NAME}, i.version, {passages} FROM {ITEMS} WHERE i.id = ?1"), &items.iter().map(|i| *i as i64).collect::<Vec<_>>(), |r, _| {
+            let (version, passages): (String, String) = (r.get(3)?, r.get(4)?);
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, format!("{:x}", hash64(&[&version, &passages]))))
+        })
+    }
     /// The items of a source by name, and when each was last handed in.
     pub fn read_times(&self, src: u16) -> Result<std::collections::HashMap<String, Millis>> {
         self.reading(|c| Ok(c.prepare(&format!("SELECT {NAME}, i.scan FROM {ITEMS} WHERE i.src = ?1"))?.query_map([src], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?))
@@ -736,6 +779,14 @@ impl Store {
     }
     pub fn item(&self, id: u32) -> Result<Option<Item>> {
         Ok(self.items(&[id])?.pop())
+    }
+    /// All that an item says for programs to read (`Found::details`).
+    pub fn details(&self, item: u32) -> Result<Vec<Value>> {
+        let data = self.reading(|c| Ok(c.prepare_cached("SELECT data FROM details WHERE item = ?1")?.query_row([item], |r| r.get::<_, Vec<u8>>(0)).optional()?))?;
+        Ok(match data {
+            Some(d) => serde_json::from_str(&self.pack.reader().read(&d)?)?,
+            None => vec![],
+        })
     }
     pub fn chunks(&self, want: &[u64]) -> Result<Vec<Chunk>> {
         self.each(&format!("SELECT {CHUNK} FROM chunks c WHERE c.id = ?1"), &want.iter().map(|i| *i as i64).collect::<Vec<_>>(), chunk)
@@ -1474,6 +1525,23 @@ mod tests {
             assert_eq!(s.item(id).unwrap().unwrap().ext, format!("m{i}"));
         }
         s.compact().unwrap();
+    }
+
+    #[test]
+    fn what_a_page_says_for_programs_is_kept_beside_it_and_goes_with_it() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(&d.path().join("a.db")).unwrap();
+        let src = s.source("web:shop").unwrap();
+        let of = |price: Option<u32>, version: &str| Found { details: price.map(|p| serde_json::json!({"@type": "Product", "offers": {"price": p}})).into_iter().collect(), version: version.into(), ..doc("https://shop.example/kettle", "Kettle", &["It boils a litre in two minutes."]) };
+        let id = put(&s, src, of(Some(49), "1")).id;
+        assert_eq!(s.details(id).unwrap()[0]["offers"]["price"], 49);
+        // another price, while its text is as it was
+        assert_eq!((put(&s, src, of(Some(39), "2")).id, s.details(id).unwrap()[0]["offers"]["price"].clone()), (id, 39.into()));
+        put(&s, src, of(None, "3"));
+        assert!(s.details(id).unwrap().is_empty());
+        put(&s, src, of(Some(39), "4"));
+        s.remove(&[id]).unwrap();
+        assert!(s.details(id).unwrap().is_empty());
     }
 
     #[test]

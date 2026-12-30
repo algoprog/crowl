@@ -45,13 +45,16 @@ export function Pick<T extends string | number>({ of, now, set, label }: { of: r
   )
 }
 
+type Choices = readonly (readonly [string, string])[]
 /** One of many. What was set by hand and is not among them is shown too. */
-export function Choose({ of, now, set, label, wide }: { of: readonly (readonly [string, string])[]; now: string; set: (v: string) => void; label: string; wide?: boolean }) {
+export function Choose({ of, now, set, label, wide, more = [], off }: { of: Choices; now: string; set: (v: string) => void; label: string; wide?: boolean; /** Others, under a heading each. */ more?: readonly (readonly [string, Choices])[]; off?: boolean }) {
+  const all = (of: Choices) => of.map(([v, name]) => <option key={v} value={v}>{name}</option>)
   return (
     <span className={`sel ${wide ? 'wide' : ''}`}>
-      <select aria-label={label} value={now} onChange={e => set(e.target.value)}>
-        {!of.some(o => o[0] === now) && <option value={now}>{now || 'Choose…'}</option>}
-        {of.map(([v, name]) => <option key={v} value={v}>{name}</option>)}
+      <select aria-label={label} value={now} disabled={off} onChange={e => set(e.target.value)}>
+        {![of, ...more.map(m => m[1])].flat().some(o => o[0] === now) && <option value={now}>{now || 'Choose…'}</option>}
+        {all(of)}
+        {more.map(([n, of]) => of.length > 0 && <optgroup key={n} label={n}>{all(of)}</optgroup>)}
       </select>
       <Glyph of="down" size={14} />
     </span>
@@ -171,10 +174,10 @@ export function Sure({ children, ask, run, className = 'btn quiet' }: { children
 }
 
 /** A key, kept in the system's own keychain: the settings only hold its name. What is typed here is never shown again. */
-export function Secret({ name, label, onSet }: { name: string; label: string; onSet?: () => void }) {
+export function Secret({ name, label, onSet }: { name: string; label: string; onSet?: (has: boolean) => void }) {
   const [has, setHas] = useState<boolean | null>(null), [v, setV] = useState(''), [edit, setEdit] = useState(false)
   useEffect(() => { setHas(null); setEdit(false); get<{ set: boolean }>(`/v1/key/${encodeURIComponent(name)}`).then(x => setHas(x.set), trouble) }, [name])
-  const keep = async (key: string) => { try { await api('PUT', `/v1/key/${encodeURIComponent(name)}`, { key }); setHas(key !== ''); setV(''); setEdit(false); onSet?.() } catch (e) { trouble(e) } }
+  const keep = async (key: string) => { try { await api('PUT', `/v1/key/${encodeURIComponent(name)}`, { key }); setHas(key !== ''); setV(''); setEdit(false); onSet?.(key !== '') } catch (e) { trouble(e) } }
   if (has === null) return null
   if (has && !edit) return <><span className="ok"><Glyph of="key" size={14} />In your keychain</span><button type="button" className="btn quiet" onClick={() => setEdit(true)}>Replace</button><Sure ask="Remove it?" run={() => void keep('')}>Remove</Sure></>
   return <><input className="txt" type="password" autoComplete="off" aria-label={label} placeholder="Paste the key" value={v} onChange={e => setV(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && v.trim()) void keep(v) }} /><button type="button" className="btn" disabled={!v.trim()} onClick={() => void keep(v)}>Keep</button></>

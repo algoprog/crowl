@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use crowler_core::config::Site;
 use crowler_core::source::{Sink, Tray};
 use crowler_core::{Found, Kind, Media, Part, now};
+use serde_json::json;
 use tempfile::TempDir;
 use url::Url;
 
@@ -319,6 +320,40 @@ fn only_a_change_of_what_there_is_to_read_counts() {
     b.s.html("/", &with("Shoes!", 10, 1, "14.00"));
     let r = b.read(&b.site(), true);
     assert!(r.changed == 1 && b.item("/").version != v);
+}
+
+/// A shop's page about a kettle, which says for programs to read what it costs.
+fn kettle(price: &str, stock: &str, ratings: u32) -> String {
+    let said = json!({"@context": "https://schema.org", "@type": "Product", "name": "Kettle", "offers": {"price": price, "priceCurrency": "EUR", "availability": format!("https://schema.org/{stock}")}, "aggregateRating": {"ratingValue": 4.5, "ratingCount": ratings}});
+    page("Kettle", &words("the kettle")).replace("</head>", &format!("<script type='application/ld+json'>{said}</script></head>"))
+}
+
+#[test]
+fn a_new_price_is_a_change_of_a_page_and_one_rating_more_is_none() {
+    let mut b = Bench::new();
+    b.s.html("/", &kettle("49.00", "InStock", 10));
+    b.read(&b.site(), false);
+    let facts = |b: &Bench| b.item("/").extra["facts"].clone();
+    assert_eq!((facts(&b)["price"].clone(), facts(&b)["ratings"].clone(), b.item("/").details.len()), (json!(49), json!(10), 1));
+    let first = b.item("/").modified;
+
+    // one more has rated it: that is kept, and nobody is told of a change
+    b.s.html("/", &kettle("49.00", "InStock", 11));
+    let r = b.read(&b.site(), true);
+    assert_eq!((r.same, r.changed, facts(&b)["ratings"].clone(), b.item("/").modified), (1, 0, json!(11), first));
+    assert!(!b.item("/").extra.contains_key("changed_times"));
+
+    for (n, (price, stock)) in [("39.00", "InStock"), ("39.00", "OutOfStock")].into_iter().enumerate() {
+        b.s.html("/", &kettle(price, stock, 11));
+        let r = b.read(&b.site(), true);
+        assert_eq!((r.same, r.changed, b.item("/").extra["changed_times"].clone()), (0, 1, json!(n + 1)), "{price} {stock}");
+    }
+    assert_eq!((facts(&b)["price"].clone(), facts(&b)["stock"].clone()), (json!(39), json!("OutOfStock")));
+
+    // and when it says nothing of the kind any more, nothing of it stays
+    b.s.html("/", &page("Kettle", &words("the kettle")));
+    b.read(&b.site(), true);
+    assert!(b.item("/").details.is_empty() && !b.item("/").extra.contains_key("facts"));
 }
 
 #[test]

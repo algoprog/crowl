@@ -47,6 +47,7 @@ settings! {
         labels: Labels = Labels::default(),
         ask: Ask = Ask::default(),
         web: Web = Web::default(),
+        naget: Naget = Naget::default(),
         assistants: Assistants = Assistants::default(),
         grep: Grep = Grep::default(),
         /// Own entries for the menu of a result, and own searches.
@@ -90,12 +91,17 @@ settings! {
     Look {
         /// "system", "dark" or "light".
         theme: String = "system".into(),
-        accent: String = "#f5b83d".into(),
+        accent: String = "#d4b158".into(),
         /// "roomy" or "tight" rows.
         rows: String = "roomy".into(),
         /// Folders with at least so many things in them are offered where one chooses a collection, and named to AI
         /// assistants: each folder can be searched like a collection. 0: none is offered.
         folders_from: u32 = 25,
+        /// Collections that are there by themselves, one for each sort of thing: emails, messages, documents, images…
+        /// Each has parts by app, account, place and folder. Off: they are not offered.
+        automatic: bool = true,
+        /// Those of them that are not offered, by id ("code", "audio").
+        automatic_off: Vec<String> = vec![],
         /// Text size, 1 is normal.
         scale: f32 = 1.0,
         /// "top" or "center" of the screen the pointer is on.
@@ -387,6 +393,59 @@ settings! {
         /// network share.
         key: String = String::new(),
         base_url: String = "https://naget.com/api".into(),
+    }
+
+    /// An account at Naget (naget.com), and what Crowler does with it beside searching the web. The key is the one under
+    /// "web". Nothing of this is on by itself.
+    Naget {
+        /// Who signed in, only to show it. Empty: the key was typed in, or there is none.
+        account: String = String::new(),
+        filter: Sift = Sift::default(),
+        /// Web pages about subjects of yours, kept on this computer and searched here, also without the internet.
+        topics: Vec<Topic> = vec![],
+        /// Their pages are found with everything else. Off: with a search of the web, and where a subject is looked in.
+        topics_everywhere: bool = false,
+        /// Collections that your other computers have, too. What is in them is encrypted here before it goes to Naget.
+        private: Vec<Private> = vec![],
+    }
+
+    /// Naget's context filter: of what was found, only the sentences that answer you. For that the passages found go there,
+    /// with what you asked.
+    Sift {
+        /// In the results, once you stop typing.
+        results: bool = false,
+        /// In answers: the language model reads what is left.
+        answers: bool = false,
+        /// For AI assistants, which then have less to read.
+        assistants: bool = false,
+        /// The tabs whose passages may go there. What is not named here may.
+        of: BTreeMap<String, bool> = [("mail", false), ("messages", false)].map(|(k, v)| (k.to_string(), v)).into(),
+    }
+
+    Topic {
+        /// Made from its name and never changed.
+        id: String = String::new(),
+        name: String = String::new(),
+        on: bool = true,
+        /// What the pages are about, in the words of a search. Several: one search each.
+        about: Vec<String> = vec![],
+        /// The most pages.
+        pages: usize = 200,
+    }
+
+    Private {
+        /// What it is called at Naget, which can read this name. It is made by chance and says nothing.
+        name: String = String::new(),
+        /// What it is called here.
+        title: String = String::new(),
+        on: bool = true,
+        /// The collection whose things this computer puts into it, by its id or path ("work", "@notes", "~/Papers").
+        /// Empty: it only fetches what others put there.
+        of: String = String::new(),
+        /// How often to look for changes, in minutes.
+        every_minutes: u32 = 30,
+        /// The most it may take at Naget, in MB, where the first GB of an account is free.
+        most_mb: u64 = 1000,
     }
 
     /// AI assistants on this computer that search with Crowler, such as Claude Code and Codex.

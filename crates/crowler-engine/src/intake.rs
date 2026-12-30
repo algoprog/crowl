@@ -66,6 +66,11 @@ impl<'a> Intake<'a> {
         let before = Instant::now() - Duration::from_secs(9);
         Ok(Intake { e, ix, src, id, stop, scan: now(), cursor, new: vec![], letters: 0, written: before, lost: None, asked: None, same: vec![], seen: Seen::default(), stays: vec![], moved: vec![], uses: vec![], read: HashSet::new(), warnings: vec![], skipped: 0, taken: 0, told: before })
     }
+    /// Says whether this reading is to stop, to whoever cannot ask it while it is handed something.
+    pub fn stopping(&self) -> impl Fn() -> bool + Sync + use<'a> {
+        let (e, stop) = (self.e, self.stop);
+        move || stop.load(Ordering::Relaxed) || e.ending.is()
+    }
     /// The settings for something that is read now, by the collections it is in.
     fn settings(&self, collections: &[String]) -> Arc<Config> {
         self.ix.store.set_of(collections).map_or_else(|_| self.ix.config(), |set| self.ix.config_for(self.id, set))

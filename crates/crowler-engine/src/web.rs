@@ -1,5 +1,6 @@
 //! Searches the web with Naget (naget.com). What is looked for goes there, with the user's key if there is one, and
-//! nothing else does: only when somebody asks for the web, and only once the user has switched it on.
+//! nothing else does: only when somebody asks for the web, and only once the user has switched it on. The pages that are
+//! kept on this computer (`offline`) come first, and are found without that.
 //!
 //! https://naget.com/developer/docs/api/create-context
 
@@ -10,19 +11,20 @@ use anyhow::{Result, anyhow, bail};
 use crowler_core::config;
 use crowler_core::query::{self, Filter};
 use crowler_core::rank::in_one_line;
-use crowler_core::Millis;
+use crowler_core::{Millis, said};
 use jiff::{Timestamp, Zoned, civil::Date};
 use parking_lot::Mutex;
-use reqwest::{RequestBuilder, Response, Url};
+use reqwest::{RequestBuilder, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::batch::Unfit;
 use crate::engine::Engine;
 use crate::llm::plain;
+use crate::naget::{STRANGE, refused, wait};
+use crate::offline;
 
 const OFF: &str = "Web search is off. Switch it on in Settings, under Web search.";
-const STRANGE: &str = "Naget's answer has a form Crowler does not know.";
 /// So long an answer is waited for in all, and so long each time that is asked for it. Most take three to ten seconds.
 const PATIENCE: Duration = Duration::from_secs(60);
 const ROUND: Duration = Duration::from_secs(30);
@@ -31,7 +33,9 @@ const FRESH: Duration = Duration::from_secs(600);
 /// The longest question Naget takes, in bytes.
 const LONGEST: usize = 2048;
 /// Letters that are kept of what a page says.
-const MOST: usize = 6000;
+pub const MOST: usize = 6000;
+/// Of the pages kept on this computer, so many come before those that are found on the web.
+const FIRST: usize = 3;
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -54,6 +58,9 @@ pub struct Page {
     pub text: String,
     /// The day it was published, where that is known: "2026-03-14".
     pub date: Option<String>,
+    /// It is kept on this computer, under this number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -63,6 +70,8 @@ pub struct Seen {
     pub took: u64,
     /// What it cost, as Naget counts.
     pub credits: String,
+    /// Why the web could not be searched, when these are only pages kept here.
+    pub note: String,
 }
 
 /// The last answers, so that going back to one, or a question about it, asks nobody. Only in memory.
@@ -88,13 +97,27 @@ impl Lately {
 
 pub async fn search(e: &Engine, w: &Wanted) -> Result<Seen> {
     let c = e.ix.config().web.clone();
+    let mut here = if offline::any(&e.ix.config()) { tokio::task::block_in_place(|| offline::here(e, w, w.limit.unwrap_or(c.pages).clamp(1, 50)))? } else { vec![] };
     if !c.on {
-        return Err(Unfit(OFF.into()).into());
+        return if offline::any(&e.ix.config()) { Ok(Seen { pages: here, took: 0, credits: String::new(), note: String::new() }) } else { Err(Unfit(OFF.into()).into()) };
     }
-    let body = request(&c, w, &Zoned::now())?;
+    match there(e, &c, w).await {
+        Ok(mut seen) => {
+            here.truncate(FIRST);
+            here.retain(|h| seen.pages.iter().all(|p| p.url != h.url));
+            seen.pages.splice(..0, here);
+            Ok(seen)
+        }
+        Err(err) if here.is_empty() || err.is::<Unfit>() => Err(err),
+        Err(err) => Ok(Seen { pages: here, took: 0, credits: String::new(), note: said(&err) }),
+    }
+}
+/// What Naget finds.
+async fn there(e: &Engine, c: &config::Web, w: &Wanted) -> Result<Seen> {
+    let body = request(c, w, &Zoned::now())?;
     let asked = format!("{} {body}", c.base_url);
     if let Some(pages) = e.lately.get(&asked) {
-        return Ok(Seen { pages, took: 0, credits: String::new() });
+        return Ok(Seen { pages, took: 0, credits: String::new(), note: String::new() });
     }
     let key = crate::keys::get(&c.key)?;
     let seen = ask(&e.web, c.base_url.trim_end_matches('/'), key.as_deref(), &body).await?;
@@ -171,11 +194,12 @@ async fn ask(web: &reqwest::Client, base: &str, key: Option<&str>, body: &Value)
     loop {
         let pause = Duration::from_secs(wait(&a).unwrap_or(2).clamp(1, 10));
         if !a.status().is_success() {
-            bail!(refused(a, key.is_some()).await);
+            return Err(refused(a, key.is_some(), "this search").await.into());
         }
         let v: Value = a.json().await.map_err(|_| anyhow!(STRANGE))?;
         match v["status"].as_str() {
-            Some("succeeded") => return Ok(Seen { pages: pages(&v["data"]), took: begun.elapsed().as_millis() as u64, credits: v["usage"]["credits"].as_str().unwrap_or_default().into() }),
+            // (0 would say that the same was asked just before)
+            Some("succeeded") => return Ok(Seen { pages: pages(&v["data"]), took: (begun.elapsed().as_millis() as u64).max(1), credits: v["usage"]["credits"].as_str().unwrap_or_default().into(), note: String::new() }),
             Some("failed" | "cancelled") => bail!("Naget could not look for this. Try it again, or say it another way."),
             _ => {}
         }
@@ -189,28 +213,10 @@ async fn ask(web: &reqwest::Client, base: &str, key: Option<&str>, body: &Value)
     }
 }
 
-/// The seconds a server wants us to wait.
-fn wait(a: &Response) -> Option<u64> {
-    a.headers().get("retry-after")?.to_str().ok()?.trim().parse().ok()
-}
-
-/// Why it says no, and what to do.
-async fn refused(a: Response, key: bool) -> String {
-    let (code, wait) = (a.status().as_u16(), wait(&a).unwrap_or(60));
-    let v: Value = a.json().await.unwrap_or_default();
-    let why: String = v["error"]["message"].as_str().unwrap_or_default().chars().take(300).collect();
-    match (code, key) {
-        (401 | 403, true) => "Naget does not take your key. Look at it in Settings, under Web search.".into(),
-        (401 | 403, false) => "Naget wants a key for this. There is one for you at naget.com, and it goes into Settings, under Web search.".into(),
-        (402, true) => "Your credits at Naget do not reach for this search. There are more at naget.com.".into(),
-        // without a key all in a network share what is free
-        (402, false) => "The free searches of today are used up: everyone in your network shares them. With a key of your own from naget.com there are more. It goes into Settings, under Web search.".into(),
-        (429, false) if wait > 600 => "The free searches of today are used up: everyone in your network shares them. With a key of your own from naget.com there are more. It goes into Settings, under Web search.".into(),
-        (429, _) => format!("These were too many searches in a short time. Try it again in {}.", if wait < 90 { format!("{wait} seconds") } else { format!("{} minutes", wait.div_ceil(60)) }),
-        (500.., _) => "Naget has a problem of its own just now. Try it again later.".into(),
-        _ if why.is_empty() => format!("Naget did not take this search (error {code})."),
-        _ => format!("Naget did not take this search: {why}"),
-    }
+/// "docs.example.com"
+pub fn site_of(url: &Url) -> String {
+    let host = url.host_str().unwrap_or_default();
+    host.strip_prefix("www.").unwrap_or(host).into()
 }
 
 /// The pages in an answer, each once.
@@ -219,8 +225,7 @@ fn pages(data: &Value) -> Vec<Page> {
     for p in data.as_array().into_iter().flatten() {
         let said = |k: &str| p[k].as_str().map(str::trim).filter(|s| !s.is_empty());
         let Some(url) = said("url").and_then(|u| Url::parse(u).ok()).filter(|u| matches!(u.scheme(), "http" | "https")) else { continue };
-        let host = url.host_str().unwrap_or_default();
-        let site = host.strip_prefix("www.").unwrap_or(host).to_string();
+        let site = site_of(&url);
         let title = said("title").map_or(site.clone(), |t| in_one_line(&clean(t, 300)));
         // when it was read or found says nothing of the page
         let date = said("date").filter(|_| p["date_source"] == "published").and_then(|d| d.get(..10)).filter(|d| d.parse::<Date>().is_ok()).map(String::from);
@@ -232,13 +237,13 @@ fn pages(data: &Value) -> Vec<Page> {
         if let Some((first, rest)) = text.split_once('\n') && first.starts_with('#') && first.trim_matches(['#', '*', ' ']).eq_ignore_ascii_case(&title) {
             text = rest.trim_start().into();
         }
-        out.push(Page { title, site, text, date, url: url.into() });
+        out.push(Page { title, site, text, date, url: url.into(), item: None });
     }
     out
 }
 
 /// A text from outside as it is shown and read here: words only, and no more than so many letters.
-fn clean(s: &str, most: usize) -> String {
+pub fn clean(s: &str, most: usize) -> String {
     let s: String = s.chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').take(most * 3).collect();
     let s = unlinked(&s);
     let s = s.trim();
@@ -334,7 +339,7 @@ mod tests {
             {"title": "The same again", "url": "https://www.example.com/tides"},
             {"title": "No page", "url": "javascript:alert(1)"},
         ]));
-        assert_eq!(p[0], Page { title: "Tides explained".into(), url: "https://www.example.com/tides".into(), site: "example.com".into(), text: "The moon pulls the *sea* see [below].".into(), date: Some("2026-03-14".into()) });
+        assert_eq!(p[0], Page { title: "Tides explained".into(), url: "https://www.example.com/tides".into(), site: "example.com".into(), text: "The moon pulls the *sea* see [below].".into(), date: Some("2026-03-14".into()), item: None });
         assert_eq!((p.len(), p[1].title.as_str(), p[1].text.as_str(), &p[1].date), (2, "docs.example.org", "How it begins", &None));
     }
 

@@ -66,7 +66,7 @@ export class Search {
   constructor(look: Look, tell: (t: Told) => void) {
     this.look = look
     this.tell = tell
-    const ground = mac ? { type: 'panel', vibrancy: 'popover' as const, visualEffectState: 'active' as const, backgroundColor: '#00000000' } : glass ? { backgroundMaterial: 'acrylic' as const } : { backgroundColor: '#182124' }
+    const ground = mac ? { type: 'panel', vibrancy: 'popover' as const, visualEffectState: 'active' as const, backgroundColor: '#00000000' } : glass ? { backgroundMaterial: 'acrylic' as const } : { backgroundColor: '#121110' }
     this.win = new BrowserWindow({
       width: 920, height: 660, minWidth: 620, minHeight: BAR, show: false, frame: false, fullscreenable: false, minimizable: false, maximizable: false,
       skipTaskbar: true, alwaysOnTop: true, title: 'Crowler', enableLargerThanScreen: true, ...icon, ...ground,

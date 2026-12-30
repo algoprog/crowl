@@ -1,5 +1,6 @@
 use super::*;
 use pictures::best_of;
+use serde_json::json;
 
 fn open(html: &str, at: &str) -> Page {
     read(html, &Url::parse(at).unwrap())
@@ -135,4 +136,104 @@ fn a_page_nested_without_end_is_survived() {
     let list = format!("<body><script>{}</script><ul>{}</ul>", "if (a<b) { x = '<div>' }".repeat(2000), "<li>Another line of a list that nobody closes, with <b>words</b>".repeat(3000));
     assert!(matches!(shallow(&list), Cow::Borrowed(_)));
     assert_eq!(shallow(&format!("{}<i>end</i>", "<div>".repeat(600))), format!("{}end", "<div>".repeat(500)));
+}
+
+/// A page with this in its head and on it.
+fn saying(head: &str, body: &str) -> Page {
+    open(&format!("<html><head><title>Lumo espresso machine | Bean &amp; Brew</title>{head}</head><body><main><h1>Lumo espresso machine</h1><p>It is for small kitchens, and it stands beside the sink.</p>{body}</main></body></html>"), "https://shop.example/lumo?from=mail")
+}
+fn ld(v: serde_json::Value) -> String {
+    format!("<script type='application/ld+json'>{v}</script>")
+}
+fn fact(p: &Page, k: &str) -> serde_json::Value {
+    p.details.facts.get(k).cloned().unwrap_or_default()
+}
+fn kinds(p: &Page) -> Vec<&str> {
+    p.details.things.iter().map(|t| t["type"].as_str().unwrap_or("")).collect()
+}
+
+#[test]
+fn a_product_with_its_price_and_reviews() {
+    let review = |by: &str, stars: u8, text: &str| json!({"@type": "Review", "author": {"@type": "Person", "name": by, "@id": "#p"}, "datePublished": "2026-11-02", "reviewBody": text, "reviewRating": {"@type": "Rating", "ratingValue": stars}});
+    let p = saying(&ld(json!([{"@context": "https://schema.org", "@type": "Product", "name": "Lumo espresso machine", "sku": "L-15", "brand": {"@type": "Brand", "name": "Lumo &amp; Sons"}, "image": ["/a.jpg", "/b.jpg"], "description": "<p>A machine<br>of 15 bar.</p>",
+        "weight": {"@type": "QuantitativeValue", "value": 4.2, "unitCode": "KGM"}, "additionalProperty": [{"@type": "PropertyValue", "name": "Pressure", "value": "15 bar"}],
+        "aggregateRating": {"@type": "AggregateRating", "ratingValue": "4.6", "reviewCount": "1283", "bestRating": "5"}, "offers": {"@type": "Offer", "price": "349.00", "priceCurrency": "EUR", "availability": "https://schema.org/InStock", "priceValidUntil": "2027-01-31"},
+        "review": [review("Ines M.", 5, "Warms up in 40 seconds."), review("Paulo R.", 4, "It is for small kitchens, and it stands beside the sink.")]},
+        {"@type": "WebSite", "name": "Bean & Brew", "potentialAction": {"@type": "SearchAction"}}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Coffee"}, {"@type": "ListItem", "position": 2, "item": {"@id": "https://shop.example/machines", "name": "Machines"}}]}])), "");
+    assert_eq!(kinds(&p), ["Product", "BreadcrumbList"]);
+    assert_eq!(serde_json::Value::Object(p.details.facts.clone()), json!({"is": "Product", "rating": 4.6, "best": 5, "ratings": 1283, "price": 349, "currency": "EUR", "stock": "InStock", "by": "Lumo & Sons"}));
+    assert_eq!((glance(&p.details.facts).as_str(), &p.details.things[0]["description"], &p.details.things[0]["image"][0]), ("4.6 of 5 (1,283 ratings) · €349 · in stock", &json!("A machine of 15 bar."), &json!("https://shop.example/a.jpg")));
+    // found by what only programs were told, without what stands on the page anyway
+    let (name, words) = p.parts.last().unwrap();
+    assert_eq!((name.as_str(), p.text_len()), (DETAILS, all(&open("<body><main><p>It is for small kitchens, and it stands beside the sink.</p></main></body>", "https://a.example/")).len() - 3));
+    assert!(["Brand: Lumo & Sons", "Weight: 4.2 kg", "Pressure: 15 bar", "Review by Ines M., 5 of 5: Warms up in 40 seconds."].iter().all(|s| words.contains(s)) && !words.contains("Paulo") && !words.contains("shop.example"), "{words}");
+    let all = shown_details(&p.details.things, "It is for small kitchens");
+    assert_eq!((&all[0]["reviews"][1], &all[1]["rows"]), (&json!({"by": "Paulo R.", "at": "2026-11-02", "rating": 4, "best": 5, "text": "It is for small kitchens, and it stands beside the sink."}), &json!([{"name": "Path", "values": ["Coffee › Machines"]}])));
+    assert!(all[0]["rows"].as_array().unwrap().contains(&json!({"name": "Price until", "values": ["31 January 2027"]})), "{all:#?}");
+}
+
+#[test]
+fn what_is_marked_on_the_elements() {
+    let p = saying("", r##"<div itemscope itemtype="http://schema.org/Product" itemref="more"><span itemprop="name">Lumo espresso machine</span><a itemprop="url" href="/lumo">Here</a><img itemprop="image" src="/a.jpg">
+        <div itemprop="aggregateRating" itemscope itemtype="http://schema.org/AggregateRating"><b itemprop="ratingValue">4,8</b> of 5, <span itemprop="ratingCount">412</span> ratings</div>
+        <div itemprop="offers" itemscope itemtype="http://schema.org/Offer"><meta itemprop="priceCurrency" content="EUR"><b itemprop="price" content="1299.00">1.299 €</b><link itemprop="availability" href="http://schema.org/OutOfStock"></div>
+        <div itemprop="review" itemscope itemtype="http://schema.org/Review"><i itemprop="author">Hanne</i> <time itemprop="datePublished" datetime="2026-08-30">last summer</time><p itemprop="reviewBody">The pump wakes up the house.</p></div>
+        <div itemprop="review" itemscope itemtype="http://schema.org/Review"><i itemprop="author">Tom</i><p itemprop="reviewBody">Fine for me.</p></div></div><p id="more"><span itemprop="color">Steel</span></p>"##);
+    assert_eq!((glance(&p.details.facts).as_str(), kinds(&p)), ("4.8 of 5 (412 ratings) · €1,299 · out of stock", vec!["Product"]));
+    let t = &p.details.things[0];
+    assert_eq!((&t["color"], &t["review"][0]["datePublished"], &t["review"][1]["author"], &t["image"], &t["url"]), (&json!("Steel"), &json!("2026-08-30"), &json!("Tom"), &json!("https://shop.example/a.jpg"), &json!("https://shop.example/lumo")));
+    // the other way to do so, and one that is not meant
+    let p = saying("", r#"<div vocab="https://schema.org/" typeof="Recipe"><h2 property="name">Lumo espresso machine cake</h2><meta property="totalTime" content="PT45M"><span property="aggregateRating" typeof="AggregateRating"><b property="ratingValue">4.5</b></span></div>"#);
+    assert_eq!((glance(&p.details.facts).as_str(), kinds(&p)), ("4.5 of 5 · 45 min", vec!["Recipe"]));
+    assert!(saying("<meta property='og:title' content='Lumo'>", "<b property='name'>x</b>").details.things.is_empty());
+}
+
+#[test]
+fn things_that_name_each_other() {
+    // as a well-known plugin writes it, for a text with a recipe in it
+    let p = saying(&ld(json!({"@context": "https://schema.org", "@graph": [
+        {"@type": ["WebPage", "ItemPage"], "@id": "https://shop.example/lumo", "url": "https://shop.example/lumo", "name": "Lumo", "isPartOf": {"@id": "#site"}, "datePublished": "2026-01-01"}, {"@type": "WebSite", "@id": "#site", "name": "Bean"},
+        {"@type": "Article", "@id": "#a", "headline": "Lumo espresso machine", "author": {"@id": "#ines"}, "publisher": {"@id": "#org"}, "mainEntityOfPage": {"@id": "https://shop.example/lumo"}, "articleBody": "It is for small kitchens."},
+        {"@type": "Person", "@id": "#ines", "name": "Ines", "sameAs": ["https://a.example"], "worksFor": {"@id": "#org"}}, {"@type": "Organization", "@id": "#org", "name": "Bean & Brew", "founder": {"@id": "#ines"}, "aggregateRating": {"@type": "AggregateRating", "ratingValue": 4.9, "ratingCount": 9000}},
+        {"@type": "Recipe", "name": "Cake for the Lumo espresso machine", "mainEntityOfPage": "https://shop.example/lumo", "author": {"@id": "#ines"}, "prepTime": "PT10M", "cookTime": "PT35M", "recipeIngredient": ["Flour", "Coffee"], "recipeInstructions": [{"@type": "HowToSection", "name": "Dough", "itemListElement": [{"@type": "HowToStep", "text": "Mix it."}, {"@type": "HowToStep", "text": "Let it rest."}]}],
+            "nutrition": {"@type": "NutritionInformation", "calories": "310 kcal", "fatContent": "12 g"}}]})), "");
+    assert_eq!(kinds(&p), ["Recipe", "Article"], "who is only named by others is not told by itself");
+    assert_eq!((glance(&p.details.facts).as_str(), &p.details.things[1]["author"]), ("45 min", &json!({"type": "Person", "name": "Ines"})));
+    let rows = shown_details(&p.details.things, "")[0]["rows"].clone();
+    assert!([json!({"name": "Ingredients", "values": ["Flour", "Coffee"]}), json!({"name": "Steps", "values": ["Mix it.", "Let it rest."]}), json!({"name": "Nutrition", "values": ["310 kcal, fat 12 g"]})].iter().all(|r| rows.as_array().unwrap().contains(r)), "{rows:#}");
+}
+
+#[test]
+fn a_page_is_not_rated_by_what_it_only_mentions() {
+    let product = |name: &str, at: &str, stars: f32| json!({"@type": "Product", "name": name, "url": at, "aggregateRating": {"@type": "AggregateRating", "ratingValue": stars, "ratingCount": 9}, "offers": {"@type": "Offer", "price": 10, "priceCurrency": "EUR"}});
+    // many of a kind, and none is this page
+    let p = saying(&ld(json!([product("Tico", "/tico", 4.0), product("Nino", "/nino", 5.0)])), "");
+    assert!(p.details.facts.is_empty() && p.details.things.len() == 2 && p.parts.iter().all(|x| x.0 != DETAILS));
+    // but one of them may be
+    let p = saying(&ld(json!([product("Tico", "/tico", 4.0), product("Lumo espresso machine", "/lumo", 4.5)])), "");
+    assert_eq!((fact(&p, "rating"), kinds(&p).len()), (json!(4.5), 2));
+    // the shop itself, which stands on each of its pages
+    let shop = json!({"@type": "CafeOrCoffeeShop", "name": "Bean & Brew", "address": {"@type": "PostalAddress", "addressLocality": "Lisbon"}, "openingHours": "Mo-Fr 08:00-18:00", "aggregateRating": {"@type": "AggregateRating", "ratingValue": 4.9, "ratingCount": 900}});
+    assert!(saying(&ld(shop.clone()), "").details.facts.is_empty());
+    let home = open(&format!("<head><title>Coffee in Lisbon</title>{}</head><body><p>Come by.</p></body>", ld(shop)), "https://shop.example/");
+    assert_eq!(fact(&home, "rating"), json!(4.9));
+    // a review by itself belongs to what it names
+    let p = saying(&ld(json!([product("Lumo espresso machine", "/lumo", 4.5), {"@type": "Review", "itemReviewed": {"@type": "Product", "name": "Lumo espresso machine"}, "author": "Ana", "reviewBody": "Good."}])), "");
+    assert_eq!((kinds(&p), &p.details.things[0]["review"]["author"]), (vec!["Product"], &json!("Ana")));
+}
+
+#[test]
+fn prices_in_the_head_and_scripts_with_mistakes() {
+    let p = saying("<meta property='og:type' content='product'><meta property='product:price:amount' content='1,299.00'><meta property='product:price:currency' content='usd'><meta property='product:availability' content='in stock'><meta name='twitter:label1' content='Sizes'><meta name='twitter:data1' content='M, L'>", "");
+    assert_eq!((glance(&p.details.facts).as_str(), kinds(&p)), ("$1,299 · in stock", vec!["Product"]));
+    assert!(p.parts.last().unwrap().1.contains("Sizes: M, L"));
+    // what an article is about and how long it takes is known, but nobody has to search for it
+    let p = saying("<meta property='og:type' content='article'><meta property='article:section' content='Care'><meta property='article:tag' content='coffee'><meta property='article:tag' content='water'>", "");
+    assert_eq!((&p.details.things[0]["keywords"], p.parts.len()), (&json!(["coffee", "water"]), 1));
+    // line breaks in a text, a comma and a semicolon too many, a comment around it, and two in one
+    let p = saying("<script type='application/ld+json'><!-- {\"@type\": \"Product\", \"name\": \"Lumo espresso\n machine\", \"color\": \"Bob\\'s red\", \"offers\": [{\"@type\": \"Offer\", \"price\": 5,}, ],} ; {\"@type\": \"Event\", \"name\": \"Evening\"} --></script>", "");
+    assert_eq!((kinds(&p), &p.details.things[0]["color"], fact(&p, "price")), (vec!["Product", "Event"], &json!("Bob's red"), json!(5)));
+    // and one that ties a knot
+    let p = saying(&ld(json!([{"@id": "#a", "@type": "Product", "name": "Lumo espresso machine", "isRelatedTo": {"@id": "#b"}}, {"@id": "#b", "@type": "Product", "name": "Tico", "isRelatedTo": {"@id": "#a"}}])), "");
+    assert!(p.details.things.len() <= 2 && p.details.things[0].to_string().len() < 400, "{:?}", p.details.things);
 }

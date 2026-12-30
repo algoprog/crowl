@@ -111,7 +111,7 @@ test('a folder is found as soon as it is added, and gone when it is taken out', 
 test('a collection is made, filled, looked in alone, and removed', async () => {
   const its = '[...document.querySelectorAll(".left .row b")].map(b => b.textContent).sort().join()', text = '/%/.test(document.querySelector(".in").innerText)'
   const says = (words: string) => p.until(text.replace('%', words))
-  assert.equal(await c.search.run('!!document.querySelector(".within")'), false, 'nobody has to choose before there is something to choose')
+  assert.equal(await c.search.run('!!document.querySelector(".within")'), true, 'documents are a collection without anybody making it')
   await go('Collections')
   await says('Everything\\s+\\d+ items: all that Crowler keeps')
   await fill(p, 'Name of a new collection', 'Trams')
@@ -155,7 +155,7 @@ test('a collection is made, filled, looked in alone, and removed', async () => {
   await press(p, 'Remove the collection')
   await press(p, 'Remove “Trams”?')
   await until('it to be gone', async () => !kept().collections && !(await c.find('tram', { filter: {} })).length)
-  await c.search.until('!document.querySelector(".within")')
+  await c.search.until('/Everything/.test(document.querySelector(".within button").innerText)')
   await nothingWrong()
 })
 
@@ -178,14 +178,16 @@ test('collections are parts of each other, and each folder can be looked in like
 
   // folders are offered by how much is in them, and one is unfolded where there is more
   await fill(p, 'Folders are offered from so many things on', '2')
+  await keeps('from how many', k => (k.look as { folders_from?: number } | undefined)?.folders_from === 2)
   await c.type('keel', 'document.querySelectorAll(".left .row").length === 4 && document.querySelector(".within")')
   await press(c.search, 'Everything', '.within')
-  await c.search.until(`/Folders/.test(document.querySelector('.within .over')?.innerText) && /Harbour 4@9.Boats 3@25.Sails 1@25.boats \\d+@0/.test(${list})`)
-  await press(c.search, 'Folders in boats')
+  await c.search.until(`/Folders/.test(document.querySelector('.within .over')?.innerText) && /Harbour 4@9.Boats 3@25.Sails 1@25.*Documents \\d+@0.*boats \\d+@0/.test(${list})`)
+  await press(c.search, 'What is in boats')
   await c.search.until(`/boats \\d+@0.ferry \\d+@16/.test(${list})`)
   await press(c.search, 'ferry', '.within .over')
   await c.search.until('document.querySelectorAll(".left .row").length === 2 && /ferry/.test(document.querySelector(".within button").innerText)')
   await press(c.search, 'ferry', '.within')
+  await c.search.until(`/Harbour 4@/.test(${list})`)
   await press(c.search, 'Harbour', '.within .over')
   await c.search.until('document.querySelectorAll(".left .row").length === 3')
   assert.match(await c.search.run('document.querySelector(".prev .meta").innerText'), /In\s+Harbour › (Boats|Sails)/)
@@ -519,12 +521,12 @@ test('web search is switched on, tried with a key, and given to an assistant', a
   try {
     await c.api('/v1/settings', 'PATCH', { web: web.settings, assistants: { on: true } })
     await go('Web search')
-    assert.ok(!/Your key/.test(await p.run('document.querySelector(".in").innerText')))
-    await press(p, 'Search the web with Naget')
+    await press(p, 'Search the web')
     await press(p, 'Fast', '.pick')
+    await press(p, 'Enter a key')
     await fill(p, 'Key for Naget', 'made-up-key')
     await press(p, 'Keep')
-    await p.until('/In your keychain/.test(document.querySelector(".in").innerText)')
+    await p.until('/Signed in with your key/.test(document.querySelector(".in").innerText)')
     await press(p, 'Try', '.ctl')
     await p.until('/1 page found after [\\d.]+ seconds, the first on sky\\.example/.test(document.querySelector(".in").innerText)')
     assert.deepEqual([web.asked[0]!.depth, web.asked[0]!.key], ['fast', 'Bearer made-up-key'])

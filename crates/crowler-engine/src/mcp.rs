@@ -59,7 +59,7 @@ fn tools() -> Value {
             json!({
                 "query": {"type": "string", "description": "What to look for: a description, a question, a name or words. It may hold \"an exact phrase\", -without, and filters: from:anna (who made or sent it), in:slack (a source, folder or site), type:pdf, after:2026-03-01, before:2026-04-01, is:pinned."},
                 "kinds": {"type": "array", "items": {"type": "string", "enum": kinds}, "description": "Only things of these kinds. Leave it out to look through all."},
-                "collections": names("Only what is in one of these collections of the user, by id or name (“Taxes/2025” is a part of “Taxes”), or in one of these folders, by the whole path: ~/Code/ferry. The tool collections lists them. Leave it out to look through everything."),
+                "collections": names("Only what is in one of these collections of the user, by id or name (“Taxes/2025” is a part of “Taxes”), or in one of these folders, by the whole path: ~/Code/ferry. One for each sort of thing is there by itself, with parts by app, account and folder: @emails, @messages, @documents, @images, @images:~/Photos/2025. The tool collections lists them. Leave it out to look through everything."),
                 "like": {"type": "string", "description": "The id of a result, or the path of a file such as ~/Code/ferry/tides.rs: gives what is most like it, by what it is about and the words in it. Instead of a query. The file need not be among what Crowler has read, but has to lie in a folder that Crowler reads or in the one you work in."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10, "description": "How many results."},
             }),
@@ -119,8 +119,8 @@ fn tools() -> Value {
         one(
             "collections",
             "The user's collections",
-            "Lists the user's collections: parts of what Crowler keeps, each with folders, websites and settings of its own, and how much is in each. Then the folders with most in them: each folder can be searched like a collection. Use it when the user names one, or to keep searches to one project or topic.",
-            json!({}),
+            "Lists the user's collections: parts of what Crowler keeps, each with folders, websites and settings of its own, and how much is in each. Then the folders with most in them: each folder can be searched like a collection. And those that are there by themselves, one for each sort of thing, such as @emails and @images; `in` lists their parts: apps, accounts, mail folders, chats, albums and folders. Use it when the user names one, or to keep searches to one project, topic, account or chat.",
+            json!({"in": {"type": "string", "description": "Lists the parts of this one: a sort of things (@emails), a part of one (@messages:slack) or a folder (~/Code). Leave it out for all collections."}}),
             &[],
         ),
         one(
@@ -450,7 +450,7 @@ mod tests {
                 seen.fetch_add(1, Ordering::Relaxed);
             }
         }
-        assert_eq!(seen.into_inner(), 38);
+        assert_eq!(seen.into_inner(), 39);
         // the first 512 characters say it all
         assert!(INSTRUCTIONS.chars().count() < 2000 && INSTRUCTIONS.split("\n\n").next().unwrap().chars().count() <= 512, "{}", INSTRUCTIONS.split("\n\n").next().unwrap().chars().count());
     }

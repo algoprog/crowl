@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail, ensure};
 use base64::Engine as _;
+use crowler_core::automatic::is_automatic;
 use crowler_core::chunk::OVERVIEW;
 use crowler_core::collections::{EVERYTHING, PART, is_folder, shown};
 use crowler_core::config::{self, Config, Site, real};
@@ -30,6 +31,8 @@ use crate::collections;
 use crate::connect::{self, Command, Homes};
 use crate::engine::{Engine, Place};
 use crate::lines::{self, Output};
+use crate::naget::{self, Bit, Bits, Looked};
+use crate::offline;
 use crate::open::{Open, short};
 use crate::web::{self, Wanted};
 
@@ -127,6 +130,11 @@ struct View {
     page: Option<u32>,
     #[serde(deserialize_with = "number")]
     passage: Option<u32>,
+}
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Collections {
+    r#in: String,
 }
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -252,7 +260,7 @@ fn told(e: &Arc<Engine>, c: &Call, closed: &Closed) -> Result<Told> {
         "view" => view(e, with(&c.with)?, closed),
         "grep" => grep(e, with(&c.with)?, c.here.as_deref(), closed),
         "sources" => with::<Nothing>(&c.with).and_then(|_| sources(e, closed)),
-        "collections" => with::<Nothing>(&c.with).and_then(|_| all_collections(e, closed)),
+        "collections" => with::<Collections>(&c.with).and_then(|a| if a.r#in.trim().is_empty() { all_collections(e, closed) } else { parts(e, a.r#in.trim(), closed) }),
         "set_collection" => set_collection(e, c.with.clone(), closed),
         "remove_collection" => remove_collection(e, with(&c.with)?, closed),
         "search_web" => search_web(e, with(&c.with)?),
@@ -280,6 +288,14 @@ fn tabs(closed: &[Group]) -> String {
     }
 }
 
+/// Why something may be there that was not found.
+fn closed_tabs(closed: &Closed) -> String {
+    match &closed.groups[..] {
+        [] => String::new(),
+        some => format!("The user keeps {} closed to assistants: if it may be there, tell them. They can open them in Crowler's settings, under AI assistants.\n", tabs(some)),
+    }
+}
+
 /// Text of the user's things, each line marked.
 fn quote(out: &mut String, s: &str) {
     for l in s.lines() {
@@ -304,7 +320,9 @@ fn about(out: &mut String, i: &Item) {
     let whole = std::path::Path::new(&i.open).is_absolute();
     let place = [if i.author.is_empty() { String::new() } else { format!("from {}", i.author) }, if whole { String::new() } else { i.place.clone() }];
     let place = place.iter().filter(|x| !x.is_empty()).map(|x| in_one_line(x)).collect::<Vec<_>>().join(", in ");
-    for l in [&place, &i.open] {
+    // what a page is rated, what it costs, when it is
+    let glance = i.extra.get("facts").and_then(Value::as_object).map(crowler_page::glance).unwrap_or_default();
+    for l in [&place, &i.open, &glance] {
         quote(out, l);
     }
 }
@@ -350,9 +368,7 @@ fn search(e: &Engine, a: Search, here: Option<&Path>, closed: &Closed) -> Result
     let mut out = String::new();
     if hits.is_empty() {
         out.push_str("Nothing found. Try other words, a plain description, or fewer filters.\n");
-        if !closed.groups.is_empty() {
-            out.push_str(&format!("The user keeps {} closed to assistants: if it may be there, tell them. They can open them in Crowler's settings, under AI assistants.\n", tabs(&closed.groups)));
-        }
+        out.push_str(&closed_tabs(closed));
         out.push_str(&closed_collections(closed));
         let waits = e.ix.store.waiting()?;
         if e.board.reading() || waits.2 > 0 {
@@ -360,6 +376,10 @@ fn search(e: &Engine, a: Search, here: Option<&Path>, closed: &Closed) -> Result
         }
     } else {
         out.push_str(&if all > hits.len() { format!("The best {} of {all} found. {MARK}\n", hits.len()) } else { format!("{} found. {MARK}\n", hits.len()) });
+    }
+    let bits = if hits.is_empty() || query.is_empty() { vec![] } else { answering(e, query, |e| naget::passages(e, query, &hits.iter().map(|h| h.item.id).collect::<Vec<_>>()), &mut notes)? };
+    if bits.iter().any(|b| !b.bits.is_empty()) {
+        notes.push("Of each only the sentences that answer this are shown, with the number of their passage in brackets.".into());
     }
     for n in &notes {
         out.push_str(n);
@@ -370,23 +390,47 @@ fn search(e: &Engine, a: Search, here: Option<&Path>, closed: &Closed) -> Result
     let mut room = ROOM;
     for h in &hits {
         out.push('\n');
-        result(e, &mut out, h, chunks.get(&h.chunk), &mut room);
+        let bits = bits.iter().find(|b| b.item == h.item.id).map_or(&[][..], |b| &b.bits);
+        result(e, &mut out, h, chunks.get(&h.chunk), bits, &mut room);
     }
     Ok(Told::text(out, what, Some(hits.len())))
 }
 
-fn result(e: &Engine, out: &mut String, h: &Hit, chunk: Option<&Chunk>, room: &mut usize) {
+/// What the context filter picks out of passages, where the user has it on for assistants. When it fails that is noted, and
+/// they get what they would have without it.
+fn answering(e: &Engine, question: &str, passages: impl FnOnce(&Engine) -> Result<Vec<Looked>>, notes: &mut Vec<String>) -> Result<Vec<Bits>> {
+    if !e.ix.config().naget.filter.assistants {
+        return Ok(vec![]);
+    }
+    let found = passages(e)?;
+    Ok(e.on.block_on(naget::sift(e, question, &found)).unwrap_or_else(|err| {
+        notes.push(format!("The context filter could not be used, so these are whole passages: {}", said(&err)));
+        vec![]
+    }))
+}
+/// Sentences with the number of the passage that each stands in.
+fn picked(out: &mut String, bits: &[Bit]) {
+    for b in bits {
+        out.push_str(&format!("[{}]\n", b.ord));
+        quote(out, &b.text);
+    }
+}
+
+fn result(e: &Engine, out: &mut String, h: &Hit, chunk: Option<&Chunk>, bits: &[Bit], room: &mut usize) {
     let i = &h.item;
     out.push_str(&head(e, i, h.date));
     if h.picture && i.kind != Kind::Image {
         out.push_str(&format!(" · passage {} is a picture: view it", h.ord));
-    } else if chunk.is_some_and(|c| c.ord > 0) {
+    } else if chunk.is_some_and(|c| c.ord > 0) && bits.is_empty() {
         out.push_str(&format!(" · passage {}", h.ord));
     }
     out.push('\n');
     about(out, i);
     for (id, place) in h.also.iter().take(3) {
         quote(out, &format!("also {} (id {id})", in_one_line(place)));
+    }
+    if !bits.is_empty() {
+        return picked(out, bits);
     }
     // the first ones with the whole passage: it often is the answer
     let whole = chunk.map(|c| c.text.trim()).filter(|t| !t.is_empty() && t.len() <= *room);
@@ -435,6 +479,15 @@ fn read(e: &Engine, a: Read, closed: &Closed) -> Result<Told> {
         let r = Request { text: topic.into(), as_is: true, only: vec![i.id], ..Default::default() };
         let q = e.question_vector(&r, PATIENCE);
         let found = e.ix.evidence(&r, q.as_ref().map(|v| v.as_slice()), 1)?;
+        let mut notes = vec![];
+        let bits = answering(e, topic, |_| Ok(found.iter().map(Looked::of).collect()), &mut notes)?;
+        if let Some(b) = bits.iter().find(|b| !b.bits.is_empty()) {
+            out.push_str(&format!(" · the sentences that answer this, of {all} passages (counted from 0): the number of the passage in brackets\n{MARK}\n"));
+            about(&mut out, &i);
+            out.push('\n');
+            picked(&mut out, &b.bits);
+            return Ok(Told::text(out, title, None));
+        }
         passages = found.into_iter().next().map(|f| f.passages).unwrap_or_default();
         passages.retain(|c| c.place != OVERVIEW);
         if passages.is_empty() {
@@ -483,7 +536,7 @@ fn read(e: &Engine, a: Read, closed: &Closed) -> Result<Told> {
 }
 
 /// A passage without the words it takes over from the one before.
-fn after<'a>(before: &str, text: &'a str) -> &'a str {
+pub fn after<'a>(before: &str, text: &'a str) -> &'a str {
     /// Fewer than this may be the same by chance.
     const LEAST: usize = 20;
     let before = before.trim_end();
@@ -571,13 +624,16 @@ fn grep(e: &Engine, a: lines::Want, here: Option<&Path>, closed: &Closed) -> Res
 
 fn search_web(e: &Engine, a: SearchWeb) -> Result<Told> {
     let c = e.ix.config();
-    ensure!(c.assistants.web && c.web.on, NOT_WEB);
+    ensure!(c.assistants.web && (c.web.on || offline::any(&c)), NOT_WEB);
     let w = Wanted { text: a.query, limit: a.limit.map(|l| l as usize), ..Default::default() };
-    let pages = e.on.block_on(web::search(e, &w))?.pages;
+    let web::Seen { pages, note, .. } = e.on.block_on(web::search(e, &w))?;
     if pages.is_empty() {
         return Ok(Told::text("No page was found. Say it in other words, or without a site or a day.\n".into(), w.text, Some(0)));
     }
     let mut out = format!("{} pages. {MARK_WEB}\n", pages.len());
+    if !note.is_empty() {
+        out.push_str(&format!("These are kept on the user's computer. {note}\n"));
+    }
     for p in &pages {
         out.push('\n');
         quote(&mut out, &p.title);
@@ -685,6 +741,11 @@ fn all_collections(e: &Engine, closed: &Closed) -> Result<Told> {
         out.push_str(&one_collection(e, id, closed, &reader)?);
     }
     out.push_str(&closed_collections(closed));
+    let sorts = collections::automatic(e, "", &closed.filter(vec![]), false, usize::MAX)?;
+    if !sorts.is_empty() {
+        let named = sorts.iter().map(|o| format!("{} ({})", o.id, o.items)).collect::<Vec<_>>().join(", ");
+        out.push_str(&format!("One for each sort of thing is there by itself, with so many things: {named}. Each has parts by app, account, place in it (a mail folder, a chat, an album) and folder. `collections` with `in` lists them: {{\"in\": \"{}\"}}.\n", sorts[0].id));
+    }
     let least = c.look.folders_from as usize;
     let folders = if least == 0 { vec![] } else { e.ix.largest_folders(&closed.filter(vec![]), least, FOLDERS)? };
     if !folders.is_empty() {
@@ -695,6 +756,26 @@ fn all_collections(e: &Engine, closed: &Closed) -> Result<Told> {
     }
     out.push_str(if c.assistants.collections { "You may make and change them with set_collection.\n" } else { "Only the user can change them, until they let assistants do it in Crowler's settings, under AI assistants.\n" });
     Ok(Told::text(out, String::new(), None))
+}
+/// The parts of a collection that is there by itself, or the folders in one.
+fn parts(e: &Engine, of: &str, closed: &Closed) -> Result<Told> {
+    const PARTS: usize = 40;
+    let id = e.ix.called(&[of.to_string()], &closed.collections)?.remove(0);
+    let mut out = String::new();
+    let mut n = 0;
+    let mut line = |id: &str, name: &str, items: usize, more: bool| {
+        n += 1;
+        quote(&mut out, &in_one_line(&format!("{id}{}: {items} things{}", if name.is_empty() { String::new() } else { format!(" ({name})") }, if more { ", with parts of its own" } else { "" })));
+    };
+    if is_folder(&id) {
+        e.ix.folders(&id, &closed.filter(vec![]), 1, PARTS)?.iter().for_each(|f| line(&shown(&f.path), "", f.items, f.more));
+    } else if is_automatic(&id) {
+        collections::automatic(e, &id, &closed.filter(vec![]), true, PARTS)?.iter().for_each(|o| line(&o.id, &o.name, o.items, o.more));
+    } else {
+        bail!("`in` is for folders and for the collections that are there by themselves, such as @emails. What the user made is listed without it.");
+    }
+    let head = if n == 0 { format!("There are no parts to choose from in {}.\n{}", in_one_line(of), closed_tabs(closed)) } else { "Name any of these in `collections` of a search:\n".to_string() };
+    Ok(Told::text(head + &out, of.to_string(), Some(n)))
 }
 /// Makes a collection, or changes the one that is called so.
 fn set_collection(e: &Arc<Engine>, mut with: Value, closed: &Closed) -> Result<Told> {
