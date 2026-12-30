@@ -2,6 +2,15 @@
 
 Each version of Crowler, newest first. A release takes its notes from the first part.
 
+## 0.6.0 · 30 December 2026
+
+The web can be searched with Google, Brave and DuckDuckGo as well, and a few rare faults are mended.
+
+- **Google, Brave and DuckDuckGo.** Choose in Settings, under Web search, who looks on the web for you. Unless you do, it is Naget, as before. Crowler reads what the other three find from the page that each shows to a browser, so you need no account and no key. They want people there rather than programs, and may ask whether you are a person: then you see their page, answer that, and the search goes on by itself. [What to know about each](https://github.com/algoprog/crowler/blob/main/docs/services.md#the-web).
+- **Mended:** a picture whose words could not be read, because memory was short, for example, is read again later. Until now it could count as a picture without words. What came in last is found at once, also when two things were written at the same moment. A thing that you use while a search is running keeps its place among the results of the next one. And quitting Crowler while it learns your things no longer leaves a crash report behind, which did no harm.
+
+[Which file is for your computer](https://github.com/algoprog/crowler#get-it). The Mac app is signed, and Apple has checked it. The Windows installer is not signed, so Windows warns of it the first time: choose "More info", then "Run anyway".
+
 ## 0.5.1 · 30 December 2026
 
 Mail, messages, documents and pictures are collections by themselves, web pages keep their stars and prices, and a collection can be the same on all your computers.
