@@ -20,3 +20,7 @@ Crowler is also available under other terms, such as a commercial license, from 
 Models are not part of Crowler. The default embedding model, jina-embeddings-v5.1-omni-nano by Jina AI,
 is licensed CC BY-NC 4.0 (non-commercial use). Crowler downloads it to the user's computer when it first
 starts; another model can be named in settings.json.
+
+The program naget-local by Naget, which encrypts private collections, is not part of Crowler either, and it
+is not free software (Copyright 2026 Naget, all rights reserved). Crowler downloads it from npm when a private
+collection is first kept or added, and runs it as a program of its own.

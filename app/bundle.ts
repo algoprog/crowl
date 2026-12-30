@@ -102,6 +102,7 @@ writeFileSync(join(to, 'licences', 'Others in Crowler.txt'), [
   'Crowler is built on the work of many others. This is what is in it, and under which licence.',
   all.map(w => `${w.name}: ${w.licence}${w.texts.length ? '' : ` (comes without its text: the usual one holds, copyright ${w.by || 'its authors'})`}`).join('\n'),
   'Not in Crowler, but downloaded by it when it first starts: jina-embeddings-v5.1-omni-nano, by Jina AI, with which it searches by meaning. It is for non-commercial use, under CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/).',
+  'Not in Crowler either, but downloaded by it when a private collection is first kept or added: naget-local, by Naget, which encrypts it. It is not free software. Its licence comes with it: https://www.npmjs.com/package/@naget/local-darwin-arm64',
   ...[...by].map(([t, of]) => `${'='.repeat(100)}\n${of.join(', ')}\n${'='.repeat(100)}\n\n${t}`),
 ].join('\n\n') + '\n')
 for (const f of ['LICENSE', 'NOTICE']) cpSync(join(root, f), join(to, 'licences', f === 'LICENSE' ? 'Crowler.txt' : 'Crowler, more terms.txt'))
