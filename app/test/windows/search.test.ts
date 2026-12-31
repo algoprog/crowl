@@ -73,6 +73,61 @@ test('put away it rests, and shown again it has what came in meanwhile', async (
   rmSync(join(c.at, 'files/jam.txt'))
 })
 
+test('a button opens the settings, in every state of the window', async () => {
+  const s = c.search, [mod, keys] = process.platform === 'darwin' ? ['Meta', '⌘,'] as const : ['Control', 'Ctrl+,'] as const
+  // it is there as a whole, and nothing lies over it
+  const at = async (state: string, what = '.q button[aria-label="Settings"]'): Promise<{ x: number; y: number }> => {
+    const p = await s.run<{ x: number; y: number; there: boolean }>(`(b => { const r = b.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2; return { x, y, there: r.width > 20 && r.right <= innerWidth && r.bottom <= innerHeight && document.elementFromPoint(x, y)?.closest('button') === b } })(document.querySelector(${JSON.stringify(what)}))`)
+    assert.ok(p.there, `${what} can be clicked ${state}`)
+    return p
+  }
+  await s.run('window.crowler.ask("search")')
+  // the largest letters in the smallest window, and in its first row all that can stand there
+  await c.api('/v1/settings', 'PATCH', { look: { scale: 1.5 } })
+  await s.send('Emulation.setDeviceMetricsOverride', { width: 620, height: 480, deviceScaleFactor: 1, mobile: false })
+  await c.type('crane', 'document.querySelector(".left .row b")?.innerText === "crane plan.md"')
+  await at('beside results')
+  await s.key('Enter', ['Alt'])
+  await s.until('document.querySelector(".app.web .chip")')
+  await at('beside pages of the web')
+  await s.key('Escape')
+  await s.key('p', [mod])
+  await s.until('document.querySelector(".app.wall")')
+  await at('over the pictures')
+  await s.key('Escape')
+  await s.until('document.querySelector(".app.find")')
+  await s.key('g', [mod])
+  await s.until('document.activeElement.matches(".within .find input")')
+  await s.type('harb')
+  await s.until('/^Harbour/.test(document.querySelector(".within .over .to b, .within .over .to")?.innerText.trim())')
+  await s.key('Enter')
+  // (without words nothing is asked yet)
+  await c.type('')
+  await s.key('Tab')
+  await s.until('document.querySelectorAll(".app.ask .field .chip").length === 2')
+  await at('beside a question')
+  for (const what of ['Look in everything', 'Back to the search']) await at('beside a question', `.q button[aria-label="${what}"]`)
+  assert.ok(await s.run('(f => f.querySelector("input").getBoundingClientRect().right < f.getBoundingClientRect().right + 1)(document.querySelector(".q .field"))'), 'what is typed keeps to its field')
+  for (const what of ['Look in everything', 'Back to the search']) await press(s, what, '.q')
+  await s.until('document.querySelector(".app.find")')
+  // and when the first row is all there is
+  await s.send('Emulation.clearDeviceMetricsOverride')
+  await c.api('/v1/settings', 'PATCH', { look: { start_with: 'nothing' } })
+  await c.type('', '!document.querySelector(".foot") && document.querySelector(".q").getBoundingClientRect().bottom < innerHeight + 1')
+  const { x, y } = await at('alone')
+
+  assert.equal(await s.run('document.querySelector(".q button[aria-label=Settings]").title'), `Settings (${keys})`)
+  for (const type of ['mousePressed', 'mouseReleased']) await s.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 })
+  const p = await c.page('settings.html')
+  await p.until('document.querySelector(".in > *")')
+  assert.deepEqual(c.noted.findLast(n => n[0] === 'show'), ['show', 'settings.html#look'])
+  await s.until('document.documentElement.classList.contains("resting")')
+  // back in the search, what is typed goes where it belongs
+  await c.api('/v1/settings', 'PATCH', { look: { start_with: null, scale: null } })
+  await s.run('window.crowler.ask("search")')
+  await s.until('!document.documentElement.classList.contains("resting") && document.activeElement.matches(".q input")')
+})
+
 test('tabs and times narrow, and say so when nothing is left', async () => {
   await c.type('t', 'document.querySelectorAll(".tabs [role=tab]").length > 2')
   const tabs = await c.search.run<string[]>('[...document.querySelectorAll(".tabs [role=tab]")].map(t => t.innerText.replace(/\\s*\\d+$/, ""))')

@@ -97,7 +97,7 @@ export class Search {
       const width = Math.min(w, a.width - 32), full = Math.min(h, a.height - 48)
       const [x, y] = this.#put.get(d.id) ?? [Math.round(a.x + (a.width - width) / 2), Math.round(a.y + (this.look.position === 'center' ? (a.height - full) / 2 : (a.height - full) * 0.4))]
       this.win.setResizable(this.#as === 'full')
-      this.win.setBounds({ x, y, width, height: this.#as === 'bar' ? BAR : full })
+      this.win.setBounds({ x, y, width, height: this.#as === 'bar' ? Math.round(BAR * this.look.scale) : full })
     }
     setTimeout(() => { this.#placing = false }, 60)
   }

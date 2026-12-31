@@ -223,11 +223,11 @@ export function Search() {
       <div className="q">
         <Eyes size={mode === 'wall' ? 44 : 34} look={text ? Math.min(1, text.length / 18) - 0.2 : 0} />
         <div className="field">
-          {picture && <span className="chip"><img src={picture.url} alt="" />{picture.name}<button type="button" aria-label="Take the picture away" onClick={() => setPicture(null)}><Glyph of="close" size={13} /></button></span>}
-          {like && <span className="chip">Like {like.title}<button type="button" aria-label="Back to the search" onClick={() => setLike(null)}><Glyph of="close" size={13} /></button></span>}
-          {inIt && mode !== 'find' && mode !== 'web' && <span className="chip"><Glyph of="stack" size={15} />{inIt}<button type="button" aria-label="Look in everything" onClick={() => setChosen([])}><Glyph of="close" size={13} /></button></span>}
-          {mode === 'ask' && <span className="chip ask"><Glyph of="ask" size={15} />{about ? about.item.title : 'Ask'}<button type="button" aria-label="Back to the search" onClick={() => { setAbout(null); setMode('find') }}><Glyph of="close" size={13} /></button></span>}
-          {mode === 'web' && <span className="chip ask"><Glyph of="web" size={15} />Web<button type="button" aria-label="Back to the search" onClick={() => { out.clear(); setMode('find') }}><Glyph of="close" size={13} /></button></span>}
+          {picture && <span className="chip"><img src={picture.url} alt="" /><span>{picture.name}</span><button type="button" aria-label="Take the picture away" onClick={() => setPicture(null)}><Glyph of="close" size={13} /></button></span>}
+          {like && <span className="chip"><span>Like {like.title}</span><button type="button" aria-label="Back to the search" onClick={() => setLike(null)}><Glyph of="close" size={13} /></button></span>}
+          {inIt && mode !== 'find' && mode !== 'web' && <span className="chip"><Glyph of="stack" size={15} /><span>{inIt}</span><button type="button" aria-label="Look in everything" onClick={() => setChosen([])}><Glyph of="close" size={13} /></button></span>}
+          {mode === 'ask' && <span className="chip ask"><Glyph of="ask" size={15} /><span>{about ? about.item.title : 'Ask'}</span><button type="button" aria-label="Back to the search" onClick={() => { setAbout(null); setMode('find') }}><Glyph of="close" size={13} /></button></span>}
+          {mode === 'web' && <span className="chip ask"><Glyph of="web" size={15} /><span>Web</span><button type="button" aria-label="Back to the search" onClick={() => { out.clear(); setMode('find') }}><Glyph of="close" size={13} /></button></span>}
           <input
             ref={field} autoFocus value={text} placeholder={hint} aria-label={hint} role="combobox" aria-expanded={(mode === 'web' ? out.pages : hits).length > 0} aria-controls="results" aria-activedescendant={mode === 'web' ? (out.page ? `r${out.at}` : undefined) : at >= 0 ? `r${at}` : undefined}
             spellCheck={false} autoComplete="off" onChange={e => { setText(e.target.value); if (like) setLike(null) }}
@@ -236,6 +236,7 @@ export function Search() {
         {mode === 'wall' && <span className="n">{many(hits.length, 'picture')}</span>}
         {mode === 'ask' && webs.any && !about && <button type="button" className={`icbtn ${wide ? 'on' : ''}`} aria-pressed={wide} title={wide ? `Answers look ${webs.out ? `on the web as well: your question goes to ${webs.who.host}, and nothing else does` : 'into the web pages kept here as well'}. Click to keep to your own things.` : webs.out ? `Look on the web as well. Your question then goes to ${webs.who.host}.` : 'Look into the web pages kept here as well. Nobody hears of that.'} aria-label="Look on the web as well" onClick={() => { setAbroad(false); void set({ ask: { web: !wide } }); field.current?.focus() }}><Glyph of="web" size={21} /></button>}
         <button type="button" className={`icbtn ${mode === 'wall' ? 'on' : ''}`} title={`Picture wall (${keys(keyOf('wall'))}). Paste or drop a picture to find ones like it.`} aria-label="Picture wall" onClick={() => setMode(mode === 'wall' ? 'find' : 'wall')}><Glyph of="image" size={21} /></button>
+        <button type="button" className="icbtn" title={`Settings (${keys(keyOf('settings'))})`} aria-label="Settings" onClick={() => void app.settings()}><Glyph of="gear" size={21} /></button>
       </div>
 
       {mode === 'find' && !bare && (

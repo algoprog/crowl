@@ -65,6 +65,7 @@ code, pre { font-family: var(--mono); font-size: .9em; }
 ::-webkit-scrollbar-corner, ::-webkit-scrollbar-track { background: transparent; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
 @media (prefers-contrast: more) { :root { --mut: var(--fg); --faint: var(--fg); --glass: var(--solid); --line: color-mix(in srgb, var(--fg) 40%, transparent); } }
-.blank { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 8px; padding: 30px 60px; }
+/* where it is higher than its room it is scrolled, and lies over nothing else */
+.blank { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; justify-content: safe center; text-align: center; gap: 8px; padding: 30px 60px; }
 .blank h3 { font-size: 17px; margin-top: 12px; overflow-wrap: anywhere; }
 .blank p { color: var(--mut); max-width: 460px; margin-bottom: 10px; }

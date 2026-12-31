@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { Crowler, until } from './windows/kit'
+import { Crowler, press, until } from './windows/kit'
 
 /** A PDF with one line in it. */
 function pdf(line: string): string {
@@ -15,7 +15,7 @@ function pdf(line: string): string {
 }
 
 // what an installed Crowler needs beside its own pages: the engine, the PDF library, and what reads words in pictures
-test('the packed app finds words in a text, a PDF and a picture', { skip: !process.env.CROWLER_APP && 'say which with CROWLER_APP=…/Crowler.app/Contents/MacOS/Crowler' }, async () => {
+test('the packed app finds words in a text, a PDF and a picture, and a click opens its settings', { skip: !process.env.CROWLER_APP && 'say which with CROWLER_APP=…/Crowler.app/Contents/MacOS/Crowler' }, async () => {
   const c = await Crowler.start({ files: { 'plan.txt': 'The crane stands on the west pier.', 'letter.pdf': pdf('The harbour office opens at seven.') } })
   try {
     await until('the text and the PDF', async () => (await c.find('crane')).length === 1 && (await c.find('harbour office'))[0]?.item.title === 'letter.pdf')
@@ -24,5 +24,7 @@ test('the packed app finds words in a text, a PDF and a picture', { skip: !proce
     await until('the words in the picture', async () => (await c.find('lighthouse'))[0]?.item.title === 'sign.png', 40_000)
     await c.type('west pier', 'document.querySelector(".left .row b")?.innerText === "plan.txt"')
     assert.deepEqual(await c.search.run('window.crowler.ask("about").then(a => a.packaged)'), true)
+    await press(c.search, 'Settings', '.q')
+    await (await c.page('settings.html')).until('document.querySelector(".in > *")')
   } finally { await c.end() }
 })

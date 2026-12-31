@@ -56,7 +56,7 @@ Everything is read and kept on your computer. Nothing is read before you switch 
 
 Download the app for Mac, Windows or Linux with the buttons above, or from the [releases page](https://github.com/algoprog/crowler/releases), which has every version.
 
-Crowler starts when you log in and waits until you call it. It finds new versions by itself, and puts them in place while nobody uses it. You can switch off both in Settings.
+Crowler starts when you log in and waits until you call it with ⌥Space (Alt+Space). The gear in its window opens the settings. It finds new versions by itself, and puts them in place while nobody uses it. You can switch off both in the settings.
 
 - **On a Mac,** open the file and drag Crowler to your applications. The app is signed, and Apple has checked it.
 - **On Windows,** the installer is not signed, so Windows warns of it the first time. Choose "More info", then "Run anyway". New versions come without that.
