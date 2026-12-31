@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { Offer, Private, Source, Synced } from '@shared/types'
-import { api, app, config, get, post, set, trouble, wrong } from '../lib/app'
+import { api, app, arrived, config, get, post, set, trouble, wrong } from '../lib/app'
 import { EVERYTHING, laidOut, pathOf } from '../lib/collections'
 import { bytes, many } from '../lib/say'
 import { Glyph } from '../parts/glyphs'
@@ -35,6 +35,8 @@ export function PrivateCollections() {
   const run = async (which: 'keep' | 'add', body: { of?: string; code?: string }) => {
     setBusy(which)
     setBad({})
+    // a key that was entered a moment ago may still be on its way
+    await arrived()
     try {
       setFresh((await post<{ name: string }>('/v1/private', body)).name)
       setOf('')

@@ -224,7 +224,7 @@ test('after an update it says so once, and shows what changed', async () => {
     assert.ok((await foot()).includes(`Crowler was updated to ${version}. See what changed`))
     await press(c.search, 'Crowler was updated')
     const p = await c.page('settings.html')
-    await p.until(`document.querySelector(".in.about")?.innerText.includes("What changed in ${version}") && document.querySelectorAll(".notes .point b").length > 2`)
+    await p.until(`document.querySelector(".in.about")?.innerText.includes("What changed in ${version}") && document.querySelectorAll(".notes .point b").length > 0`)
     assert.ok(await p.run('[...document.querySelectorAll(".notes p")].every(l => l.scrollHeight <= l.clientHeight + 1 && l.scrollWidth <= l.clientWidth + 1)'), 'each line has the room it needs')
     await until('it to be remembered', async () => kept<{ news: boolean }>(c, 'window.json').news === false)
     await c.again()

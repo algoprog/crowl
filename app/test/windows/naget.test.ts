@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import type { Asked } from '../accounts/kit'
 import type { Page } from '../drive'
-import { Crowler, fill, html, press, put, standIn, until, wait } from './kit'
+import { Crowler, fill, html, press, put, slowly, standIn, until, wait } from './kit'
 import { model } from './model'
 import { naget, vault } from './naget'
 
@@ -225,11 +225,14 @@ test('a private collection is on another computer once its code is there', { ski
   try {
     const o = await other.settings('collections')
     await soon(o, 'Enter a key')
+    // (also when the key is still on its way)
+    await slowly(o, true)
     await fill(o, 'Key for Naget', 'my-own')
     await press(o, 'Keep')
     await fill(o, 'The code of a private collection', 'Boats crowler-1#abc')
     await press(o, 'Add it')
     await o.until(`/This is not the code of a private collection/.test(${text})`)
+    await slowly(o, false)
     await fill(o, 'The code of a private collection', code)
     await press(o, 'Add it')
     await o.until(`/Boats and cranes 2 items from your other computers, [\\d.]+ (bytes|KB) at Naget, synced just now/.test(${text})`)

@@ -81,6 +81,9 @@ export class Crowler {
   }
 }
 
+/** As on a busy computer: a change is long on its way to the engine, and a question is not. */
+export const slowly = (p: Page, on: boolean) => p.run(on ? 'void (window.quick ??= window.fetch, window.fetch = (at, o) => (o?.method === "PATCH" ? new Promise(go => setTimeout(go, 700)) : Promise.resolve()).then(() => window.quick(at, o)))' : 'void (window.fetch = window.quick)')
+
 /** Presses the button with these words, in the row or part that has the others. */
 export const press = (p: Page, words: string, among = 'body') => p.run(`(() => {
   const all = [...document.querySelectorAll('button')].filter(b => b.closest(${JSON.stringify(among)}) && (b.innerText.trim().startsWith(${JSON.stringify(words)}) || b.getAttribute('aria-label') === ${JSON.stringify(words)} || b.querySelector('b')?.innerText === ${JSON.stringify(words)}))

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, before, test } from 'node:test'
 import type { Page } from '../drive'
-import { Crowler, type Hit, fill, press, put, until, wait } from './kit'
+import { Crowler, type Hit, fill, press, put, slowly, until, wait } from './kit'
 import { model } from './model'
 import { naget } from './naget'
 
@@ -27,6 +27,10 @@ before(async () => {
   llm = await model(last => (last.includes('clear sky') ? 'Blue' : JSON.stringify({ about: 'Something about the harbour.', keywords: last.includes('crane') ? ['lifting gear'] : ['shoreline'], topic: last.includes('crane') ? 'Work' : 'Travel' })))
   c = await Crowler.start({ files, picks: 'more', args: ['--host-resolver-rules=MAP inner.example 127.0.0.1'] })
   await until('the files', async () => (await c.find('west pier')).length === 3)
+  // the search is shown once: put away, it only has what it was told at its start, on a busy computer that nothing was read yet
+  await c.search.run('window.crowler.ask("search")')
+  await c.type('gooseberry', '/Nothing found/.test(document.body.innerText)')
+  await c.type('')
   p = await c.settings('sources')
 })
 after(async () => { await c?.end(); llm?.end() })
@@ -37,8 +41,6 @@ async function go(name: string): Promise<void> {
   await press(p, name, 'nav')
   await p.until(`document.querySelector('nav [aria-current=page]')?.innerText.trim() === ${JSON.stringify(name)} && document.querySelector('.in > *')`)
 }
-/** As on a busy computer: a change is long on its way to the engine, and a question is not. */
-const slowly = (on: boolean) => p.run(on ? 'void (window.quick ??= window.fetch, window.fetch = (at, o) => (o?.method === "PATCH" ? new Promise(go => setTimeout(go, 700)) : Promise.resolve()).then(() => window.quick(at, o)))' : 'void (window.fetch = window.quick)')
 const nothingWrong = async () => assert.equal(await p.run('document.querySelector(".trouble, .blank")?.innerText ?? ""'), '')
 
 test('every part opens, and nothing in it goes wrong', async () => {
@@ -494,7 +496,7 @@ test('a language model is found, tried with its key, and labels what is there', 
   await press(p, 'Answer questions')
   await p.until('document.querySelector(".services")')
   await press(p, 'Another', '.services')
-  await slowly(true)
+  await slowly(p, true)
   await fill(p, 'Address', (llm.settings as { base_url: string }).base_url)
   await fill(p, 'Key', 'made-up-key')
   await press(p, 'Keep')
@@ -502,7 +504,7 @@ test('a language model is found, tried with its key, and labels what is there', 
   // the server says which it has
   await p.until(`document.querySelector('select[aria-label="Model"] option[value="made-up"]')`)
   await put(p, 'Model', 'made-up')
-  await slowly(false)
+  await slowly(p, false)
   await keeps('the model', k => k.llm?.model === 'made-up' && k.llm.key === 'llm')
   // the key itself is in no file
   assert.ok(!JSON.stringify(kept()).includes('made-up-key'))
