@@ -2,7 +2,7 @@
   "name": "crowler",
   "productName": "Crowler",
   "desktopName": "com.hydor.crowler.desktop",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Finds anything on your computer and in your accounts, by words, by meaning and by picture.",
   "license": "AGPL-3.0-only",
   "type": "module",

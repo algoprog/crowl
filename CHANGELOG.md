@@ -2,6 +2,15 @@
 
 Each version of Crowler, newest first. A release takes its notes from the first part.
 
+## 0.6.1 · 30 December 2026
+
+The settings have a button in the search window.
+
+- **A button for the settings.** The gear at the top right of the search window opens them, whatever the window shows. The keys for it are ⌘, (Ctrl+,), as before.
+- **Mended:** with a larger text size, the window that opens as a single line is as high as that line, which was cut off at the bottom. In a small window, a long name in front of what you type is shortened and no longer runs into the buttons, and a page without results no longer lies over the line you type in. A private collection that you add right after entering your key no longer asks for that key again, as could happen on a busy computer.
+
+[Which file is for your computer](https://github.com/algoprog/crowler#get-it). The Mac app is signed, and Apple has checked it. The Windows installer is not signed, so Windows warns of it the first time: choose "More info", then "Run anyway".
+
 ## 0.6.0 · 30 December 2026
 
 The web can be searched with Google, Brave and DuckDuckGo as well, and a few rare faults are mended.
