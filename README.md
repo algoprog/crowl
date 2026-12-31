@@ -5,7 +5,7 @@
 <h3 align="center">Find anything on your computer, your online accounts and your personal web</h3>
 
 <p align="center">
-  Files, messages, mail, notes, web pages, pictures, videos, and what you talked about with AI assistants.<br />
+  Files, messages, mail, notes, web pages, pictures, videos and your AI sessions.<br />
   Press a key, type, and it is there.
 </p>
 
