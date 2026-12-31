@@ -2,7 +2,7 @@
 
 <h1 align="center">Crowler</h1>
 
-<h3 align="center">Find anything on your computer and in your online accounts</h3>
+<h3 align="center">Find anything on your computer, your online accounts and your personal web</h3>
 
 <p align="center">
   Files, messages, mail, notes, web pages, pictures, videos, and what you talked about with AI assistants.<br />
