@@ -262,7 +262,7 @@ mod tests {
         })
         .await;
         assert_eq!(r.unwrap_err().to_string(), "Stopped.");
-        // the readme says 360 MB
+        // docs/installing.md and docs/privacy.md say 360 MB
         assert_eq!(all / 1_000_000, 360);
     }
 }

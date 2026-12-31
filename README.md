@@ -28,91 +28,47 @@
 
 ![Crowler over the desktop: "yellow tram" finds a chat about a photo, and the photo itself](docs/pictures/search.jpg)
 
-- **By a word, by its beginning, by what it was about, or by what it looks like.** "The place by the sea" finds the booking. "A cat on a red sofa" finds the photo, "a squirrel with a nut" the moment in the film. Paste or drop a file on Crowler, and it finds what is like it: the other offers for the same job, the photos of the same place.
-- **What is in your documents.** PDFs, Word, PowerPoint, Excel, e-books and more are [read as text](docs/files.md), columns and tables in order. Scans are read from their picture, and pages with a figure are also found by how they look.
-- **One place for all of it.** Folders, [the apps on your computer](docs/readers.md), browser history and bookmarks, [more than 30 online services](docs/accounts.md), [websites you name](docs/crawler.md), and data you downloaded from a service.
-- **Collections.** Mail, messages, documents, pictures and web pages are each a [collection](docs/collections.md) by themselves, with a part for every account, folder and website, so that you can search in one of them alone. Make your own as well: folders, apps and websites that belong together, with settings of their own. A thing may be in several and is still kept only once.
-- **What a page says about itself.** Stars and reviews, prices, dates, opening hours, how long a recipe takes: [what websites tell search engines](docs/crawler.md#what-is-kept) is kept with the page, shown beside it, and found.
-- **It keeps up by itself.** New and changed things come in within seconds or minutes, while your computer has nothing better to do. Crowler starts when you log in, and updates itself.
-- **Ask it.** With a language model of your choice (Ollama, vLLM, OpenAI, OpenRouter, or any server that speaks OpenAI's language) Crowler answers questions from what you have, says where each part comes from, and sorts and labels things. This is off until you set it up.
-- **The web, too, when you say so.** Press ⌥↩ (Alt+Enter), and what you typed is looked for on the web, in the same window: with Naget, or with Google, Brave or DuckDuckGo if you [choose one of these](docs/services.md#the-web). An answer can draw on your things and on the web at once. Web pages about a subject of yours can be [kept on your computer](docs/services.md#web-pages-kept-here), and are then found without the internet. This is off until you switch it on, and nothing goes out while you type.
-- **On all your computers.** A [private collection](docs/services.md#private-collections) is the same on each of them. It is encrypted before it leaves, so that only they can read it.
-- **Services only where you want them.** A language model of your choice answers. [Naget](https://naget.com) searches the web and, with an account there, keeps your private collections and picks out of each result the sentences that answer you. [What each of them gets](docs/services.md) is listed in one place.
-- **For your AI assistants, too.** Claude, Codex, Copilot and others can [find your things with Crowler](docs/agents.md). A click connects them. They change none of your things, and your mail and messages stay closed to them until you open them.
-- **Yours to change.** The keys, the look, the order of results, what is read and what never is: all of it is in Settings, and in one file, `settings.json`. Your own scripts can [search it and hand it things](docs/scripts.md).
-- **A search engine for other apps, too.** An app on your computer can [have Crowler search its things](docs/apps.md). It gets an index to itself, and does not see yours.
+- **Find it your way.** By a word, by what it was about, or by what it looks like: "the place by the sea" finds the booking, "a cat on a red sofa" the photo. Paste or drop a file to find others like it.
+- **All in one place.** [Files](docs/files.md), [apps and browsers](docs/readers.md), [more than 30 online services](docs/accounts.md), and [websites you name](docs/crawler.md), with their ratings, prices and dates.
+- **Look in one part alone.** Mail, messages, documents, pictures and web pages are [collections](docs/collections.md) by themselves. Make your own, or have one [on all your computers](docs/services.md#private-collections), encrypted.
+- **Ask it.** A [language model of your choice](docs/services.md) answers from what you have, and says where each part comes from.
+- **Look on the web, too.** Press ⌥Return (Alt+Enter) to [search the web](docs/services.md#the-web) in the same window.
+- **For your AI assistants.** A click lets Claude, Codex, Copilot and others [find your things](docs/agents.md), but not change them.
+- **Quick and quiet.** A search among a million passages takes [about 5 ms](docs/building.md#how-quick-and-how-small-it-is). New things come in while your computer has nothing better to do.
 
 | Ask, and see where the answer comes from | All pictures, found by what they show |
 |---|---|
 | ![A question and a follow-up, each answer with the number of its source](docs/pictures/ask.jpg) | ![The picture wall, searched for "blue tiles"](docs/pictures/pictures.jpg) |
 
-Everything in these pictures is made up. The photos are [by others](docs/pictures/credits.md).
-
-## Your data
-
-Everything is read and kept on your computer. Nothing is read before you switch it on. Crowler only reads: it never changes, sends or deletes anything of yours. It talks to the services you connect, to the websites you name, and to the language model you set, if any. If you switch on web search, what you look for on the web goes to the service that searches it, naget.com unless you choose another, and nothing from your things goes along. Two more things of Naget's, each with a switch of its own, do send something: its context filter gets passages of what was found, and [a private collection](docs/services.md#private-collections) goes there encrypted, so that Naget cannot read it. If you connect an AI assistant, what it finds goes to whoever runs its model. What its search by meaning needs is downloaded once, about 360 MB from huggingface.co, and that says nothing about you. Every few hours Crowler looks on github.com whether there is a new version, which you can switch off. Crowler needs no account, and nobody is told what you do with it.
+<sub>Everything in these pictures is made up. The photos are [by others](docs/pictures/credits.md).</sub>
 
 ## Get it
 
-Download the app for Mac, Windows or Linux with the buttons above, or from the [releases page](https://github.com/algoprog/crowler/releases), which has every version.
+Take the button above for your computer. Crowler runs on macOS 13 and newer, Windows 10 and 11, and Linux.
 
-Crowler starts when you log in and waits until you call it with ⌥Space (Alt+Space). The gear in its window opens the settings. It finds new versions by itself, and puts them in place while nobody uses it. You can switch off both in the settings.
+- **Mac:** open the file and drag Crowler to your applications. M1 and newer are Apple silicon.
+- **Windows:** the installer is not signed, so Windows warns of it once. Choose "More info", then "Run anyway".
+- **Linux:** take the `.deb` where you can. [Why, and what to do if the keys do nothing](docs/installing.md#on-linux).
 
-- **On a Mac,** open the file and drag Crowler to your applications. The app is signed, and Apple has checked it.
-- **On Windows,** the installer is not signed, so Windows warns of it the first time. Choose "More info", then "Run anyway". New versions come without that.
-- **On Linux,** take the `.deb` where you can. It lets Crowler keep the pages it opens away from the rest of the system, and it tells the desktop who Crowler is: under Wayland, only then can its keys work in every app, and the desktop may ask you once whether they should. If the keys do nothing, choose some for the command `crowler` in the settings of your desktop: it opens the search window. Your system asks for your password before it installs a new version; an AppImage updates itself without. To look into videos Crowler needs ffmpeg there, which comes with the `.deb`.
+Then press ⌥Space (Alt+Space) and type. The gear in the window opens the settings, and new versions come by themselves. [More about installing](docs/installing.md)
 
-Crowler is made for macOS 13 and newer, Windows 10 and 11, and Linux. Its windows, keys and files were tried on macOS 15, on Windows Server 2022 and 2025 (the server versions of Windows 10's and 11's desktop), and on Ubuntu 24.04. What reads other apps and online accounts has only met made-up data so far. The first real account may well show something to mend. When it does, please [say so](https://github.com/algoprog/crowler/issues), and leave out what is private.
+What reads other apps and online accounts is new, and has only met made-up data so far. If it misses something, please [say so](https://github.com/algoprog/crowler/issues), and leave out what is private.
 
-## Build it
+## Your data
 
-You need [Rust](https://rustup.rs), [Node.js](https://nodejs.org) 24 or newer, CMake, Clang, and a C++ compiler (Xcode's command line tools, Visual Studio's Build Tools, or `build-essential`).
+Everything is read and kept on your computer, and only what you switch on. Crowler never changes or deletes anything of yours. It needs no account, and nobody is told what you do with it.
 
-```sh
-cd app
-npm install
-npx install-electron
-npm run pack     # the app, in app/release
-npm run dist     # the same, as something to install
-```
+Nothing of yours leaves your computer until you switch on something that needs it, such as web search or an online language model. [What goes where](docs/privacy.md)
 
-The first time takes a while. On a Mac, an app you built yourself runs on that Mac only; to give it to others it has to be signed with an Apple Developer certificate (`app/electron-builder.config.mjs` says how).
+## Read more
 
-To work on it:
-
-```sh
-cargo build -p crowler-engine && cd app && npm run dev
-cargo test --workspace        # the engine and everything that reads
-cd app && npm test            # the online services, on made-up answers
-cd app && npm run test:windows
-```
-
-## How it is made
-
-A small program in Rust, the engine, reads, keeps and searches. An Electron app shows the windows, signs in to services, and starts and ends the engine. They talk over a local connection that needs a secret token.
-
-| Folder | What is in it |
-|---|---|
-| `crates/crowler-core` | The index: texts, words, vectors, and how results are ordered |
-| `crates/crowler-embed` | The model that compares by meaning, for texts and pictures |
-| `crates/crowler-files` | Reads files: documents, PDFs, pictures, code, archives ([more](docs/files.md)) |
-| `crates/crowler-apps` | Reads apps, browsers, AI sessions and downloaded data ([more](docs/readers.md)) |
-| `crates/crowler-crawl` | Reads websites and notices what changed ([more](docs/crawler.md)) |
-| `crates/crowler-grep` | Finds lines in files as ripgrep does, but opens only those that can have them ([more](docs/agents.md#grep-for-coding-agents)) |
-| `crates/crowler-engine` | Puts these together: what is read when, search, answers, labels |
-| `app` | The windows, and the readers of online accounts ([more](docs/accounts.md)) |
-| `recipes` | Small files that tell Crowler how to read one more app, without code ([more](docs/recipes.md)) |
-
-**Search.** Each question goes two ways at once: by words (BM25, with the beginning of the last word) and by meaning ([jina-embeddings-v5.1-omni-nano](https://huggingface.co/jinaai/jina-embeddings-v5.1-omni-nano) in 4 bits, for texts and pictures alike). Both results are put together with where a thing is from, how new it is, how often you use it, and what you picked before. Long documents are cut into passages along their headings, tables and pages. Everything is found by its words. Its meaning is learned only where that is worth it: documents, mail, notes, web pages and pictures, but not code, logs and long tables, unless you want that.
-
-**Small and quick.** Vectors are kept in 2 bits a number, texts are packed with a dictionary learned from your own. On a Mac with an M2 Pro, a search through 5,000 articles takes about 3 ms, and their index 6 MB, less than the articles themselves. A search by words and by meaning takes about 5 ms among a million passages, and 13 ms among ten million: it reads only the parts of the index that can matter, so the index need not fit in memory, and Crowler itself needs 40 to 60 MB for it. It is made to go on to a billion, which is [worked out and not tried](docs/bench/scale.txt). A folder of 35,000 text files is found by words within half a minute after you choose it; learning it by meaning goes on behind the scenes, about 26 passages a second. While it waits to be called, Crowler uses less than 1 % of one processor core and about 170 MB of memory: its model leaves the memory two minutes after it was last needed. The measurements are in `docs/bench`.
-
-How the code is written is in [docs/style.md](docs/style.md), and how a version is made in [docs/releasing.md](docs/releasing.md).
+- **Using it:** [installing](docs/installing.md), [collections](docs/collections.md), [web search, answers and other services](docs/services.md), [what leaves your computer](docs/privacy.md)
+- **What it reads:** [files](docs/files.md), [apps and browsers](docs/readers.md), [online accounts](docs/accounts.md), [websites](docs/crawler.md)
+- **With other programs:** [AI assistants](docs/agents.md), [your own scripts](docs/scripts.md), [search inside your own app](docs/apps.md), [teaching it another app](docs/recipes.md)
+- **Making it:** [building it, and how it works](docs/building.md), [measurements](docs/bench/README.md), [code style](docs/style.md), [making a version](docs/releasing.md)
 
 ## Licence
 
 Crowler is free software under the [GNU AGPL, version 3](LICENSE), with the additional terms in [NOTICE](NOTICE). It is also available under other terms, such as a commercial licence.
 
-The model behind the search by meaning is not part of Crowler: Crowler downloads it by itself when it first starts, from [an unchanged copy](https://huggingface.co/algoprog/jina-embeddings-v5.1-omni-nano-retrieval-Q4-GGUF). It is by [Jina AI](https://huggingface.co/jinaai/jina-embeddings-v5.1-omni-nano-retrieval) and for non-commercial use ([CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)). For business use, ask Jina AI for a licence, or name another model under `meaning` in `settings.json`.
-
-The program that encrypts [private collections](docs/services.md#private-collections) is Naget's and not free software. It is not part of Crowler either: Crowler downloads it when you first keep or add such a collection.
+Its search by meaning uses a model by [Jina AI](https://huggingface.co/jinaai/jina-embeddings-v5.1-omni-nano-retrieval), which Crowler downloads when it first starts. That model is for non-commercial use ([CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)). For business use, ask Jina AI for a licence, or name another model under `meaning` in `settings.json`.

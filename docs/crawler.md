@@ -34,7 +34,7 @@ The main text of each page as clean Markdown: without menus, footers, cookie not
 
 - In the list of results you see the stars and the price, or when an event begins.
 - The preview shows a card with everything: ratings, prices and offers, reviews, and whatever else the page says.
-- All of it is found by a search, and [answers](../README.md) and [AI assistants](agents.md) read it as well.
+- All of it is found by a search, and [answers](services.md) and [AI assistants](agents.md) read it as well.
 - Other programs get it with [`GET /v1/item/12`](scripts.md#over-http).
 
 This goes for all pages that Crowler reads: those of websites you name, and those of bookmarks and pages you visit often, if you have it read these.
